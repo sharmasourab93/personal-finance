@@ -1,0 +1,162 @@
+<mxfile host="app.diagrams.net" modified="2026-10-13T00:00:00.000Z" agent="Codex" version="24.7.17">
+  <diagram id="statement-readers-architecture" name="Statement Readers Architecture">
+    <mxGraphModel dx="1562" dy="964" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1100" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <mxCell id="title" value="Financial Statement Transaction Extraction - LLD" style="text;html=1;strokeColor=none;fillColor=none;fontSize=24;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="420" y="20" width="760" height="40" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="input" value="API Input&#xa;list[str] locations&#xa;&#xa;local path or s3:// URI" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="60" y="120" width="200" height="100" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="service" value="StatementExtractionService&#xa;&#xa;orchestrates only&#xa;no bank-specific logic" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="340" y="120" width="240" height="100" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="storefactory" value="DocumentStoreFactory&#xa;&#xa;chooses source adapter" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="680" y="100" width="220" height="80" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="localstore" value="LocalDocumentStore&#xa;&#xa;G:/.../file.pdf" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="990" y="60" width="200" height="70" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="s3store" value="S3DocumentStore&#xa;&#xa;s3://bucket/key.pdf" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="990" y="150" width="200" height="70" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="statementinput" value="StatementInput&#xa;&#xa;bytes + source_uri&#xa;+ filename + metadata" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="680" y="240" width="220" height="90" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="passwordchain" value="CompositePasswordProvider&#xa;&#xa;tries providers in order&#xa;password never logged" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="340" y="280" width="240" height="90" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="configpw" value="LocalConfigPasswordProvider&#xa;config.json" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="60" y="270" width="210" height="60" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="secretspw" value="SecretsManagerProvider&#xa;future deployment" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="60" y="350" width="210" height="60" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="kmspw" value="KmsEncryptedConfigProvider&#xa;future deployment" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="60" y="430" width="210" height="60" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="pdfreader" value="PdfDocumentReader&#xa;&#xa;opens encrypted PDF&#xa;returns pages/text/chars" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="680" y="390" width="220" height="90" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="registry" value="ReaderRegistry&#xa;&#xa;detects exact reader&#xa;fails closed if unknown" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="390" width="230" height="90" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="hdfc" value="HdfcCreditCardReader&#xa;&#xa;HDFC-specific text parsing&#xa;reward summary extraction" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="1290" y="270" width="240" height="80" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="icici" value="IciciCreditCardReader&#xa;&#xa;ICICI-specific custom font&#xa;visible amount decoding" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="1290" y="370" width="240" height="80" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="future" value="Future Readers&#xa;&#xa;SBI bank, BOB, NPS,&#xa;trading, investment, income" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="1290" y="470" width="240" height="90" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="canonical" value="Canonical FinancialTransaction&#xa;&#xa;date, description, amount, currency,&#xa;direction, signed_amount, source_type,&#xa;institution_key, metadata" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="680" y="610" width="300" height="120" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="output" value="API Output&#xa;&#xa;dict[str, list[dict]]&#xa;&#xa;grouped by reader key&#xa;hdfc_credit_card, icici_credit_card" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="360" y="620" width="250" height="110" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="failure" value="Fail-Closed Exception Path&#xa;&#xa;missing file, missing password,&#xa;wrong password, unknown statement,&#xa;ambiguous reader, validation mismatch" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="620" width="300" height="120" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="security" value="Security Rules&#xa;&#xa;no password logging&#xa;no raw PDF text in production logs&#xa;no temp files unless explicitly managed&#xa;mask account identifiers in errors" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="60" y="810" width="360" height="120" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="validation" value="Validation Gates&#xa;&#xa;transaction count sanity&#xa;debit/credit totals if available&#xa;reward points if available&#xa;dates inside statement period" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="500" y="810" width="330" height="120" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="extension" value="Extension Rule&#xa;&#xa;new institution = new reader module&#xa;no changes to service orchestration" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="910" y="810" width="330" height="100" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="input" target="service">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="service" target="storefactory">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="storefactory" target="localstore">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e4" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="storefactory" target="s3store">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e5" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="storefactory" target="statementinput">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e6" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="service" target="passwordchain">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e7" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="configpw" target="passwordchain">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e8" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="secretspw" target="passwordchain">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e9" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="kmspw" target="passwordchain">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e10" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="statementinput" target="pdfreader">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e11" value="password" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;dashed=1;" edge="1" parent="1" source="passwordchain" target="pdfreader">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e12" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="pdfreader" target="registry">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e13" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="registry" target="hdfc">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e14" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="registry" target="icici">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e15" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;dashed=1;" edge="1" parent="1" source="registry" target="future">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e16" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="hdfc" target="canonical">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e17" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="icici" target="canonical">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e18" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;dashed=1;" edge="1" parent="1" source="future" target="canonical">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e19" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="canonical" target="output">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e20" value="any unsafe uncertainty" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeColor=#b85450;strokeWidth=2;" edge="1" parent="1" source="registry" target="failure">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e21" value="validate before output" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;strokeColor=#d6b656;strokeWidth=2;" edge="1" parent="1" source="canonical" target="validation">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
