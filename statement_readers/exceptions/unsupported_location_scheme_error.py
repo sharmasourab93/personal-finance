@@ -1,6 +1,8 @@
 """Exception raised when no storage adapter supports a URI scheme."""
 
-from statement_readers.exceptions.input_location_error import InputLocationError
+from statement_readers.exceptions.input_location_error import (
+    InputLocationError,
+)
 
 
 class UnsupportedLocationSchemeError(InputLocationError):

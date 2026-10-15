@@ -1,6 +1,8 @@
 """Exception raised when the requested statement document is missing."""
 
-from statement_readers.exceptions.input_location_error import InputLocationError
+from statement_readers.exceptions.input_location_error import (
+    InputLocationError,
+)
 
 
 class DocumentNotFoundError(InputLocationError):

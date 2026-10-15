@@ -10,10 +10,12 @@ Core algorithm:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from math import isfinite
 from typing import Any, Literal
 
+from statement_readers.exceptions import StatementValidationError
 
 TransactionDirection = Literal["credit", "debit", "investment", "unknown"]
 
@@ -43,8 +45,22 @@ class FinancialTransaction:
     nav: Decimal | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        """Enforce date and exact monetary types before serialization."""
+
+        if not isinstance(self.transaction_date, date) or isinstance(
+            self.transaction_date, datetime
+        ):
+            raise StatementValidationError("transaction_date must be a date")
+        for field_name in ("amount", "signed_amount"):
+            value = getattr(self, field_name)
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise StatementValidationError(
+                    f"{field_name} must be a finite Decimal"
+                )
+
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-safe dictionary for API responses."""
+        """Return ISO date strings and float amounts at the payload boundary."""
 
         return {
             "source_uri": self.source_uri,
@@ -53,14 +69,16 @@ class FinancialTransaction:
             "institution_key": self.institution_key,
             "account_identifier": self.account_identifier,
             "transaction_date": self.transaction_date.isoformat(),
-            "posted_date": self.posted_date.isoformat()
-            if self.posted_date
-            else None,
+            "posted_date": (
+                self.posted_date.isoformat() if self.posted_date else None
+            ),
             "description": self.description,
-            "amount": str(self.amount),
+            "amount": self._payload_amount(self.amount, "amount"),
             "currency": self.currency,
             "direction": self.direction,
-            "signed_amount": str(self.signed_amount),
+            "signed_amount": self._payload_amount(
+                self.signed_amount, "signed_amount"
+            ),
             "category": self.category,
             "reward_points": self.reward_points,
             "reference_number": self.reference_number,
@@ -70,3 +88,14 @@ class FinancialTransaction:
             "nav": str(self.nav) if self.nav is not None else None,
             "metadata": self.metadata,
         }
+
+    @staticmethod
+    def _payload_amount(value: Decimal, field_name: str) -> float:
+        """Convert exact money into a finite JSON number without changing it."""
+
+        result = float(value)
+        if not isfinite(result):
+            raise StatementValidationError(
+                f"{field_name} cannot be represented as a finite payload float"
+            )
+        return result

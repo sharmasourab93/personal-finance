@@ -61,6 +61,8 @@ class SecretsManagerPasswordProvider:
 
         parsed = json.loads(secret_string)
         if not isinstance(parsed, dict):
-            raise DocumentReadError("Secrets Manager payload must be a JSON object")
+            raise DocumentReadError(
+                "Secrets Manager payload must be a JSON object"
+            )
 
         return parsed

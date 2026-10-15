@@ -1,6 +1,8 @@
 """Exception raised when extracted data fails validation gates."""
 
-from statement_readers.exceptions.statement_reader_error import StatementReaderError
+from statement_readers.exceptions.statement_reader_error import (
+    StatementReaderError,
+)
 
 
 class StatementValidationError(StatementReaderError):

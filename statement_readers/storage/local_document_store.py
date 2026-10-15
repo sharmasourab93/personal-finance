@@ -8,7 +8,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from statement_readers.exceptions import DocumentNotFoundError, DocumentReadError
+from statement_readers.exceptions import (
+    DocumentNotFoundError,
+    DocumentReadError,
+)
 from statement_readers.models.statement_input import StatementInput
 
 
@@ -29,9 +32,13 @@ class LocalDocumentStore:
 
         path = Path(location)
         if not path.exists():
-            raise DocumentNotFoundError(f"Statement file not found: {location}")
+            raise DocumentNotFoundError(
+                f"Statement file not found: {location}"
+            )
         if not path.is_file():
-            raise DocumentReadError(f"Statement location is not a file: {location}")
+            raise DocumentReadError(
+                f"Statement location is not a file: {location}"
+            )
 
         try:
             content = path.read_bytes()

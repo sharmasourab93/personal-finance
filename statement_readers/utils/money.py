@@ -13,10 +13,7 @@ def parse_money(value: str) -> Decimal:
     """Parse a statement amount into a ``Decimal``."""
 
     sanitized = (
-        value.replace(",", "")
-        .replace("₹", "")
-        .replace("`", "")
-        .strip()
+        value.replace(",", "").replace("₹", "").replace("`", "").strip()
     )
     return Decimal(sanitized)
 

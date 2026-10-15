@@ -28,12 +28,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Extract financial transactions from statement PDFs."
     )
-    parser.add_argument("pdfs", nargs="*", type=str, help="Statement PDFs to parse.")
+    parser.add_argument(
+        "pdfs", nargs="*", type=str, help="Statement PDFs to parse."
+    )
     args = parser.parse_args(argv)
 
     locations = args.pdfs or [
-        str(path)
-        for path in sorted(Path.cwd().glob("*.pdf"))
+        str(path) for path in sorted(Path.cwd().glob("*.pdf"))
     ]
     print(json.dumps(extract_transactions(locations), indent=2))
     return 0

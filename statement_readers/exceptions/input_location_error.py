@@ -1,6 +1,8 @@
 """Exception raised for invalid or unreadable input locations."""
 
-from statement_readers.exceptions.statement_reader_error import StatementReaderError
+from statement_readers.exceptions.statement_reader_error import (
+    StatementReaderError,
+)
 
 
 class InputLocationError(StatementReaderError):

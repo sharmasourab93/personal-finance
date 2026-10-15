@@ -1,28 +1,49 @@
 """Public API for extracting financial transactions from statement PDFs.
 
-The API builds a default service for local usage. Advanced callers can inject a
+The API reads a JSON password dictionary from the environment by default.
+Local callers can explicitly supply a config path or an in-memory dictionary.
+Advanced callers can inject a
 custom ``StatementExtractionService`` configured with AWS providers or custom
 readers.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from statement_readers.exceptions import DocumentReadError
 from statement_readers.passwords.composite_password_provider import (
     CompositePasswordProvider,
+)
+from statement_readers.passwords.environment_password_provider import (
+    EnvironmentPasswordProvider,
 )
 from statement_readers.passwords.local_config_password_provider import (
     LocalConfigPasswordProvider,
 )
+from statement_readers.passwords.mapping_password_provider import (
+    MappingPasswordProvider,
+)
+from statement_readers.passwords.password_provider import PasswordProvider
 from statement_readers.pdf.pdf_document_reader import PdfDocumentReader
+from statement_readers.readers.bank_accounts import (
+    BobBankStatementReader,
+    HdfcBankStatementReader,
+    IciciBankStatementReader,
+    SbiBankStatementReader,
+)
 from statement_readers.readers.credit_cards import (
+    FederalCreditCardReader,
     HdfcCreditCardReader,
     IciciCreditCardReader,
+    SbiCreditCardReader,
 )
 from statement_readers.registry.reader_registry import ReaderRegistry
-from statement_readers.statement_extraction_service import StatementExtractionService
+from statement_readers.statement_extraction_service import (
+    StatementExtractionService,
+)
 from statement_readers.storage import (
     DocumentStoreFactory,
     LocalDocumentStore,
@@ -30,22 +51,41 @@ from statement_readers.storage import (
 )
 
 
-def extract_transactions(locations: list[str]) -> dict[str, list[dict[str, Any]]]:
-    """Extract transactions using the default local-first configuration."""
+def extract_transactions(
+    locations: list[str],
+    *,
+    passwords: Mapping[str, str] | None = None,
+    config_path: str | Path | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Extract using environment JSON, an explicit dictionary, or a local file."""
 
-    return build_default_service().extract_many(locations)
+    value = build_default_service(
+        config_path=config_path,
+        passwords=passwords,
+    ).extract_many(locations)
+    return value
 
 
 def build_default_service(
     config_path: str | Path | None = None,
+    *,
+    passwords: Mapping[str, str] | None = None,
 ) -> StatementExtractionService:
-    """Build the default extraction service for local execution."""
+    """Build a service that does not require a deployed password-config file.
 
-    resolved_config_path = (
-        Path(config_path)
-        if config_path is not None
-        else Path(__file__).with_name("config.json")
-    )
+    An explicit dictionary or local path overrides environment configuration.
+    Without either, STATEMENT_PASSWORDS supplies the JSON alias dictionary.
+    """
+
+    if config_path is not None and passwords is not None:
+        raise DocumentReadError("Choose either passwords or config_path")
+    selected_provider: PasswordProvider
+    if passwords is not None:
+        selected_provider = MappingPasswordProvider(passwords)
+    elif config_path is not None:
+        selected_provider = LocalConfigPasswordProvider(config_path)
+    else:
+        selected_provider = EnvironmentPasswordProvider()
 
     document_store_factory = DocumentStoreFactory(
         stores=[
@@ -55,13 +95,19 @@ def build_default_service(
     )
     password_provider = CompositePasswordProvider(
         providers=[
-            LocalConfigPasswordProvider(resolved_config_path),
+            selected_provider,
         ]
     )
     reader_registry = ReaderRegistry(
         readers=[
             HdfcCreditCardReader(),
             IciciCreditCardReader(),
+            FederalCreditCardReader(),
+            SbiCreditCardReader(),
+            BobBankStatementReader(),
+            HdfcBankStatementReader(),
+            IciciBankStatementReader(),
+            SbiBankStatementReader(),
         ]
     )
 
