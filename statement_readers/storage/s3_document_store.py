@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
-from statement_readers.exceptions import DocumentNotFoundError, DocumentReadError
+from statement_readers.exceptions import (
+    DocumentNotFoundError,
+    DocumentReadError,
+)
 from statement_readers.models.statement_input import StatementInput
 
 
@@ -28,11 +31,13 @@ class S3DocumentStore:
 
         try:
             import boto3  # type: ignore[import-not-found]
-            from botocore.exceptions import (  # type: ignore[import-not-found]
+            from botocore.exceptions import (
                 ClientError,
-            )
+            )  # type: ignore[import-not-found]
         except ImportError as exc:
-            raise DocumentReadError("boto3 is required for S3 statement reads") from exc
+            raise DocumentReadError(
+                "boto3 is required for S3 statement reads"
+            ) from exc
 
         client = boto3.client("s3")
 
@@ -45,7 +50,9 @@ class S3DocumentStore:
                 raise DocumentNotFoundError(
                     f"S3 statement not found: {location}"
                 ) from exc
-            raise DocumentReadError(f"Could not read S3 statement: {location}") from exc
+            raise DocumentReadError(
+                f"Could not read S3 statement: {location}"
+            ) from exc
 
         return StatementInput(
             source_uri=location,

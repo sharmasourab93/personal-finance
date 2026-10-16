@@ -11,12 +11,14 @@ Algorithm:
 from __future__ import annotations
 
 import re
-from decimal import Decimal
 from typing import Any
 
 import pdfplumber
 
-from statement_readers.exceptions import ExtractionError, StatementValidationError
+from statement_readers.exceptions import (
+    ExtractionError,
+    StatementValidationError,
+)
 from statement_readers.models.financial_transaction import FinancialTransaction
 from statement_readers.models.statement_context import StatementContext
 from statement_readers.models.statement_result import StatementResult
@@ -70,20 +72,16 @@ class IciciCreditCardReader:
     def can_read(self, context: StatementContext) -> bool:
         """Return whether the PDF has ICICI credit card markers."""
 
-        source_name = context.statement_input.file_name.lower()
         first_pages_text = "\n".join(
             self._metadata_text(page)
             for page in context.pdf_document.pdf.pages[:3]
         )
 
         return (
-            source_name.startswith("6529")
-            or "retail_rubyx" in source_name
-            or (
-                "credit card" in first_pages_text.lower()
-                and "reward points" in first_pages_text.lower()
-                and "serno." in first_pages_text.lower()
-            )
+            "icici bank" in first_pages_text.lower()
+            and "credit card" in first_pages_text.lower()
+            and "reward points" in first_pages_text.lower()
+            and "serno." in first_pages_text.lower()
         )
 
     def read(self, context: StatementContext) -> StatementResult:
@@ -129,7 +127,9 @@ class IciciCreditCardReader:
         active_card_number = account_identifier
         sequence = 0
 
-        for page_number, page in enumerate(context.pdf_document.pdf.pages, start=1):
+        for page_number, page in enumerate(
+            context.pdf_document.pdf.pages, start=1
+        ):
             text = self._metadata_text(page)
             if not self._is_primary_transaction_page(text):
                 continue
@@ -199,8 +199,7 @@ class IciciCreditCardReader:
                 )
 
         return [
-            self._row_to_transaction(row)
-            for row in self._dedupe_rows(rows)
+            self._row_to_transaction(row) for row in self._dedupe_rows(rows)
         ]
 
     def _build_row(
@@ -261,8 +260,9 @@ class IciciCreditCardReader:
             or obj.get("fontname") != "VartaSet2"
         )
         return (
-            filtered.dedupe_chars(tolerance=1)
-            .extract_text(x_tolerance=1, y_tolerance=3)
+            filtered.dedupe_chars(tolerance=1).extract_text(
+                x_tolerance=1, y_tolerance=3
+            )
             or ""
         )
 
@@ -329,7 +329,9 @@ class IciciCreditCardReader:
         if expected is None:
             return
 
-        actual = sum(transaction.reward_points or 0 for transaction in transactions)
+        actual = sum(
+            transaction.reward_points or 0 for transaction in transactions
+        )
         if actual != expected:
             raise StatementValidationError(
                 "ICICI reward point total mismatch: "
@@ -360,7 +362,11 @@ class IciciCreditCardReader:
     def _is_primary_transaction_page(self, text: str) -> bool:
         """Return whether a page begins with the transaction table header."""
 
-        lines = [clean_spaces(line) for line in text.splitlines() if clean_spaces(line)]
+        lines = [
+            clean_spaces(line)
+            for line in text.splitlines()
+            if clean_spaces(line)
+        ]
         return bool(lines) and lines[0].startswith("Date SerNo.")
 
     def _is_section_end(self, line: str) -> bool:

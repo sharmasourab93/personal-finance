@@ -12,10 +12,14 @@ from __future__ import annotations
 from io import BytesIO
 
 import pdfplumber
-from pdfplumber.utils.exceptions import PdfminerException
 from pdfminer.pdfdocument import PDFPasswordIncorrect
+from pdfplumber.utils.exceptions import PdfminerException
 
-from statement_readers.exceptions import DocumentReadError, IncorrectPasswordError
+from statement_readers.exceptions import (
+    DocumentReadError,
+    IncorrectPasswordError,
+    MissingPasswordError,
+)
 from statement_readers.models.statement_input import StatementInput
 from statement_readers.passwords.password_candidate import PasswordCandidate
 from statement_readers.pdf.pdf_document import PdfDocument
@@ -56,20 +60,36 @@ class PdfDocumentReader:
             except PDFPasswordIncorrect as exc:
                 last_password_error = exc
                 continue
-            except PdfminerException:
-                last_password_error = PDFPasswordIncorrect()
+            except PdfminerException as exc:
+                # pdfplumber wraps pdfminer's exception in its arguments.
+                # Syntax/decryption support errors are not wrong passwords.
+                password_error = next(
+                    (
+                        arg
+                        for arg in exc.args
+                        if isinstance(arg, PDFPasswordIncorrect)
+                    ),
+                    None,
+                )
+                if password_error is None:
+                    raise DocumentReadError(
+                        "Could not open PDF statement"
+                    ) from exc
+                last_password_error = password_error
                 continue
             except Exception as exc:
                 raise DocumentReadError(
-                    f"Could not open PDF statement: {statement_input.source_uri}"
+                    "Could not open PDF statement"
                 ) from exc
 
         if attempted_password:
             raise IncorrectPasswordError(
-                f"No configured password could open PDF: "
-                f"{statement_input.source_uri}"
+                "No supplied password could open the encrypted PDF"
             ) from last_password_error
 
-        raise IncorrectPasswordError(
-            f"PDF requires a password: {statement_input.source_uri}"
+        raise MissingPasswordError(
+            "Encrypted PDF requires a password, but no non-empty password "
+            "candidates were supplied. Set STATEMENT_PASSWORDS to the JSON "
+            "password dictionary, or pass passwords= or config_path= to "
+            "extract_transactions()."
         ) from last_password_error

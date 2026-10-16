@@ -1,6 +1,8 @@
 """Exception raised when multiple readers claim the same statement."""
 
-from statement_readers.exceptions.statement_reader_error import StatementReaderError
+from statement_readers.exceptions.statement_reader_error import (
+    StatementReaderError,
+)
 
 
 class AmbiguousStatementReaderError(StatementReaderError):

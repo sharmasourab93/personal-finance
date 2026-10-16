@@ -1,6 +1,8 @@
 """Exception raised when an encrypted PDF has no candidate password."""
 
-from statement_readers.exceptions.statement_reader_error import StatementReaderError
+from statement_readers.exceptions.statement_reader_error import (
+    StatementReaderError,
+)
 
 
 class MissingPasswordError(StatementReaderError):

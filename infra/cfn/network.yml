@@ -1,0 +1,497 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Personal Finance VPC, S3 gateway endpoint, and optional NAT egress in Mumbai.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues:
+      - personal-finance
+    Description: Project prefix used to name resources.
+
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - int
+      - prod
+    Description: Deployment environment.
+
+  VpcCidr:
+    Type: String
+    Default: 10.50.0.0/16
+    AllowedPattern: "^([0-9]{1,3}\\.){3}[0-9]{1,3}/(1[6-9]|2[0-8])$"
+    Description: CIDR block for the VPC.
+
+  PublicSubnetACidr:
+    Type: String
+    Default: 10.50.0.0/24
+    Description: CIDR block for public subnet A.
+
+  PublicSubnetBCidr:
+    Type: String
+    Default: 10.50.1.0/24
+    Description: CIDR block for public subnet B.
+
+  PrivateSubnetACidr:
+    Type: String
+    Default: 10.50.10.0/24
+    Description: CIDR block for private subnet A.
+
+  PrivateSubnetBCidr:
+    Type: String
+    Default: 10.50.11.0/24
+    Description: CIDR block for private subnet B.
+
+  EgressMode:
+    Type: String
+    Default: None
+    AllowedValues:
+      - None
+      - NatGatewaySingle
+      - NatGatewayPerAz
+      - NatInstanceSingle
+    Description: None keeps S3 access through its endpoint; NatInstanceSingle enables internet egress through EC2.
+
+  NatInstanceType:
+    Type: String
+    Default: t4g.nano
+    AllowedValues:
+      - t4g.nano
+      - t4g.micro
+    Description: ARM EC2 instance type used only when EgressMode is NatInstanceSingle.
+
+  NatInstanceAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+    Description: Amazon Linux AMI for NatInstanceSingle. Default matches t4g ARM instance types.
+
+  S3PrefixListId:
+    Type: String
+    AllowedPattern: "^pl-[a-z0-9]+$"
+    Description: Regional S3 managed prefix list ID, resolved automatically by the network workflow.
+
+  AllowedHttpsEgressCidr1:
+    Type: String
+    Default: ""
+    Description: Optional HTTPS egress CIDR allowed from workload security group.
+
+  AllowedHttpsEgressCidr2:
+    Type: String
+    Default: ""
+    Description: Optional HTTPS egress CIDR allowed from workload security group.
+
+  AllowedHttpsEgressCidr3:
+    Type: String
+    Default: ""
+    Description: Optional HTTPS egress CIDR allowed from workload security group.
+
+  AllowedHttpsEgressPrefixListId1:
+    Type: String
+    Default: ""
+    Description: Optional managed prefix list ID allowed for HTTPS egress.
+
+Conditions:
+  UseNatGateway: !Or
+    - !Equals [!Ref EgressMode, NatGatewaySingle]
+    - !Equals [!Ref EgressMode, NatGatewayPerAz]
+  UseNatGatewayPerAz: !Equals [!Ref EgressMode, NatGatewayPerAz]
+  UseNatInstance: !Equals [!Ref EgressMode, NatInstanceSingle]
+  UsePrivateInternetEgress: !Not [!Equals [!Ref EgressMode, None]]
+  HasAllowedHttpsEgressCidr1: !And
+    - !Condition UsePrivateInternetEgress
+    - !Not [!Equals [!Ref AllowedHttpsEgressCidr1, ""]]
+  HasAllowedHttpsEgressCidr2: !And
+    - !Condition UsePrivateInternetEgress
+    - !Not [!Equals [!Ref AllowedHttpsEgressCidr2, ""]]
+  HasAllowedHttpsEgressCidr3: !And
+    - !Condition UsePrivateInternetEgress
+    - !Not [!Equals [!Ref AllowedHttpsEgressCidr3, ""]]
+  HasAllowedHttpsEgressPrefixListId1: !Not [!Equals [!Ref AllowedHttpsEgressPrefixListId1, ""]]
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}"
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-igw"
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref Vpc
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnetACidr
+      AvailabilityZone: !Select ["0", !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-public-a"
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnetBCidr
+      AvailabilityZone: !Select ["1", !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-public-b"
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetACidr
+      AvailabilityZone: !Select ["0", !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-private-a"
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetBCidr
+      AvailabilityZone: !Select ["1", !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-private-b"
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-public-rt"
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetA
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetB
+
+  NatEipA:
+    Type: AWS::EC2::EIP
+    Condition: UseNatGateway
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-nat-eip-a"
+
+  NatGatewayA:
+    Type: AWS::EC2::NatGateway
+    Condition: UseNatGateway
+    Properties:
+      AllocationId: !GetAtt NatEipA.AllocationId
+      SubnetId: !Ref PublicSubnetA
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-nat-a"
+
+  NatEipB:
+    Type: AWS::EC2::EIP
+    Condition: UseNatGatewayPerAz
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-nat-eip-b"
+
+  NatGatewayB:
+    Type: AWS::EC2::NatGateway
+    Condition: UseNatGatewayPerAz
+    Properties:
+      AllocationId: !GetAtt NatEipB.AllocationId
+      SubnetId: !Ref PublicSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-nat-b"
+
+  NatInstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: UseNatInstance
+    Properties:
+      GroupDescription: Allows private subnets to egress through the NAT instance.
+      GroupName: !Sub "${ProjectName}-${EnvironmentName}-nat-instance-sg"
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref PrivateSubnetACidr
+          Description: HTTPS from private subnet A.
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref PrivateSubnetBCidr
+          Description: HTTPS from private subnet B.
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: Outbound internet from NAT instance.
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-nat-instance-sg"
+
+  NatInstance:
+    Type: AWS::EC2::Instance
+    Condition: UseNatInstance
+    DependsOn:
+      - PublicDefaultRoute
+      - PublicSubnetARouteTableAssociation
+    Properties:
+      ImageId: !Ref NatInstanceAmiId
+      InstanceType: !Ref NatInstanceType
+      SourceDestCheck: false
+      CreditSpecification:
+        CPUCredits: standard
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 8
+            Encrypted: true
+            DeleteOnTermination: true
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds:
+        - !Ref NatInstanceSecurityGroup
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          sysctl -w net.ipv4.ip_forward=1
+          echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-personal-finance-nat.conf
+          dnf install -y iptables-services
+          DEFAULT_IFACE="$(ip route show default | awk '{print $5; exit}')"
+          test -n "${!DEFAULT_IFACE}"
+          iptables -t nat -A POSTROUTING -o "${!DEFAULT_IFACE}" -j MASQUERADE
+          iptables -F FORWARD
+          iptables -P FORWARD DROP
+          iptables -A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+          iptables -A FORWARD -s ${PrivateSubnetACidr} -p tcp --dport 443 -j ACCEPT
+          iptables -A FORWARD -s ${PrivateSubnetBCidr} -p tcp --dport 443 -j ACCEPT
+          iptables-save > /etc/sysconfig/iptables
+          systemctl enable --now iptables
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-nat-instance"
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  PrivateRouteTableA:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-private-rt-a"
+
+  PrivateRouteTableB:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-private-rt-b"
+
+  PrivateDefaultRouteA:
+    Type: AWS::EC2::Route
+    Condition: UsePrivateInternetEgress
+    Properties:
+      RouteTableId: !Ref PrivateRouteTableA
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !If [UseNatGateway, !Ref NatGatewayA, !Ref AWS::NoValue]
+      InstanceId: !If [UseNatInstance, !Ref NatInstance, !Ref AWS::NoValue]
+
+  PrivateDefaultRouteB:
+    Type: AWS::EC2::Route
+    Condition: UsePrivateInternetEgress
+    Properties:
+      RouteTableId: !Ref PrivateRouteTableB
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !If
+        - UseNatGateway
+        - !If [UseNatGatewayPerAz, !Ref NatGatewayB, !Ref NatGatewayA]
+        - !Ref AWS::NoValue
+      InstanceId: !If [UseNatInstance, !Ref NatInstance, !Ref AWS::NoValue]
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTableA
+      SubnetId: !Ref PrivateSubnetA
+
+  PrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTableB
+      SubnetId: !Ref PrivateSubnetB
+
+  WorkloadSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for private workloads with explicit egress only.
+      GroupName: !Sub "${ProjectName}-${EnvironmentName}-workload-sg"
+      VpcId: !Ref Vpc
+      # An explicit rule suppresses EC2's default allow-all outbound rule.
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref S3PrefixListId
+          Description: HTTPS to regional S3 through the gateway endpoint.
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-workload-sg"
+
+  WorkloadHttpsEgressCidr1:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: HasAllowedHttpsEgressCidr1
+    Properties:
+      GroupId: !Ref WorkloadSecurityGroup
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      CidrIp: !Ref AllowedHttpsEgressCidr1
+      Description: Allowed HTTPS egress CIDR 1.
+
+  WorkloadHttpsEgressCidr2:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: HasAllowedHttpsEgressCidr2
+    Properties:
+      GroupId: !Ref WorkloadSecurityGroup
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      CidrIp: !Ref AllowedHttpsEgressCidr2
+      Description: Allowed HTTPS egress CIDR 2.
+
+  WorkloadHttpsEgressCidr3:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: HasAllowedHttpsEgressCidr3
+    Properties:
+      GroupId: !Ref WorkloadSecurityGroup
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      CidrIp: !Ref AllowedHttpsEgressCidr3
+      Description: Allowed HTTPS egress CIDR 3.
+
+  WorkloadHttpsEgressPrefixList1:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: HasAllowedHttpsEgressPrefixListId1
+    Properties:
+      GroupId: !Ref WorkloadSecurityGroup
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationPrefixListId: !Ref AllowedHttpsEgressPrefixListId1
+      Description: Allowed HTTPS egress managed prefix list 1.
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      RouteTableIds:
+        - !Ref PrivateRouteTableA
+        - !Ref PrivateRouteTableB
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-s3-endpoint"
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+Outputs:
+  VpcId:
+    Description: VPC ID.
+    Value: !Ref Vpc
+    Export:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-vpc-id"
+
+  PrivateSubnetIds:
+    Description: Private subnet IDs for Lambda and private workloads.
+    Value: !Join [",", [!Ref PrivateSubnetA, !Ref PrivateSubnetB]]
+    Export:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-private-subnet-ids"
+
+  PublicSubnetIds:
+    Description: Public subnet IDs for optional NAT resources.
+    Value: !Join [",", [!Ref PublicSubnetA, !Ref PublicSubnetB]]
+    Export:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-public-subnet-ids"
+
+  WorkloadSecurityGroupId:
+    Description: Security group ID for Lambda/private workloads.
+    Value: !Ref WorkloadSecurityGroup
+    Export:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-workload-sg-id"
+
+  S3GatewayEndpointId:
+    Description: Regional S3 gateway endpoint attached to both private route tables.
+    Value: !Ref S3GatewayEndpoint
+    Export:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-s3-endpoint-id"
+
+  PrivateRouteTableIds:
+    Description: Private route tables using the S3 gateway endpoint.
+    Value: !Join [",", [!Ref PrivateRouteTableA, !Ref PrivateRouteTableB]]
+
+  ActiveEgressMode:
+    Description: Configured internet egress mode; S3 endpoint access is independent of this setting.
+    Value: !Ref EgressMode
+
+  NatInstanceId:
+    Condition: UseNatInstance
+    Description: Optional NAT instance. Redeploy with EgressMode=None to remove it and its private default routes.
+    Value: !Ref NatInstance

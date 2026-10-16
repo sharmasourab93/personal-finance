@@ -14,14 +14,19 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from statement_readers.exceptions import DocumentReadError, InputLocationError
-from statement_readers.exceptions import StatementValidationError
+from statement_readers.exceptions import (
+    DocumentReadError,
+    InputLocationError,
+    StatementValidationError,
+)
 from statement_readers.models.statement_context import StatementContext
 from statement_readers.passwords.password_provider import PasswordProvider
 from statement_readers.passwords.password_request import PasswordRequest
 from statement_readers.pdf.pdf_document_reader import PdfDocumentReader
 from statement_readers.registry.reader_registry import ReaderRegistry
-from statement_readers.storage.document_store_factory import DocumentStoreFactory
+from statement_readers.storage.document_store_factory import (
+    DocumentStoreFactory,
+)
 
 
 class StatementExtractionService:
@@ -41,19 +46,23 @@ class StatementExtractionService:
         self._pdf_document_reader = pdf_document_reader
         self._reader_registry = reader_registry
 
-    def extract_many(self, locations: list[str]) -> dict[str, list[dict[str, Any]]]:
+    def extract_many(
+        self, locations: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
         """Extract grouped canonical transactions from all locations."""
 
         self._validate_locations(locations)
-        grouped_transactions: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        grouped_transactions: dict[str, list[dict[str, Any]]] = defaultdict(
+            list
+        )
 
         for location in locations:
             statement_input = self._document_store_factory.read(location)
             self._validate_statement_input(location, statement_input.content)
 
             request = PasswordRequest(statement_input=statement_input)
-            password_candidates = self._password_provider.get_password_candidates(
-                request
+            password_candidates = (
+                self._password_provider.get_password_candidates(request)
             )
 
             with self._pdf_document_reader.open(
@@ -67,7 +76,12 @@ class StatementExtractionService:
                 )
                 reader = self._reader_registry.resolve(context)
                 result = reader.read(context)
-                self._validate_result(result.reader_key, result.transactions)
+                self._validate_result(
+                    result.reader_key,
+                    result.transactions,
+                    validated_empty=result.metadata.get("validated_empty")
+                    is True,
+                )
 
             grouped_transactions[result.reader_key].extend(
                 transaction.to_dict() for transaction in result.transactions
@@ -79,7 +93,9 @@ class StatementExtractionService:
         """Validate the top-level API input."""
 
         if not locations:
-            raise InputLocationError("At least one statement location is required")
+            raise InputLocationError(
+                "At least one statement location is required"
+            )
 
         for location in locations:
             if not isinstance(location, str) or not location.strip():
@@ -98,10 +114,15 @@ class StatementExtractionService:
         if not content:
             raise DocumentReadError(f"Statement document is empty: {location}")
 
-    def _validate_result(self, reader_key: str, transactions: list[object]) -> None:
+    def _validate_result(
+        self,
+        reader_key: str,
+        transactions: list[object],
+        validated_empty: bool = False,
+    ) -> None:
         """Validate that a reader produced usable transaction output."""
 
-        if not transactions:
+        if not transactions and not validated_empty:
             raise StatementValidationError(
                 f"Reader produced no transactions: {reader_key}"
             )

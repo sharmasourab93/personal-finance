@@ -12,11 +12,13 @@ Algorithm:
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 from statement_readers.exceptions import DocumentReadError
+from statement_readers.passwords.mapping_password_provider import (
+    MappingPasswordProvider,
+)
 from statement_readers.passwords.password_candidate import PasswordCandidate
 from statement_readers.passwords.password_request import PasswordRequest
 
@@ -36,35 +38,16 @@ class LocalConfigPasswordProvider:
         """Return password candidates without exposing secret values."""
 
         config = self._load_config()
-        source_key = self._normalize(request.source_uri)
-
-        # Prefer config keys that look related to the file path, but keep all
-        # candidates as a safe fallback for bank PDFs with opaque filenames.
-        ranked_items = sorted(
-            config.items(),
-            key=lambda item: (
-                self._normalize(item[0]) not in source_key,
-                item[0],
-            ),
+        # Preserve the local provider's historical treatment of non-password
+        # entries while sharing candidate ordering with environment/dict input.
+        passwords = {
+            key: value
+            for key, value in config.items()
+            if isinstance(value, str)
+        }
+        return MappingPasswordProvider(passwords).get_password_candidates(
+            request
         )
-
-        candidates: list[PasswordCandidate] = []
-        seen_secrets: set[str] = set()
-
-        for provider_key, secret in ranked_items:
-            if not isinstance(secret, str) or not secret:
-                continue
-
-            # Avoid retrying the same password when multiple aliases share it.
-            if secret in seen_secrets:
-                continue
-
-            seen_secrets.add(secret)
-            candidates.append(
-                PasswordCandidate(provider_key=provider_key, secret=secret)
-            )
-
-        return candidates
 
     def _load_config(self) -> dict[str, Any]:
         """Load and validate the local JSON object."""
@@ -87,9 +70,3 @@ class LocalConfigPasswordProvider:
             )
 
         return config
-
-    @staticmethod
-    def _normalize(value: str) -> str:
-        """Normalize text for loose path/key matching."""
-
-        return re.sub(r"[^a-z0-9]+", "", value.lower())

@@ -1,6 +1,8 @@
 """Exception raised when no known reader can parse a statement."""
 
-from statement_readers.exceptions.statement_reader_error import StatementReaderError
+from statement_readers.exceptions.statement_reader_error import (
+    StatementReaderError,
+)
 
 
 class UnsupportedStatementError(StatementReaderError):

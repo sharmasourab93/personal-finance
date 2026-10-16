@@ -1,0 +1,22 @@
+[
+  {
+    "ParameterKey": "ProjectName",
+    "ParameterValue": "personal-finance"
+  },
+  {
+    "ParameterKey": "EnvironmentName",
+    "ParameterValue": "dev"
+  },
+  {
+    "ParameterKey": "BucketPurpose",
+    "ParameterValue": "attachments"
+  },
+  {
+    "ParameterKey": "NoncurrentVersionExpirationDays",
+    "ParameterValue": "30"
+  },
+  {
+    "ParameterKey": "AbortIncompleteMultipartUploadDays",
+    "ParameterValue": "7"
+  }
+]

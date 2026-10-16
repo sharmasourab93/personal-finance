@@ -6,14 +6,18 @@ Algorithm:
 3. Parse transaction rows using HDFC's date/time/amount pattern.
 4. Convert each row into the canonical financial transaction schema.
 5. Extract statement-level rewards metadata when present.
+6. Reconcile transactions against the printed financial summary.
 """
 
 from __future__ import annotations
 
 import re
-from decimal import Decimal
-from typing import Any
+from decimal import ROUND_HALF_UP, Decimal
 
+from statement_readers.exceptions import (
+    ExtractionError,
+    StatementValidationError,
+)
 from statement_readers.models.financial_transaction import FinancialTransaction
 from statement_readers.models.statement_context import StatementContext
 from statement_readers.models.statement_result import StatementResult
@@ -54,7 +58,7 @@ class HdfcCreditCardReader:
         first_page_text = self._page_text(context, 0)
         return (
             "HDFC Bank" in first_page_text
-            or "Millennia Credit Card" in first_page_text
+            and "Credit Card Statement" in first_page_text
         )
 
     def read(self, context: StatementContext) -> StatementResult:
@@ -71,7 +75,9 @@ class HdfcCreditCardReader:
 
         transactions: list[FinancialTransaction] = []
 
-        for page_number, page in enumerate(context.pdf_document.pdf.pages, start=1):
+        for page_number, page in enumerate(
+            context.pdf_document.pdf.pages, start=1
+        ):
             text = page.extract_text(x_tolerance=1, y_tolerance=3) or ""
 
             # HDFC transaction rows are already line-oriented in selectable text.
@@ -84,6 +90,12 @@ class HdfcCreditCardReader:
                 )
                 if transaction is not None:
                     transactions.append(transaction)
+                elif re.match(r"^\d{2}/\d{2}/\d{4}\|", line):
+                    raise ExtractionError(
+                        f"Unrecognized HDFC credit card row on page {page_number}"
+                    )
+
+        summary = self._validate_summary(context, transactions)
 
         return StatementResult(
             reader_key=self.reader_key,
@@ -92,8 +104,71 @@ class HdfcCreditCardReader:
             source_uri=context.statement_input.source_uri,
             account_identifier=account_identifier,
             transactions=transactions,
-            metadata={"rewards_summary": self._parse_rewards(all_text)},
+            metadata={
+                "rewards_summary": self._parse_rewards(all_text),
+                "summary": summary,
+            },
         )
+
+    @staticmethod
+    def _validate_summary(
+        context: StatementContext,
+        transactions: list[FinancialTransaction],
+    ) -> dict[str, str]:
+        """Reconcile the printed previous/credits/purchases/finance/due cells."""
+
+        page = context.pdf_document.pdf.pages[0]
+        words = page.extract_words(x_tolerance=1, y_tolerance=1)
+        headers = [word for word in words if word["text"] == "PREVIOUS"]
+        if not headers:
+            raise ExtractionError(
+                "Missing HDFC credit card reconciliation summary"
+            )
+        header = headers[0]
+        cells = sorted(
+            (
+                word
+                for word in words
+                if header["bottom"] < word["top"] < header["bottom"] + 40
+                and re.fullmatch(r"C[\d,]+\.\d{2}", word["text"])
+            ),
+            key=lambda word: word["x0"],
+        )
+        if len(cells) != 5:
+            raise ExtractionError("Invalid HDFC credit card summary columns")
+        opening, credits, purchases, finance, closing = (
+            parse_money(word["text"][1:]) for word in cells
+        )
+        actual_debits = sum(
+            (t.amount for t in transactions if t.direction == "debit"),
+            Decimal(0),
+        )
+        actual_credits = sum(
+            (t.amount for t in transactions if t.direction == "credit"),
+            Decimal(0),
+        )
+        if actual_debits != purchases + finance or actual_credits != credits:
+            raise StatementValidationError(
+                "HDFC credit card transaction totals mismatch"
+            )
+        calculated_balance = opening + actual_debits - actual_credits
+        # HDFC prints the amount due rounded to a whole rupee in this layout.
+        # Row-level debit and credit totals above must still match exactly.
+        rounded_due = calculated_balance.quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+        if closing not in {calculated_balance, rounded_due}:
+            raise StatementValidationError(
+                "HDFC credit card closing balance mismatch"
+            )
+        return {
+            "opening_balance": str(opening),
+            "purchases": str(purchases),
+            "credits": str(credits),
+            "finance_charges": str(finance),
+            "closing_balance": str(closing),
+            "due_rounding_adjustment": str(closing - calculated_balance),
+        }
 
     def _parse_transaction_line(
         self,

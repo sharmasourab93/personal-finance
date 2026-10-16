@@ -26,9 +26,7 @@ class ReaderRegistry:
         """Return the only reader that claims the statement."""
 
         matches = [
-            reader
-            for reader in self._readers
-            if reader.can_read(context)
+            reader for reader in self._readers if reader.can_read(context)
         ]
 
         if not matches:

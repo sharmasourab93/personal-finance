@@ -15,9 +15,15 @@ from statement_readers.exceptions.extraction_error import ExtractionError
 from statement_readers.exceptions.incorrect_password_error import (
     IncorrectPasswordError,
 )
-from statement_readers.exceptions.input_location_error import InputLocationError
-from statement_readers.exceptions.missing_password_error import MissingPasswordError
-from statement_readers.exceptions.statement_reader_error import StatementReaderError
+from statement_readers.exceptions.input_location_error import (
+    InputLocationError,
+)
+from statement_readers.exceptions.missing_password_error import (
+    MissingPasswordError,
+)
+from statement_readers.exceptions.statement_reader_error import (
+    StatementReaderError,
+)
 from statement_readers.exceptions.statement_validation_error import (
     StatementValidationError,
 )
