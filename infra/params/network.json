@@ -33,7 +33,7 @@
   },
   {
     "ParameterKey": "NatInstanceType",
-    "ParameterValue": "t4g.nano"
+    "ParameterValue": "t4g.micro"
   },
   {
     "ParameterKey": "NatInstanceAmiId",
