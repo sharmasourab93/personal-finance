@@ -56,10 +56,10 @@ Parameters:
 
   NatInstanceType:
     Type: String
-    Default: t4g.micro
+    Default: t3a.nano
     AllowedValues:
       - t4g.nano
-      - t4g.micro
+      - t3a.nano
     Description: ARM EC2 instance type used only when EgressMode is NatInstanceSingle.
 
   NatInstanceAmiId:
