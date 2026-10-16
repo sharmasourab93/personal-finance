@@ -45,12 +45,6 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ inputs.aws_region }}
-          role-to-assume: arn:aws:iam::210347900609:role/personal-finance-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-deploy
-          role-session-name: personal-finance-${{ github.run_id }}
-          role-skip-session-tagging: true
-
-      - name: Verify AWS identity
-        run: aws sts get-caller-identity --query Arn --output text
 
       - name: Validate template
         run: |
