@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from book_keeper.statement_readers.exceptions import ExtractionError
-from book_keeper.statement_readers.models.statement_context import StatementContext
-from book_keeper.statement_readers.models.statement_result import StatementResult
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.models.statement_result import (
+    StatementResult,
+)
 from book_keeper.statement_readers.readers.bank_accounts.bank_statement_builder import (
     BankStatementBuilder,
 )

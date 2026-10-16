@@ -9,7 +9,9 @@ from decimal import Decimal
 import pdfplumber
 
 from book_keeper.statement_readers.exceptions import ExtractionError
-from book_keeper.statement_readers.models.statement_context import StatementContext
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
 from book_keeper.statement_readers.utils.dates import parse_date
 from book_keeper.statement_readers.utils.money import parse_money
 

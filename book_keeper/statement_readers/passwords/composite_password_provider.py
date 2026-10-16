@@ -6,9 +6,15 @@ combined without changing statement reader logic.
 
 from __future__ import annotations
 
-from book_keeper.statement_readers.passwords.password_candidate import PasswordCandidate
-from book_keeper.statement_readers.passwords.password_provider import PasswordProvider
-from book_keeper.statement_readers.passwords.password_request import PasswordRequest
+from book_keeper.statement_readers.passwords.password_candidate import (
+    PasswordCandidate,
+)
+from book_keeper.statement_readers.passwords.password_provider import (
+    PasswordProvider,
+)
+from book_keeper.statement_readers.passwords.password_request import (
+    PasswordRequest,
+)
 
 
 class CompositePasswordProvider:

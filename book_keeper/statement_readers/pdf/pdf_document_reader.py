@@ -21,7 +21,9 @@ from book_keeper.statement_readers.exceptions import (
     MissingPasswordError,
 )
 from book_keeper.statement_readers.models.statement_input import StatementInput
-from book_keeper.statement_readers.passwords.password_candidate import PasswordCandidate
+from book_keeper.statement_readers.passwords.password_candidate import (
+    PasswordCandidate,
+)
 from book_keeper.statement_readers.pdf.pdf_document import PdfDocument
 
 

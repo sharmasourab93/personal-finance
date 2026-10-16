@@ -10,8 +10,12 @@ from book_keeper.statement_readers.exceptions.ambiguous_statement_reader_error i
 from book_keeper.statement_readers.exceptions.document_not_found_error import (
     DocumentNotFoundError,
 )
-from book_keeper.statement_readers.exceptions.document_read_error import DocumentReadError
-from book_keeper.statement_readers.exceptions.extraction_error import ExtractionError
+from book_keeper.statement_readers.exceptions.document_read_error import (
+    DocumentReadError,
+)
+from book_keeper.statement_readers.exceptions.extraction_error import (
+    ExtractionError,
+)
 from book_keeper.statement_readers.exceptions.incorrect_password_error import (
     IncorrectPasswordError,
 )

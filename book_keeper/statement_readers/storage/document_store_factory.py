@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from book_keeper.statement_readers.exceptions import UnsupportedLocationSchemeError
+from book_keeper.statement_readers.exceptions import (
+    UnsupportedLocationSchemeError,
+)
 from book_keeper.statement_readers.models.statement_input import StatementInput
 from book_keeper.statement_readers.storage.document_store import DocumentStore
 

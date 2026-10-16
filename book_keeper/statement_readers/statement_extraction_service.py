@@ -19,11 +19,21 @@ from book_keeper.statement_readers.exceptions import (
     InputLocationError,
     StatementValidationError,
 )
-from book_keeper.statement_readers.models.statement_context import StatementContext
-from book_keeper.statement_readers.passwords.password_provider import PasswordProvider
-from book_keeper.statement_readers.passwords.password_request import PasswordRequest
-from book_keeper.statement_readers.pdf.pdf_document_reader import PdfDocumentReader
-from book_keeper.statement_readers.registry.reader_registry import ReaderRegistry
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.passwords.password_provider import (
+    PasswordProvider,
+)
+from book_keeper.statement_readers.passwords.password_request import (
+    PasswordRequest,
+)
+from book_keeper.statement_readers.pdf.pdf_document_reader import (
+    PdfDocumentReader,
+)
+from book_keeper.statement_readers.registry.reader_registry import (
+    ReaderRegistry,
+)
 from book_keeper.statement_readers.storage.document_store_factory import (
     DocumentStoreFactory,
 )

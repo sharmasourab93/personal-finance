@@ -19,9 +19,15 @@ from book_keeper.statement_readers.passwords.local_config_password_provider impo
 from book_keeper.statement_readers.passwords.mapping_password_provider import (
     MappingPasswordProvider,
 )
-from book_keeper.statement_readers.passwords.password_candidate import PasswordCandidate
-from book_keeper.statement_readers.passwords.password_provider import PasswordProvider
-from book_keeper.statement_readers.passwords.password_request import PasswordRequest
+from book_keeper.statement_readers.passwords.password_candidate import (
+    PasswordCandidate,
+)
+from book_keeper.statement_readers.passwords.password_provider import (
+    PasswordProvider,
+)
+from book_keeper.statement_readers.passwords.password_request import (
+    PasswordRequest,
+)
 
 __all__ = [
     "CompositePasswordProvider",

@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from book_keeper.statement_readers.models.statement_context import StatementContext
-from book_keeper.statement_readers.models.statement_result import StatementResult
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.models.statement_result import (
+    StatementResult,
+)
 
 
 class StatementReader(Protocol):

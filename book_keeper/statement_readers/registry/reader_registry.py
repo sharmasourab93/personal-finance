@@ -10,8 +10,12 @@ from book_keeper.statement_readers.exceptions import (
     AmbiguousStatementReaderError,
     UnsupportedStatementError,
 )
-from book_keeper.statement_readers.models.statement_context import StatementContext
-from book_keeper.statement_readers.readers.statement_reader import StatementReader
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.readers.statement_reader import (
+    StatementReader,
+)
 
 
 class ReaderRegistry:

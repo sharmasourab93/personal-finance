@@ -7,9 +7,15 @@ from decimal import Decimal
 from typing import Any, NoReturn
 
 from book_keeper.statement_readers.exceptions import StatementValidationError
-from book_keeper.statement_readers.models.financial_transaction import FinancialTransaction
-from book_keeper.statement_readers.models.statement_context import StatementContext
-from book_keeper.statement_readers.models.statement_result import StatementResult
+from book_keeper.statement_readers.models.financial_transaction import (
+    FinancialTransaction,
+)
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.models.statement_result import (
+    StatementResult,
+)
 from book_keeper.statement_readers.utils.money import signed_amount
 from book_keeper.statement_readers.utils.text import clean_description
 

@@ -13,8 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from book_keeper.statement_readers.exceptions import DocumentReadError
-from book_keeper.statement_readers.passwords.password_candidate import PasswordCandidate
-from book_keeper.statement_readers.passwords.password_request import PasswordRequest
+from book_keeper.statement_readers.passwords.password_candidate import (
+    PasswordCandidate,
+)
+from book_keeper.statement_readers.passwords.password_request import (
+    PasswordRequest,
+)
 
 
 class KmsEncryptedConfigPasswordProvider:

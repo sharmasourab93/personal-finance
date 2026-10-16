@@ -17,17 +17,29 @@ from book_keeper.statement_readers.exceptions import (
     ExtractionError,
     StatementValidationError,
 )
-from book_keeper.statement_readers.models.financial_transaction import FinancialTransaction
-from book_keeper.statement_readers.models.statement_context import StatementContext
-from book_keeper.statement_readers.models.statement_result import StatementResult
+from book_keeper.statement_readers.models.financial_transaction import (
+    FinancialTransaction,
+)
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.models.statement_result import (
+    StatementResult,
+)
 from book_keeper.statement_readers.utils.dates import parse_date
-from book_keeper.statement_readers.utils.money import parse_money, signed_amount
+from book_keeper.statement_readers.utils.money import (
+    parse_money,
+    signed_amount,
+)
 from book_keeper.statement_readers.utils.statement_pdf import (
     MONEY_PATTERN,
     document_text,
     require_match,
 )
-from book_keeper.statement_readers.utils.text import clean_description, first_match
+from book_keeper.statement_readers.utils.text import (
+    clean_description,
+    first_match,
+)
 
 
 class SbiCreditCardReader:

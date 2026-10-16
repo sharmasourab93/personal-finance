@@ -9,7 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from book_keeper.statement_readers.models.financial_transaction import FinancialTransaction
+from book_keeper.statement_readers.models.financial_transaction import (
+    FinancialTransaction,
+)
 
 
 @dataclass(frozen=True, slots=True)

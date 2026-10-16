@@ -26,8 +26,12 @@ from book_keeper.statement_readers.passwords.local_config_password_provider impo
 from book_keeper.statement_readers.passwords.mapping_password_provider import (
     MappingPasswordProvider,
 )
-from book_keeper.statement_readers.passwords.password_provider import PasswordProvider
-from book_keeper.statement_readers.pdf.pdf_document_reader import PdfDocumentReader
+from book_keeper.statement_readers.passwords.password_provider import (
+    PasswordProvider,
+)
+from book_keeper.statement_readers.pdf.pdf_document_reader import (
+    PdfDocumentReader,
+)
 from book_keeper.statement_readers.readers.bank_accounts import (
     BobBankStatementReader,
     HdfcBankStatementReader,
@@ -40,7 +44,9 @@ from book_keeper.statement_readers.readers.credit_cards import (
     IciciCreditCardReader,
     SbiCreditCardReader,
 )
-from book_keeper.statement_readers.registry.reader_registry import ReaderRegistry
+from book_keeper.statement_readers.registry.reader_registry import (
+    ReaderRegistry,
+)
 from book_keeper.statement_readers.statement_extraction_service import (
     StatementExtractionService,
 )

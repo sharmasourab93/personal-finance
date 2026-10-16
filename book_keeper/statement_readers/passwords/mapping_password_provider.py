@@ -6,8 +6,12 @@ import re
 from collections.abc import Mapping
 
 from book_keeper.statement_readers.exceptions import DocumentReadError
-from book_keeper.statement_readers.passwords.password_candidate import PasswordCandidate
-from book_keeper.statement_readers.passwords.password_request import PasswordRequest
+from book_keeper.statement_readers.passwords.password_candidate import (
+    PasswordCandidate,
+)
+from book_keeper.statement_readers.passwords.password_request import (
+    PasswordRequest,
+)
 
 
 class MappingPasswordProvider:
