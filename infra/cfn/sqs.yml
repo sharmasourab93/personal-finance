@@ -1,0 +1,139 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: One reusable encrypted Personal Finance SQS queue and consumer DLQ, optionally subscribed to an SNS topic.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  ResourceName:
+    Type: String
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{0,49}$"
+    Description: Queue suffix, supplied from the selected parameter filename by the deployment workflow.
+  SourceTopicName:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[a-z0-9][a-z0-9-]{0,49}$"
+    Description: SNS parameter filename without .json, in the same project, account, region, and environment. Empty creates an unsubscribed queue.
+  QueueVisibilityTimeout:
+    Type: Number
+    Default: 900
+    MinValue: 1
+    MaxValue: 43200
+  MaxReceiveCount:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 1000
+
+Conditions:
+  HasSourceTopic: !Not [!Equals [!Ref SourceTopicName, ""]]
+
+Resources:
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-${EnvironmentName}-${ResourceName}-dlq"
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+      RedriveAllowPolicy:
+        redrivePermission: byQueue
+        sourceQueueArns:
+          - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-${ResourceName}"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  Queue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-${EnvironmentName}-${ResourceName}"
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 345600
+      ReceiveMessageWaitTimeSeconds: 20
+      VisibilityTimeout: !Ref QueueVisibilityTimeout
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        maxReceiveCount: !Ref MaxReceiveCount
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  QueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref Queue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - !If
+            - HasSourceTopic
+            - Sid: AllowSourceTopicDelivery
+              Effect: Allow
+              Principal:
+                Service: sns.amazonaws.com
+              Action: sqs:SendMessage
+              Resource: !GetAtt Queue.Arn
+              Condition:
+                ArnEquals:
+                  aws:SourceArn: !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-${SourceTopicName}"
+                StringEquals:
+                  aws:SourceAccount: !Ref AWS::AccountId
+            - !Ref AWS::NoValue
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "sqs:*"
+            Resource: !GetAtt Queue.Arn
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+                aws:PrincipalIsAWSService: false
+
+  DeadLetterQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref DeadLetterQueue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "sqs:*"
+            Resource: !GetAtt DeadLetterQueue.Arn
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+                aws:PrincipalIsAWSService: false
+
+  TopicSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasSourceTopic
+    DependsOn: QueuePolicy
+    Properties:
+      TopicArn: !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-${SourceTopicName}"
+      Protocol: sqs
+      Endpoint: !GetAtt Queue.Arn
+      RawMessageDelivery: true
+
+Outputs:
+  QueueArn:
+    Value: !GetAtt Queue.Arn
+  QueueUrl:
+    Value: !Ref Queue
+  DeadLetterQueueArn:
+    Value: !GetAtt DeadLetterQueue.Arn
+  DeadLetterQueueUrl:
+    Value: !Ref DeadLetterQueue
+  SubscribedTopicArn:
+    Condition: HasSourceTopic
+    Value: !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-${SourceTopicName}"

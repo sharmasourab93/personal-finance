@@ -32,7 +32,7 @@ jobs:
   deploy:
     name: Deploy VPC, S3 endpoint, and optional NAT
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
 
     steps:
@@ -82,20 +82,113 @@ jobs:
           esac
           PARAM_FILE="infra/params/network.json"
           STACK_NAME="personal-finance-${ENV_NAME}-network"
-          PARAMETER_LINES="$(jq -er '.[] | select(.ParameterKey != "EnvironmentName" and .ParameterKey != "EgressMode" and .ParameterKey != "S3PrefixListId") | "\(.ParameterKey)=\(.ParameterValue)"' "$PARAM_FILE")"
+          PARAMETER_LINES="$(jq -er '.[] | select(.ParameterKey != "EnvironmentName" and .ParameterKey != "EgressMode" and .ParameterKey != "S3PrefixListId" and .ParameterKey != "NatThirdAvailabilityZone") | "\(.ParameterKey)=\(.ParameterValue)"' "$PARAM_FILE")"
           mapfile -t PARAM_OVERRIDES <<< "$PARAMETER_LINES"
           PARAM_OVERRIDES+=(
             "EnvironmentName=${ENV_NAME}"
-            "EgressMode=${EGRESS_MODE}"
             "S3PrefixListId=${S3_PREFIX_LIST_ID}"
           )
+
+          CURRENT_MODE=None
+          CURRENT_GROUP=""
+          if STACK_CONTEXT="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+            --output json 2>"${RUNNER_TEMP}/personal-finance-stack-error.txt")"; then
+            STACK_STATUS="$(jq -er '.Stacks[0].StackStatus' <<< "$STACK_CONTEXT")"
+            if [[ "$STACK_STATUS" == ROLLBACK_COMPLETE ]]; then
+              echo "::error::The network stack is ROLLBACK_COMPLETE and cannot be updated. Recreate the failed network stack before rerunning."
+              exit 1
+            fi
+            CURRENT_MODE="$(jq -r '.Stacks[0].Outputs // [] | map(select(.OutputKey == "ActiveEgressMode")) | .[0].OutputValue // "None"' <<< "$STACK_CONTEXT")"
+            CURRENT_GROUP="$(jq -r '.Stacks[0].Outputs // [] | map(select(.OutputKey == "NatAutoScalingGroupName")) | .[0].OutputValue // ""' <<< "$STACK_CONTEXT")"
+          elif ! grep -q 'does not exist' "${RUNNER_TEMP}/personal-finance-stack-error.txt"; then
+            cat "${RUNNER_TEMP}/personal-finance-stack-error.txt" >&2
+            exit 1
+          fi
+
+          if [[ "$EGRESS_MODE" == NatInstanceSingle ]]; then
+            AVAILABLE_ZONES="$(aws ec2 describe-availability-zones \
+              --filters Name=zone-type,Values=availability-zone Name=state,Values=available \
+              --query 'AvailabilityZones[].ZoneName' --output json)"
+            BASE_SUBNETS=""
+            if [[ -n "$STACK_CONTEXT" ]]; then
+              BASE_SUBNETS="$(jq -r '.Stacks[0].Outputs // [] | map(select(.OutputKey == "PublicSubnetIds")) | .[0].OutputValue // ""' <<< "$STACK_CONTEXT")"
+            fi
+            if [[ -n "$BASE_SUBNETS" ]]; then
+              IFS=',' read -r -a BASE_SUBNET_IDS <<< "$BASE_SUBNETS"
+              BASE_ZONES="$(aws ec2 describe-subnets --subnet-ids "${BASE_SUBNET_IDS[@]}" \
+                --query 'Subnets[].AvailabilityZone' --output json)"
+            else
+              # Match Fn::GetAZs, which prefers zones with default subnets.
+              DEFAULT_ZONES="$(aws ec2 describe-subnets --filters Name=default-for-az,Values=true \
+                --query 'Subnets[].AvailabilityZone' --output json)"
+              BASE_ZONES="$(jq -cn --argjson defaults "$DEFAULT_ZONES" --argjson available "$AVAILABLE_ZONES" \
+                '($defaults | unique | sort) as $d | (if ($d | length) > 0 then $d else ($available | sort) end) | .[0:2]')"
+            fi
+            THIRD_ZONE="$(jq -nr --argjson base "$BASE_ZONES" --argjson available "$AVAILABLE_ZONES" \
+              '$available | sort | map(select(. as $zone | $base | index($zone) | not)) | .[0] // ""')"
+            if [[ -z "$THIRD_ZONE" ]]; then
+              echo "::error::No third enabled standard Availability Zone was found for the NAT subnet."
+              exit 1
+            fi
+            PARAM_OVERRIDES+=("NatThirdAvailabilityZone=${THIRD_ZONE}")
+
+            NAT_TYPE="$(jq -er '.[] | select(.ParameterKey == "NatInstanceType") | .ParameterValue' "$PARAM_FILE")"
+            if [[ "$NAT_TYPE" == t4g.* ]]; then
+              AMI_PARAMETER="$(jq -r '[.[] | select(.ParameterKey == "NatArmInstanceAmiId") | .ParameterValue][0] // "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"' "$PARAM_FILE")"
+            else
+              AMI_PARAMETER="$(jq -er '.[] | select(.ParameterKey == "NatInstanceAmiId") | .ParameterValue' "$PARAM_FILE")"
+            fi
+            AMI_ID="$(aws ssm get-parameter --name "$AMI_PARAMETER" --query 'Parameter.Value' --output text)"
+            TYPE_ARCH="$(aws ec2 describe-instance-types --instance-types "$NAT_TYPE" \
+              --query 'InstanceTypes[0].ProcessorInfo.SupportedArchitectures[0]' --output text)"
+            AMI_ARCH="$(aws ec2 describe-images --image-ids "$AMI_ID" --query 'Images[0].Architecture' --output text)"
+            if [[ "$TYPE_ARCH" == None || "$AMI_ARCH" == None || "$TYPE_ARCH" != "$AMI_ARCH" ]]; then
+              echo "::error::NAT instance architecture ${TYPE_ARCH} does not match AMI architecture ${AMI_ARCH}."
+              exit 1
+            fi
+          fi
+
+          clear_private_default_routes() {
+            PRIVATE_ROUTES="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+              --query "Stacks[0].Outputs[?OutputKey=='PrivateRouteTableIds'].OutputValue | [0]" --output text)"
+            IFS=',' read -r -a ROUTE_TABLE_IDS <<< "$PRIVATE_ROUTES"
+            if [[ "$PRIVATE_ROUTES" == "None" || "$PRIVATE_ROUTES" == "" ]]; then
+              echo "::error::Missing private route-table outputs; refusing route cleanup."
+              exit 1
+            fi
+            for ROUTE_TABLE_ID in "${ROUTE_TABLE_IDS[@]}"; do
+              if [[ ! "$ROUTE_TABLE_ID" =~ ^rtb-[a-z0-9]+$ ]]; then exit 1; fi
+              DEFAULT_ROUTE="$(aws ec2 describe-route-tables --route-table-ids "$ROUTE_TABLE_ID" \
+                --query "RouteTables[0].Routes[?DestinationCidrBlock=='0.0.0.0/0'].DestinationCidrBlock | [0]" --output text)"
+              if [[ "$DEFAULT_ROUTE" == 0.0.0.0/0 ]]; then
+                aws ec2 delete-route --route-table-id "$ROUTE_TABLE_ID" --destination-cidr-block 0.0.0.0/0
+              fi
+            done
+          }
+
+          # Release route ownership before switching NAT implementations or modes.
+          # Drain the former Auto Scaling group before creating the standalone instance.
+          if [[ "$CURRENT_MODE" != None ]] && \
+            { [[ "$CURRENT_MODE" != "$EGRESS_MODE" ]] || \
+              [[ "$CURRENT_MODE" == NatInstanceSingle && -n "$CURRENT_GROUP" ]]; }; then
+            aws cloudformation deploy --stack-name "$STACK_NAME" \
+              --template-file infra/cfn/network.yml \
+              --parameter-overrides "${PARAM_OVERRIDES[@]}" EgressMode=None \
+              --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset
+            clear_private_default_routes
+          fi
 
           aws cloudformation deploy \
             --stack-name "$STACK_NAME" \
             --template-file infra/cfn/network.yml \
-            --parameter-overrides "${PARAM_OVERRIDES[@]}" \
+            --parameter-overrides "${PARAM_OVERRIDES[@]}" "EgressMode=${EGRESS_MODE}" \
+            --capabilities CAPABILITY_IAM \
             --tags Project=personal-finance "Environment=${ENV_NAME}" \
             --no-fail-on-empty-changeset
+
+          if [[ "$EGRESS_MODE" == None ]]; then
+            clear_private_default_routes
+          fi
 
           aws cloudformation describe-stacks \
             --stack-name "$STACK_NAME" \

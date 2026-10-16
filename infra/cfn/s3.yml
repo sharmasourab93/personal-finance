@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Private, versioned Personal Finance attachment bucket in Mumbai. Event notifications are added later.
+Description: Personal Finance attachment bucket with SNS object-created notifications.
 
 Parameters:
   ProjectName:
@@ -22,7 +22,7 @@ Parameters:
     Type: String
     Default: attachments
     AllowedPattern: "^[a-z0-9][a-z0-9-]{2,15}$"
-    Description: Bucket purpose suffix, limited to keep the complete bucket name within 63 characters.
+    Description: Bucket purpose suffix, limited to keep the name within 63 characters.
 
   NoncurrentVersionExpirationDays:
     Type: Number
@@ -37,6 +37,15 @@ Parameters:
     MinValue: 1
     MaxValue: 365
     Description: Days before an incomplete multipart upload is aborted.
+
+  AttachmentNotificationTopicArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$"
+    Description: Optional existing standard SNS topic in this account and region, already permitting this bucket to publish.
+
+Conditions:
+  HasAttachmentNotificationTopic: !Not [!Equals [!Ref AttachmentNotificationTopicArn, ""]]
 
 Resources:
   AttachmentBucket:
@@ -81,6 +90,12 @@ Resources:
           Value: !Ref BucketPurpose
       VersioningConfiguration:
         Status: Enabled
+      NotificationConfiguration: !If
+        - HasAttachmentNotificationTopic
+        - TopicConfigurations:
+            - Event: "s3:ObjectCreated:*"
+              Topic: !Ref AttachmentNotificationTopicArn
+        - !Ref AWS::NoValue
 
   AttachmentBucketPolicy:
     Type: AWS::S3::BucketPolicy

@@ -1,0 +1,48 @@
+name: Deploy Personal Finance SNS
+
+on:
+  workflow_dispatch:
+    inputs:
+      parameter_file:
+        description: Filename inside infra/params/sns/. Its basename names the topic and stack.
+        required: true
+        type: string
+        default: sns-attachment-events.json
+      connect_bucket_notifications:
+        description: Allow the deployed attachment bucket to publish and update its notifications to this topic.
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Serializes attachment notification updates with the normal bucket workflow.
+concurrency:
+  group: personal-finance-s3-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-ap-south-1
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::210347900609:role/personal-finance-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-deploy
+          role-session-name: personal-finance-${{ github.run_id }}
+          role-skip-session-tagging: true
+      - name: Deploy selected topic
+        shell: bash
+        env:
+          ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+          PARAMETER_FILE: ${{ inputs.parameter_file }}
+          CONNECT_BUCKET: ${{ inputs.connect_bucket_notifications }}
+        run: bash .github/scripts/deploy-messaging.sh sns
