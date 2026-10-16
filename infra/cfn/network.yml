@@ -434,3 +434,7 @@ Outputs:
     Value: !Ref WorkloadSecurityGroup
     Export:
       Name: !Sub "${ProjectName}-${EnvironmentName}-workload-sg-id"
+
+  S3GatewayEndpointId:
+    Description: S3 gateway endpoint ID.
+    Value: !Ref S3GatewayEndpoint
