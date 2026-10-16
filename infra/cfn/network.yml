@@ -37,7 +37,7 @@ Parameters:
   PublicSubnetCCidr:
     Type: String
     Default: 10.50.2.0/24
-    Description: CIDR block for the optional third public subnet offered to NAT Auto Scaling.
+    Description: CIDR block for the optional third public subnet used by the standalone NAT instance.
 
   NatThirdAvailabilityZone:
     Type: String
@@ -336,14 +336,6 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action: ec2:ModifyInstanceAttribute
-                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
-                Condition:
-                  StringEquals:
-                    ec2:ResourceTag/Project: !Ref ProjectName
-                    ec2:ResourceTag/Environment: !Ref EnvironmentName
-                    ec2:ResourceTag/Purpose: nat
-              - Effect: Allow
                 Action:
                   - ec2:CreateRoute
                   - ec2:ReplaceRoute
@@ -391,17 +383,27 @@ Resources:
           Fn::Base64: !Sub |
             #!/bin/bash
             set -euo pipefail
+            exec > >(tee -a /var/log/personal-finance-nat-bootstrap.log /dev/console) 2>&1
             export AWS_DEFAULT_REGION=${AWS::Region}
             export AWS_RETRY_MODE=standard
             export AWS_MAX_ATTEMPTS=10
             INSTANCE_ID=unknown
+            BOOTSTRAP_STEP=metadata
             signal_result() {
               RESULT=$?
               trap - EXIT
               STATUS=FAILURE
-              if [[ "$RESULT" -eq 0 ]]; then STATUS=SUCCESS; fi
+              if [[ "$RESULT" -eq 0 ]]; then
+                STATUS=SUCCESS
+                echo "NAT bootstrap completed successfully for $INSTANCE_ID."
+              else
+                echo "NAT bootstrap failed: step=$BOOTSTRAP_STEP exit=$RESULT instance=$INSTANCE_ID"
+                if [[ "$BOOTSTRAP_STEP" == start-route-service ]]; then
+                  journalctl --no-pager -u personal-finance-nat-routes.service -n 40 || true
+                fi
+              fi
               aws cloudformation signal-resource --stack-name '${AWS::StackId}' \
-                --logical-resource-id NatAutoScalingGroup --unique-id "$INSTANCE_ID" \
+                --logical-resource-id NatInstance --unique-id "$INSTANCE_ID" \
                 --status "$STATUS" || RESULT=1
               exit "$RESULT"
             }
@@ -410,11 +412,14 @@ Resources:
               -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)"
             INSTANCE_ID="$(curl --fail --silent --show-error --retry 5 --connect-timeout 2 --max-time 10 \
               -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)"
+            BOOTSTRAP_STEP=install-iptables
             dnf install -y --setopt=install_weak_deps=False iptables-services
+            BOOTSTRAP_STEP=configure-forwarding
             sysctl -w net.ipv4.ip_forward=1
             echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/99-personal-finance-nat.conf
             DEFAULT_IFACE="$(ip route show default | awk '{print $5; exit}')"
             test -n "$DEFAULT_IFACE"
+            BOOTSTRAP_STEP=configure-firewall
             iptables -t nat -A POSTROUTING -o "$DEFAULT_IFACE" -j MASQUERADE
             iptables -F FORWARD
             iptables -P FORWARD DROP
@@ -423,8 +428,7 @@ Resources:
             iptables -A FORWARD -s ${PrivateSubnetBCidr} -p tcp --dport 443 -j ACCEPT
             iptables-save > /etc/sysconfig/iptables
             systemctl enable --now iptables
-            aws ec2 modify-instance-attribute --instance-id "$INSTANCE_ID" --no-source-dest-check
-
+            BOOTSTRAP_STEP=install-route-services
             cat > /usr/local/sbin/personal-finance-nat-routes <<'NAT_ROUTES'
             #!/bin/bash
             set -euo pipefail
@@ -486,55 +490,37 @@ Resources:
             WantedBy=multi-user.target
             CLEANUP_SERVICE
             systemctl daemon-reload
+            BOOTSTRAP_STEP=start-route-service
             systemctl start personal-finance-nat-routes.service
+            BOOTSTRAP_STEP=enable-route-services
             systemctl enable --now personal-finance-nat-routes.timer personal-finance-nat-cleanup.service
+            BOOTSTRAP_STEP=complete
 
-  NatAutoScalingGroup:
-    Type: AWS::AutoScaling::AutoScalingGroup
+  NatInstance:
+    Type: AWS::EC2::Instance
     Condition: UseNatInstance
     DependsOn:
       - PublicDefaultRoute
-      - PublicSubnetARouteTableAssociation
-      - PublicSubnetBRouteTableAssociation
       - PublicSubnetCRouteTableAssociation
     CreationPolicy:
       ResourceSignal:
         Count: 1
         Timeout: PT15M
-    UpdatePolicy:
-      AutoScalingRollingUpdate:
-        MinInstancesInService: 0
-        MaxBatchSize: 1
-        PauseTime: PT15M
-        WaitOnResourceSignals: true
     Properties:
-      MinSize: "1"
-      MaxSize: "1"
-      DesiredCapacity: "1"
-      AvailabilityZoneDistribution:
-        CapacityDistributionStrategy: balanced-best-effort
-      VPCZoneIdentifier:
-        - !Ref PublicSubnetA
-        - !Ref PublicSubnetB
-        - !Ref PublicSubnetC
       LaunchTemplate:
         LaunchTemplateId: !Ref NatLaunchTemplate
         Version: !GetAtt NatLaunchTemplate.LatestVersionNumber
-      HealthCheckType: EC2
-      HealthCheckGracePeriod: 300
+      SubnetId: !Ref PublicSubnetC
+      SourceDestCheck: false
       Tags:
         - Key: Name
           Value: !Sub "${ProjectName}-${EnvironmentName}-nat-instance"
-          PropagateAtLaunch: true
         - Key: Project
           Value: !Ref ProjectName
-          PropagateAtLaunch: true
         - Key: Environment
           Value: !Ref EnvironmentName
-          PropagateAtLaunch: true
         - Key: Purpose
           Value: nat
-          PropagateAtLaunch: true
 
 
   PrivateRouteTableA:
@@ -701,12 +687,17 @@ Outputs:
     Description: Configured internet egress mode; S3 endpoint access is independent of this setting.
     Value: !Ref EgressMode
 
-  NatAutoScalingGroupName:
+  NatInstanceId:
     Condition: UseNatInstance
-    Description: Auto Scaling group maintaining one NAT instance across the public subnets.
-    Value: !Ref NatAutoScalingGroup
+    Description: Standalone NAT EC2 instance ID.
+    Value: !Ref NatInstance
+
+  NatInstanceAvailabilityZone:
+    Condition: UseNatInstance
+    Description: Availability Zone of the standalone NAT instance.
+    Value: !GetAtt NatInstance.AvailabilityZone
 
   NatPublicSubnetCId:
     Condition: UseNatInstance
-    Description: Optional third public subnet offered to the NAT Auto Scaling group.
+    Description: Optional third public subnet used by the standalone NAT instance.
     Value: !Ref PublicSubnetC
