@@ -1,0 +1,72 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: One reusable standard Personal Finance SNS topic, optionally accepting events from an S3 bucket.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  ResourceName:
+    Type: String
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{0,49}$"
+    Description: Topic suffix, supplied from the selected parameter filename by the deployment workflow.
+  AttachmentBucketName:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    Description: Optional bucket allowed to publish. The SNS workflow resolves it when connecting attachment notifications.
+
+Conditions:
+  HasAttachmentBucket: !Not [!Equals [!Ref AttachmentBucketName, ""]]
+
+Resources:
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-${EnvironmentName}-${ResourceName}"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  TopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref Topic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - !If
+            - HasAttachmentBucket
+            - Sid: AllowAttachmentBucketPublish
+              Effect: Allow
+              Principal:
+                Service: s3.amazonaws.com
+              Action: sns:Publish
+              Resource: !Ref Topic
+              Condition:
+                ArnEquals:
+                  aws:SourceArn: !Sub "arn:${AWS::Partition}:s3:::${AttachmentBucketName}"
+                StringEquals:
+                  aws:SourceAccount: !Ref AWS::AccountId
+            - !Ref AWS::NoValue
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "sns:*"
+            Resource: !Ref Topic
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+                aws:PrincipalIsAWSService: false
+
+Outputs:
+  TopicArn:
+    Value: !Ref Topic
+  TopicName:
+    Value: !GetAtt Topic.TopicName

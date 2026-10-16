@@ -1,0 +1,22 @@
+[
+  {
+    "ParameterKey": "ProjectName",
+    "ParameterValue": "personal-finance"
+  },
+  {
+    "ParameterKey": "EnvironmentName",
+    "ParameterValue": "dev"
+  },
+  {
+    "ParameterKey": "SourceTopicName",
+    "ParameterValue": "attachment-events"
+  },
+  {
+    "ParameterKey": "QueueVisibilityTimeout",
+    "ParameterValue": "900"
+  },
+  {
+    "ParameterKey": "MaxReceiveCount",
+    "ParameterValue": "5"
+  }
+]
