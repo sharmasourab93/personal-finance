@@ -17,15 +17,31 @@ fail() {
 }
 
 # Only selected query results reach variables; AWS diagnostics never reach logs.
-aws_query() {
-  local status=0
-  aws "$@" 2>/dev/null || status=$?
+aws_query() (
+  local status=0 error_file error_text reason
+  error_file="$(mktemp 2>/dev/null)" || {
+    printf '::error::Could not prepare protected AWS diagnostics.\n' >&2
+    return 1
+  }
+  trap 'rm -f -- "$error_file" 2>/dev/null' EXIT
+  aws "$@" 2>"$error_file" || status=$?
   if (( status != 0 )); then
-    printf '::error::AWS %s %s failed (exit %s). Inspect AWS directly for resource details.\n' \
-      "$1" "$2" "$status" >&2
+    error_text="$(<"$error_file")"
+    # Emit fixed categories only, never the AWS response or resource identifiers.
+    case "$error_text" in
+      *"(AccessDenied)"*|*"(AccessDeniedException)"*|*"(UnauthorizedOperation)"*)
+        reason="Access denied. Check the deployment role's permission for this operation and any explicit denies." ;;
+      *"(ValidationError)"*"does not exist"*)
+        reason="Requested stack not found. Check the stack name, branch environment, account secret, and region." ;;
+      *"(ExpiredToken)"*|*"(ExpiredTokenException)"*|*"(InvalidClientTokenId)"*)
+        reason="AWS credentials are expired or invalid. Configure credentials again." ;;
+      *) reason="AWS returned an unclassified error. Inspect AWS directly for resource details." ;;
+    esac
+    printf '::error::AWS %s %s failed (exit %s). %s\n' \
+      "$1" "$2" "$status" "$reason" >&2
     return "$status"
   fi
-}
+)
 
 aws_quiet() {
   aws_query "$@" >/dev/null
@@ -131,7 +147,12 @@ fi
 # Resolve dependencies for the selected service.
 if [[ "$SERVICE" == sns && "$CONNECT_BUCKET" == true ]]; then
   BUCKET_STACK="personal-finance-${ENV_NAME}-attachments"
-  BUCKET_NAME="$(stack_output "$BUCKET_STACK" AttachmentBucketName)"
+  echo "Resolving the attachment bucket from its existing CloudFormation stack."
+  BUCKET_NAME="$(stack_output "$BUCKET_STACK" AttachmentBucketName)" || {
+    status=$?
+    printf '::error::Cannot connect bucket notifications. Verify the existing attachment stack in Mumbai and cloudformation:DescribeStacks permission on the deployment role. To create SNS first, leave connect_bucket_notifications unchecked.\n' >&2
+    exit "$status"
+  }
   [[ "$BUCKET_NAME" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || fail "The attachment stack must expose AttachmentBucketName."
   set_parameter AttachmentBucketName "$BUCKET_NAME"
 elif [[ "$SERVICE" == sqs ]]; then
