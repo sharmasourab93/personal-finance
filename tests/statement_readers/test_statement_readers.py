@@ -1,0 +1,247 @@
+"""Synthetic examples for complete readers and source-independent routing."""
+
+from copy import deepcopy
+from decimal import Decimal
+from unittest import TestCase
+from unittest.mock import Mock
+
+from book_keeper.statement_readers.api import build_default_service
+from book_keeper.statement_readers.exceptions import (
+    ExtractionError,
+    StatementValidationError,
+    UnsupportedStatementError,
+)
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.models.statement_input import StatementInput
+from book_keeper.statement_readers.readers.bank_accounts import (
+    HdfcBankStatementReader,
+    SbiBankStatementReader,
+)
+from book_keeper.statement_readers.readers.credit_cards.federal_credit_card_reader import (
+    FederalCreditCardReader,
+)
+from book_keeper.statement_readers.readers.credit_cards.hdfc_credit_card_reader import (
+    HdfcCreditCardReader,
+)
+
+
+def context_for(
+    text: str, tables: list | None = None, words: list | None = None
+) -> StatementContext:
+    """Construct an opened-document double using only synthetic content."""
+
+    page = Mock()
+    page.extract_text.return_value = text
+    page.extract_tables.return_value = tables or []
+    page.extract_words.return_value = words or []
+    page.filter.return_value = page
+    page.dedupe_chars.return_value = page
+    return StatementContext(
+        StatementInput("renamed.pdf", b""), Mock(pdf=Mock(pages=[page]))
+    )
+
+
+SCAPIA = """Scapia Federal Credit Card
+XXXXXXXXXXXX1234 01 Sep 2026 - 30 Sep 2026
+Previous balance ₹100.00
+Payments and refunds -₹100.00
+Transactions +₹120.00
+Cash withdrawal +₹0.00
+Fees and interest +₹0.00
+New balance ₹120.00
+Your Transactions
+10-09-2026 · 10:30 Synthetic merchant ₹120.00
+11-09-2026 · 09:15 Synthetic payment Payment +₹100.00
+"""
+
+
+class StatementReaderTests(TestCase):
+    """Exercise direction markers, row coverage, and meaningful negative cases."""
+
+    def test_hdfc_card_summary_allows_only_whole_rupee_due_rounding(
+        self,
+    ) -> None:
+        words = [{"text": "PREVIOUS", "top": 10, "bottom": 20, "x0": 0}]
+        for index, value in enumerate(
+            ("100.05", "100.00", "50.33", "0.00", "50.00")
+        ):
+            words.append({"text": f"C{value}", "top": 30, "x0": index * 100})
+        context = context_for("", words=words)
+        transactions = [
+            Mock(amount=Decimal("100.00"), direction="credit"),
+            Mock(amount=Decimal("50.33"), direction="debit"),
+        ]
+        summary = HdfcCreditCardReader._validate_summary(context, transactions)
+        self.assertEqual(summary["due_rounding_adjustment"], "-0.38")
+        words[-1]["text"] = "C49.00"
+        with self.assertRaisesRegex(
+            StatementValidationError, "closing balance"
+        ):
+            HdfcCreditCardReader._validate_summary(context, transactions)
+        words[-1]["text"] = "C50.00"
+        transactions[-1].amount = Decimal("50.34")
+        with self.assertRaisesRegex(
+            StatementValidationError, "transaction totals"
+        ):
+            HdfcCreditCardReader._validate_summary(context, transactions)
+
+    def test_scapia_signs_and_summary(self) -> None:
+        reader = FederalCreditCardReader()
+        context = context_for(SCAPIA)
+        self.assertTrue(reader.can_read(context))
+        result = reader.read(context)
+        self.assertEqual(
+            [t.signed_amount for t in result.transactions],
+            [Decimal("120.00"), Decimal("-100.00")],
+        )
+        self.assertEqual(result.account_identifier, "XXXXXXXXXXXX1234")
+
+    def test_scapia_missing_row_and_amount_mismatch_fail(self) -> None:
+        for text in [
+            SCAPIA.replace("₹120.00\n11-", "₹121.00\n11-"),
+            SCAPIA.replace(
+                "10-09-2026 · 10:30 Synthetic merchant ₹120.00\n", ""
+            ),
+        ]:
+            with self.assertRaises(StatementValidationError):
+                FederalCreditCardReader().read(context_for(text))
+
+    def test_scapia_malformed_and_out_of_period_rows_fail(self) -> None:
+        with self.assertRaises(ExtractionError):
+            FederalCreditCardReader().read(
+                context_for(
+                    SCAPIA.replace(
+                        "Synthetic merchant ₹120.00",
+                        "Synthetic merchant unreadable",
+                    )
+                )
+            )
+        with self.assertRaises(StatementValidationError):
+            FederalCreditCardReader().read(
+                context_for(SCAPIA.replace("10-09-2026", "10-10-2026"))
+            )
+
+    def test_hdfc_bank_tables_reconcile_and_preserve_multiline_narration(
+        self,
+    ) -> None:
+        text = """HDFC Bank Savings Account Details
+Account Number : XXXX1234
+Statement From : 01/09/2026 To 30/09/2026
+Txn Date Narration Withdrawals Deposits Closing Balance
+Opening Balance Debit Amount Credit Amount Closing Balance
+100.00 10.00 20.00 110.00
+Debit Count Credit Count
+1 1
+"""
+        tables = [
+            [
+                [
+                    "Txn Date",
+                    "Narration",
+                    "Withdrawals",
+                    "Deposits",
+                    "Closing Balance",
+                ],
+                [
+                    "10/09/2026",
+                    "Synthetic\nwithdrawal",
+                    "10.00",
+                    "0.00",
+                    "90.00",
+                ],
+                ["11/09/2026", "Synthetic deposit", "0.00", "20.00", "110.00"],
+            ]
+        ]
+        words = [
+            {"x0": 50, "text": value} for value in ("10/09/2026", "11/09/2026")
+        ]
+        context = context_for(text, tables, words)
+        reader = HdfcBankStatementReader()
+        self.assertTrue(reader.can_read(context))
+        self.assertEqual(
+            reader.read(context).transactions[0].description,
+            "Synthetic withdrawal",
+        )
+        broken = deepcopy(tables)
+        broken[0].pop()
+        with self.assertRaisesRegex(ExtractionError, "coverage"):
+            reader.read(context_for(text, broken, words))
+
+    def test_sbi_savings_table_ignores_fixed_deposit_summary(self) -> None:
+        text = """SBIN0000001 TRANSACTION DETAILS
+SAVINGS ACCOUNT
+XXXX1234
+Transaction Reference
+Your Opening Balance on 01-09-26: 100.00
+Your Closing Balance on 30-09-26: 90.00
+"""
+        tables = [
+            [
+                ["Account Type", "Account Number", "Deposit Amount"],
+                ["Fixed Deposit", "XXXX2222", "500.00"],
+            ],
+            [
+                [
+                    "Date",
+                    "Transaction Reference",
+                    "",
+                    "",
+                    "",
+                    "Credit",
+                    "Debit",
+                    "Balance",
+                ],
+                [
+                    "Your Opening",
+                    "Balance on 01-09-26:",
+                    "",
+                    "100.00",
+                    "null",
+                    "null",
+                    "null",
+                    "null",
+                ],
+                [
+                    "10-09-26",
+                    "Synthetic\nwithdrawal",
+                    "",
+                    "",
+                    "null",
+                    "0",
+                    "10.00",
+                    "90.00",
+                ],
+                [
+                    "Your Closing Balance on 30-09-26:",
+                    "",
+                    "90.00",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                ],
+            ],
+        ]
+        context = context_for(text, tables, [{"x0": 20, "text": "10-09-26"}])
+        reader = SbiBankStatementReader()
+        self.assertTrue(reader.can_read(context))
+        result = reader.read(context)
+        self.assertEqual(len(result.transactions), 1)
+        self.assertEqual(result.transactions[0].amount, Decimal("10.00"))
+
+    def test_no_filename_only_card_detection(self) -> None:
+        context = context_for("Unrelated document")
+        context = StatementContext(
+            StatementInput("6529_Retail_Rubyx.pdf", b""), context.pdf_document
+        )
+        with self.assertRaises(UnsupportedStatementError):
+            build_default_service()._reader_registry.resolve(context)
+
+    def test_service_empty_result_requires_reader_validation(self) -> None:
+        service = build_default_service()
+        with self.assertRaises(StatementValidationError):
+            service._validate_result("synthetic", [])
+        service._validate_result("synthetic", [], validated_empty=True)
