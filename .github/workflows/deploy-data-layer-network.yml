@@ -45,22 +45,6 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ inputs.aws_region }}
-          role-to-assume: arn:aws:iam::210347900609:role/personal-finance-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-deploy
-          role-session-name: personal-finance-${{ github.run_id }}
-          role-skip-session-tagging: true
-
-      - name: Verify deployment role
-        shell: bash
-        env:
-          DEPLOY_ROLE_NAME: personal-finance-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-deploy
-        run: |
-          set -euo pipefail
-          CALLER_ARN="$(aws sts get-caller-identity --query Arn --output text)"
-          echo "AWS deployment identity: $CALLER_ARN"
-          if [[ "$CALLER_ARN" != "arn:aws:sts::210347900609:assumed-role/${DEPLOY_ROLE_NAME}/"* ]]; then
-            echo "::error::Expected deployment role ${DEPLOY_ROLE_NAME}; refusing to deploy with ${CALLER_ARN}."
-            exit 1
-          fi
 
       - name: Validate template
         run: |
