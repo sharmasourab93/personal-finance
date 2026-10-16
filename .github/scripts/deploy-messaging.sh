@@ -88,7 +88,7 @@ case "$SERVICE" in
   sns|sqs)
     [[ "$PARAMETER_FILE" =~ ^[a-z0-9][a-z0-9-]{0,49}\.json$ ]] || fail "Select a JSON filename, without a directory, using up to 50 lowercase letters, numbers, or hyphens."
     RESOURCE_NAME="${PARAMETER_FILE%.json}"
-    PARAM_FILE="infra/params/${SERVICE}/${PARAMETER_FILE}"
+    PARAM_FILE="infra/params/${PARAMETER_FILE}"
     STACK_NAME="personal-finance-${ENV_NAME}-${SERVICE}-${RESOURCE_NAME}"
     TEMPLATE_FILE="infra/cfn/${SERVICE}.yml"
     ;;

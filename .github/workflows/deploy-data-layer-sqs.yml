@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       parameter_file:
-        description: Filename inside infra/params/sqs/. Its basename names the queue and stack.
+        description: Filename inside infra/params/. Its basename names the queue and stack.
         required: true
         type: string
         default: sqs-attachment-ingestion.json

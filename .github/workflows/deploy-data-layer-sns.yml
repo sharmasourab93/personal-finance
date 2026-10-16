@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       parameter_file:
-        description: Filename inside infra/params/sns/. Its basename names the topic and stack.
+        description: Filename inside infra/params/. Its basename names the topic and stack.
         required: true
         type: string
         default: sns-attachment-events.json
