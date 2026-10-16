@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Personal Finance VPC, S3 gateway endpoint, and optional NAT egress in Mumbai.
+Description: Personal Finance VPC
 
 Parameters:
   ProjectName:
@@ -34,16 +34,6 @@ Parameters:
     Default: 10.50.1.0/24
     Description: CIDR block for public subnet B.
 
-  PublicSubnetCCidr:
-    Type: String
-    Default: 10.50.2.0/24
-    Description: CIDR block for the optional third public subnet used by the standalone NAT instance.
-
-  NatThirdAvailabilityZone:
-    Type: String
-    Default: ""
-    Description: Third NAT subnet zone, discovered automatically by the network workflow. Empty uses the third Fn::GetAZs result.
-
   PrivateSubnetACidr:
     Type: String
     Default: 10.50.10.0/24
@@ -62,7 +52,7 @@ Parameters:
       - NatGatewaySingle
       - NatGatewayPerAz
       - NatInstanceSingle
-    Description: None keeps S3 access through its endpoint; NatInstanceSingle enables internet egress through EC2.
+    Description: Outbound internet mode for private subnets.
 
   NatInstanceType:
     Type: String
@@ -71,23 +61,13 @@ Parameters:
       - t4g.nano
       - t4g.micro
       - t3a.nano
-      - t3a.micro
-    Description: NAT instance type. The launch template selects the matching ARM64 or x86_64 image.
+      - t3.micro
+    Description: EC2 instance type used only when EgressMode is NatInstanceSingle.
 
   NatInstanceAmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
-    Description: Standard Amazon Linux 2023 x86_64 AMI for t3a NAT instances.
-
-  NatArmInstanceAmiId:
-    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
-    Description: Standard Amazon Linux 2023 ARM64 AMI selected automatically for t4g NAT instances.
-
-  S3PrefixListId:
-    Type: String
-    AllowedPattern: "^pl-[a-z0-9]+$"
-    Description: Regional S3 managed prefix list ID, resolved automatically by the network workflow.
+    Description: Amazon Linux AMI for NatInstanceSingle. Default matches t4g ARM instance types.
 
   AllowedHttpsEgressCidr1:
     Type: String
@@ -115,20 +95,10 @@ Conditions:
     - !Equals [!Ref EgressMode, NatGatewayPerAz]
   UseNatGatewayPerAz: !Equals [!Ref EgressMode, NatGatewayPerAz]
   UseNatInstance: !Equals [!Ref EgressMode, NatInstanceSingle]
-  UseArmNatImage: !Or
-    - !Equals [!Ref NatInstanceType, t4g.nano]
-    - !Equals [!Ref NatInstanceType, t4g.micro]
-  HasNatThirdAvailabilityZone: !Not [!Equals [!Ref NatThirdAvailabilityZone, ""]]
   UsePrivateInternetEgress: !Not [!Equals [!Ref EgressMode, None]]
-  HasAllowedHttpsEgressCidr1: !And
-    - !Condition UsePrivateInternetEgress
-    - !Not [!Equals [!Ref AllowedHttpsEgressCidr1, ""]]
-  HasAllowedHttpsEgressCidr2: !And
-    - !Condition UsePrivateInternetEgress
-    - !Not [!Equals [!Ref AllowedHttpsEgressCidr2, ""]]
-  HasAllowedHttpsEgressCidr3: !And
-    - !Condition UsePrivateInternetEgress
-    - !Not [!Equals [!Ref AllowedHttpsEgressCidr3, ""]]
+  HasAllowedHttpsEgressCidr1: !Not [!Equals [!Ref AllowedHttpsEgressCidr1, ""]]
+  HasAllowedHttpsEgressCidr2: !Not [!Equals [!Ref AllowedHttpsEgressCidr2, ""]]
+  HasAllowedHttpsEgressCidr3: !Not [!Equals [!Ref AllowedHttpsEgressCidr3, ""]]
   HasAllowedHttpsEgressPrefixListId1: !Not [!Equals [!Ref AllowedHttpsEgressPrefixListId1, ""]]
 
 Resources:
@@ -164,7 +134,7 @@ Resources:
     Properties:
       VpcId: !Ref Vpc
       CidrBlock: !Ref PublicSubnetACidr
-      AvailabilityZone: !Select ["0", !GetAZs ""]
+      AvailabilityZone: !Select [0, !GetAZs ""]
       MapPublicIpOnLaunch: true
       Tags:
         - Key: Name
@@ -175,33 +145,18 @@ Resources:
     Properties:
       VpcId: !Ref Vpc
       CidrBlock: !Ref PublicSubnetBCidr
-      AvailabilityZone: !Select ["1", !GetAZs ""]
+      AvailabilityZone: !Select [1, !GetAZs ""]
       MapPublicIpOnLaunch: true
       Tags:
         - Key: Name
           Value: !Sub "${ProjectName}-${EnvironmentName}-public-b"
-
-  PublicSubnetC:
-    Type: AWS::EC2::Subnet
-    Condition: UseNatInstance
-    Properties:
-      VpcId: !Ref Vpc
-      CidrBlock: !Ref PublicSubnetCCidr
-      AvailabilityZone: !If
-        - HasNatThirdAvailabilityZone
-        - !Ref NatThirdAvailabilityZone
-        - !Select ["2", !GetAZs ""]
-      MapPublicIpOnLaunch: true
-      Tags:
-        - Key: Name
-          Value: !Sub "${ProjectName}-${EnvironmentName}-public-c"
 
   PrivateSubnetA:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
       CidrBlock: !Ref PrivateSubnetACidr
-      AvailabilityZone: !Select ["0", !GetAZs ""]
+      AvailabilityZone: !Select [0, !GetAZs ""]
       MapPublicIpOnLaunch: false
       Tags:
         - Key: Name
@@ -212,7 +167,7 @@ Resources:
     Properties:
       VpcId: !Ref Vpc
       CidrBlock: !Ref PrivateSubnetBCidr
-      AvailabilityZone: !Select ["1", !GetAZs ""]
+      AvailabilityZone: !Select [1, !GetAZs ""]
       MapPublicIpOnLaunch: false
       Tags:
         - Key: Name
@@ -245,13 +200,6 @@ Resources:
     Properties:
       RouteTableId: !Ref PublicRouteTable
       SubnetId: !Ref PublicSubnetB
-
-  PublicSubnetCRouteTableAssociation:
-    Type: AWS::EC2::SubnetRouteTableAssociation
-    Condition: UseNatInstance
-    Properties:
-      RouteTableId: !Ref PublicRouteTable
-      SubnetId: !Ref PublicSubnetC
 
   NatEipA:
     Type: AWS::EC2::EIP
@@ -319,199 +267,27 @@ Resources:
         - Key: Name
           Value: !Sub "${ProjectName}-${EnvironmentName}-nat-instance-sg"
 
-  NatInstanceRole:
-    Type: AWS::IAM::Role
-    Condition: UseNatInstance
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: ec2.amazonaws.com
-            Action: sts:AssumeRole
-      Policies:
-        - PolicyName: ConfigureNatRouting
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action:
-                  - ec2:CreateRoute
-                  - ec2:ReplaceRoute
-                  - ec2:DeleteRoute
-                Resource:
-                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/${PrivateRouteTableA}"
-                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/${PrivateRouteTableB}"
-              - Effect: Allow
-                Action: ec2:DescribeRouteTables
-                Resource: "*"
-              - Effect: Allow
-                Action: cloudformation:SignalResource
-                Resource: !Ref AWS::StackId
-
-  NatInstanceProfile:
-    Type: AWS::IAM::InstanceProfile
-    Condition: UseNatInstance
-    Properties:
-      Roles:
-        - !Ref NatInstanceRole
-
-  NatLaunchTemplate:
-    Type: AWS::EC2::LaunchTemplate
-    Condition: UseNatInstance
-    Properties:
-      LaunchTemplateData:
-        ImageId: !If [UseArmNatImage, !Ref NatArmInstanceAmiId, !Ref NatInstanceAmiId]
-        InstanceType: !Ref NatInstanceType
-        IamInstanceProfile:
-          Arn: !GetAtt NatInstanceProfile.Arn
-        CreditSpecification:
-          CpuCredits: standard
-        MetadataOptions:
-          HttpTokens: required
-        BlockDeviceMappings:
-          - DeviceName: /dev/xvda
-            Ebs:
-              VolumeType: gp3
-              VolumeSize: 8
-              Encrypted: true
-              DeleteOnTermination: true
-        SecurityGroupIds:
-          - !Ref NatInstanceSecurityGroup
-        UserData:
-          Fn::Base64: !Sub |
-            #!/bin/bash
-            set -euo pipefail
-            exec > >(tee -a /var/log/personal-finance-nat-bootstrap.log /dev/console) 2>&1
-            export AWS_DEFAULT_REGION=${AWS::Region}
-            export AWS_RETRY_MODE=standard
-            export AWS_MAX_ATTEMPTS=10
-            INSTANCE_ID=unknown
-            BOOTSTRAP_STEP=metadata
-            signal_result() {
-              RESULT=$?
-              trap - EXIT
-              STATUS=FAILURE
-              if [[ "$RESULT" -eq 0 ]]; then
-                STATUS=SUCCESS
-                echo "NAT bootstrap completed successfully for $INSTANCE_ID."
-              else
-                echo "NAT bootstrap failed: step=$BOOTSTRAP_STEP exit=$RESULT instance=$INSTANCE_ID"
-                if [[ "$BOOTSTRAP_STEP" == start-route-service ]]; then
-                  journalctl --no-pager -u personal-finance-nat-routes.service -n 40 || true
-                fi
-              fi
-              aws cloudformation signal-resource --stack-name '${AWS::StackId}' \
-                --logical-resource-id NatInstance --unique-id "$INSTANCE_ID" \
-                --status "$STATUS" || RESULT=1
-              exit "$RESULT"
-            }
-            trap signal_result EXIT
-            TOKEN="$(curl --fail --silent --show-error --retry 5 --connect-timeout 2 --max-time 10 -X PUT \
-              -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)"
-            INSTANCE_ID="$(curl --fail --silent --show-error --retry 5 --connect-timeout 2 --max-time 10 \
-              -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)"
-            BOOTSTRAP_STEP=install-iptables
-            dnf install -y --setopt=install_weak_deps=False iptables-services
-            BOOTSTRAP_STEP=configure-forwarding
-            sysctl -w net.ipv4.ip_forward=1
-            echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/99-personal-finance-nat.conf
-            DEFAULT_IFACE="$(ip route show default | awk '{print $5; exit}')"
-            test -n "$DEFAULT_IFACE"
-            BOOTSTRAP_STEP=configure-firewall
-            iptables -t nat -A POSTROUTING -o "$DEFAULT_IFACE" -j MASQUERADE
-            iptables -F FORWARD
-            iptables -P FORWARD DROP
-            iptables -A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-            iptables -A FORWARD -s ${PrivateSubnetACidr} -p tcp --dport 443 -j ACCEPT
-            iptables -A FORWARD -s ${PrivateSubnetBCidr} -p tcp --dport 443 -j ACCEPT
-            iptables-save > /etc/sysconfig/iptables
-            systemctl enable --now iptables
-            BOOTSTRAP_STEP=install-route-services
-            cat > /usr/local/sbin/personal-finance-nat-routes <<'NAT_ROUTES'
-            #!/bin/bash
-            set -euo pipefail
-            export AWS_DEFAULT_REGION=${AWS::Region}
-            export AWS_RETRY_MODE=standard
-            export AWS_MAX_ATTEMPTS=10
-            MODE=apply
-            if [[ $# -gt 0 ]]; then MODE=$1; fi
-            if [[ "$MODE" != apply && "$MODE" != delete ]]; then exit 2; fi
-            TOKEN="$(curl --fail --silent --show-error --retry 5 --connect-timeout 2 --max-time 10 -X PUT \
-              -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)"
-            INSTANCE_ID="$(curl --fail --silent --show-error --retry 5 --connect-timeout 2 --max-time 10 \
-              -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)"
-            for ROUTE_TABLE_ID in ${PrivateRouteTableA} ${PrivateRouteTableB}; do
-              if [[ "$MODE" == delete ]]; then
-                TARGET="$(aws ec2 describe-route-tables --route-table-ids "$ROUTE_TABLE_ID" \
-                  --query "RouteTables[0].Routes[?DestinationCidrBlock=='0.0.0.0/0'].InstanceId | [0]" --output text)"
-                if [[ "$TARGET" == "$INSTANCE_ID" ]]; then
-                  aws ec2 delete-route --route-table-id "$ROUTE_TABLE_ID" --destination-cidr-block 0.0.0.0/0
-                fi
-              elif ! aws ec2 replace-route --route-table-id "$ROUTE_TABLE_ID" \
-                --destination-cidr-block 0.0.0.0/0 --instance-id "$INSTANCE_ID"; then
-                aws ec2 create-route --route-table-id "$ROUTE_TABLE_ID" \
-                  --destination-cidr-block 0.0.0.0/0 --instance-id "$INSTANCE_ID"
-              fi
-            done
-            NAT_ROUTES
-            chmod 755 /usr/local/sbin/personal-finance-nat-routes
-            cat > /etc/systemd/system/personal-finance-nat-routes.service <<'ROUTE_SERVICE'
-            [Unit]
-            Description=Reconcile private default routes to this NAT instance
-            After=network-online.target
-            Wants=network-online.target
-            [Service]
-            Type=oneshot
-            ExecStart=/usr/local/sbin/personal-finance-nat-routes apply
-            ROUTE_SERVICE
-            cat > /etc/systemd/system/personal-finance-nat-routes.timer <<'ROUTE_TIMER'
-            [Unit]
-            Description=Repair NAT routes after instance replacement
-            [Timer]
-            OnBootSec=2min
-            OnUnitActiveSec=30s
-            [Install]
-            WantedBy=timers.target
-            ROUTE_TIMER
-            cat > /etc/systemd/system/personal-finance-nat-cleanup.service <<'CLEANUP_SERVICE'
-            [Unit]
-            Description=Remove only routes owned by this NAT instance on shutdown
-            After=network-online.target
-            Before=personal-finance-nat-routes.timer personal-finance-nat-routes.service
-            Wants=network-online.target
-            [Service]
-            Type=oneshot
-            RemainAfterExit=yes
-            ExecStart=/bin/true
-            ExecStop=/usr/local/sbin/personal-finance-nat-routes delete
-            [Install]
-            WantedBy=multi-user.target
-            CLEANUP_SERVICE
-            systemctl daemon-reload
-            BOOTSTRAP_STEP=start-route-service
-            systemctl start personal-finance-nat-routes.service
-            BOOTSTRAP_STEP=enable-route-services
-            systemctl enable --now personal-finance-nat-routes.timer personal-finance-nat-cleanup.service
-            BOOTSTRAP_STEP=complete
-
   NatInstance:
     Type: AWS::EC2::Instance
     Condition: UseNatInstance
-    DependsOn:
-      - PublicDefaultRoute
-      - PublicSubnetCRouteTableAssociation
-    CreationPolicy:
-      ResourceSignal:
-        Count: 1
-        Timeout: PT15M
     Properties:
-      LaunchTemplate:
-        LaunchTemplateId: !Ref NatLaunchTemplate
-        Version: !GetAtt NatLaunchTemplate.LatestVersionNumber
-      SubnetId: !Ref PublicSubnetC
+      ImageId: !Ref NatInstanceAmiId
+      InstanceType: !Ref NatInstanceType
       SourceDestCheck: false
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds:
+        - !Ref NatInstanceSecurityGroup
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -eux
+          sysctl -w net.ipv4.ip_forward=1
+          echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-capital-alpha-nat.conf
+          dnf install -y iptables-services
+          DEFAULT_IFACE="$(ip route show default | awk '{print $5; exit}')"
+          iptables -t nat -A POSTROUTING -o "${!DEFAULT_IFACE}" -j MASQUERADE
+          service iptables save
+          systemctl enable --now iptables
       Tags:
         - Key: Name
           Value: !Sub "${ProjectName}-${EnvironmentName}-nat-instance"
@@ -519,9 +295,6 @@ Resources:
           Value: !Ref ProjectName
         - Key: Environment
           Value: !Ref EnvironmentName
-        - Key: Purpose
-          Value: nat
-
 
   PrivateRouteTableA:
     Type: AWS::EC2::RouteTable
@@ -541,15 +314,16 @@ Resources:
 
   PrivateDefaultRouteA:
     Type: AWS::EC2::Route
-    Condition: UseNatGateway
+    Condition: UsePrivateInternetEgress
     Properties:
       RouteTableId: !Ref PrivateRouteTableA
       DestinationCidrBlock: 0.0.0.0/0
       NatGatewayId: !If [UseNatGateway, !Ref NatGatewayA, !Ref AWS::NoValue]
+      InstanceId: !If [UseNatInstance, !Ref NatInstance, !Ref AWS::NoValue]
 
   PrivateDefaultRouteB:
     Type: AWS::EC2::Route
-    Condition: UseNatGateway
+    Condition: UsePrivateInternetEgress
     Properties:
       RouteTableId: !Ref PrivateRouteTableB
       DestinationCidrBlock: 0.0.0.0/0
@@ -557,6 +331,7 @@ Resources:
         - UseNatGateway
         - !If [UseNatGatewayPerAz, !Ref NatGatewayB, !Ref NatGatewayA]
         - !Ref AWS::NoValue
+      InstanceId: !If [UseNatInstance, !Ref NatInstance, !Ref AWS::NoValue]
 
   PrivateSubnetARouteTableAssociation:
     Type: AWS::EC2::SubnetRouteTableAssociation
@@ -576,13 +351,7 @@ Resources:
       GroupDescription: Security group for private workloads with explicit egress only.
       GroupName: !Sub "${ProjectName}-${EnvironmentName}-workload-sg"
       VpcId: !Ref Vpc
-      # An explicit rule suppresses EC2's default allow-all outbound rule.
-      SecurityGroupEgress:
-        - IpProtocol: tcp
-          FromPort: 443
-          ToPort: 443
-          DestinationPrefixListId: !Ref S3PrefixListId
-          Description: HTTPS to regional S3 through the gateway endpoint.
+      SecurityGroupEgress: []
       Tags:
         - Key: Name
           Value: !Sub "${ProjectName}-${EnvironmentName}-workload-sg"
@@ -640,13 +409,6 @@ Resources:
       ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
       VpcEndpointType: Gateway
       VpcId: !Ref Vpc
-      Tags:
-        - Key: Name
-          Value: !Sub "${ProjectName}-${EnvironmentName}-s3-endpoint"
-        - Key: Project
-          Value: !Ref ProjectName
-        - Key: Environment
-          Value: !Ref EnvironmentName
 
 Outputs:
   VpcId:
@@ -662,7 +424,7 @@ Outputs:
       Name: !Sub "${ProjectName}-${EnvironmentName}-private-subnet-ids"
 
   PublicSubnetIds:
-    Description: Public subnet IDs for optional NAT resources.
+    Description: Public subnet IDs for NAT gateways.
     Value: !Join [",", [!Ref PublicSubnetA, !Ref PublicSubnetB]]
     Export:
       Name: !Sub "${ProjectName}-${EnvironmentName}-public-subnet-ids"
@@ -672,32 +434,3 @@ Outputs:
     Value: !Ref WorkloadSecurityGroup
     Export:
       Name: !Sub "${ProjectName}-${EnvironmentName}-workload-sg-id"
-
-  S3GatewayEndpointId:
-    Description: Regional S3 gateway endpoint attached to both private route tables.
-    Value: !Ref S3GatewayEndpoint
-    Export:
-      Name: !Sub "${ProjectName}-${EnvironmentName}-s3-endpoint-id"
-
-  PrivateRouteTableIds:
-    Description: Private route tables using the S3 gateway endpoint.
-    Value: !Join [",", [!Ref PrivateRouteTableA, !Ref PrivateRouteTableB]]
-
-  ActiveEgressMode:
-    Description: Configured internet egress mode; S3 endpoint access is independent of this setting.
-    Value: !Ref EgressMode
-
-  NatInstanceId:
-    Condition: UseNatInstance
-    Description: Standalone NAT EC2 instance ID.
-    Value: !Ref NatInstance
-
-  NatInstanceAvailabilityZone:
-    Condition: UseNatInstance
-    Description: Availability Zone of the standalone NAT instance.
-    Value: !GetAtt NatInstance.AvailabilityZone
-
-  NatPublicSubnetCId:
-    Condition: UseNatInstance
-    Description: Optional third public subnet used by the standalone NAT instance.
-    Value: !Ref PublicSubnetC
