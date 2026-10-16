@@ -20,6 +20,10 @@
     "ParameterValue": "10.50.1.0/24"
   },
   {
+    "ParameterKey": "PublicSubnetCCidr",
+    "ParameterValue": "10.50.2.0/24"
+  },
+  {
     "ParameterKey": "PrivateSubnetACidr",
     "ParameterValue": "10.50.10.0/24"
   },
@@ -37,7 +41,7 @@
   },
   {
     "ParameterKey": "NatInstanceAmiId",
-    "ParameterValue": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+    "ParameterValue": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
   },
   {
     "ParameterKey": "AllowedHttpsEgressCidr1",
