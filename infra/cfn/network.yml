@@ -281,7 +281,7 @@ Resources:
     Condition: UseNatInstance
     DependsOn:
       - PublicDefaultRoute
-      - PublicSubnetARouteTableAssociation
+      - PublicSubnetBRouteTableAssociation
     Properties:
       ImageId: !Ref NatInstanceAmiId
       InstanceType: !Ref NatInstanceType
@@ -297,7 +297,7 @@ Resources:
             VolumeSize: 8
             Encrypted: true
             DeleteOnTermination: true
-      SubnetId: !Ref PublicSubnetA
+      SubnetId: !Ref PublicSubnetB
       SecurityGroupIds:
         - !Ref NatInstanceSecurityGroup
       UserData:
