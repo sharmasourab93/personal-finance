@@ -118,7 +118,6 @@ Conditions:
   UseArmNatImage: !Or
     - !Equals [!Ref NatInstanceType, t4g.nano]
     - !Equals [!Ref NatInstanceType, t4g.micro]
-    - !Equals [!Ref NatInstanceType, t3a.nano]
   HasNatThirdAvailabilityZone: !Not [!Equals [!Ref NatThirdAvailabilityZone, ""]]
   UsePrivateInternetEgress: !Not [!Equals [!Ref EgressMode, None]]
   HasAllowedHttpsEgressCidr1: !And
