@@ -5,22 +5,24 @@ from decimal import Decimal
 from unittest import TestCase
 from unittest.mock import Mock
 
-from statement_readers.api import build_default_service
-from statement_readers.exceptions import (
+from book_keeper.statement_readers.api import build_default_service
+from book_keeper.statement_readers.exceptions import (
     ExtractionError,
     StatementValidationError,
     UnsupportedStatementError,
 )
-from statement_readers.models.statement_context import StatementContext
-from statement_readers.models.statement_input import StatementInput
-from statement_readers.readers.bank_accounts import (
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.models.statement_input import StatementInput
+from book_keeper.statement_readers.readers.bank_accounts import (
     HdfcBankStatementReader,
     SbiBankStatementReader,
 )
-from statement_readers.readers.credit_cards.federal_credit_card_reader import (
+from book_keeper.statement_readers.readers.credit_cards.federal_credit_card_reader import (
     FederalCreditCardReader,
 )
-from statement_readers.readers.credit_cards.hdfc_credit_card_reader import (
+from book_keeper.statement_readers.readers.credit_cards.hdfc_credit_card_reader import (
     HdfcCreditCardReader,
 )
 

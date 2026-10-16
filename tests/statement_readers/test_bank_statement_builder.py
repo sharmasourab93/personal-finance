@@ -5,13 +5,15 @@ from decimal import Decimal
 from unittest import TestCase
 from unittest.mock import Mock
 
-from statement_readers.exceptions import StatementValidationError
-from statement_readers.models.statement_context import StatementContext
-from statement_readers.models.statement_input import StatementInput
-from statement_readers.readers.bank_accounts.bank_statement_builder import (
+from book_keeper.statement_readers.exceptions import StatementValidationError
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.models.statement_input import StatementInput
+from book_keeper.statement_readers.readers.bank_accounts.bank_statement_builder import (
     BankStatementBuilder,
 )
-from statement_readers.utils.statement_pdf import (
+from book_keeper.statement_readers.utils.statement_pdf import (
     balance_cell,
     money_cell,
     period_from_text,

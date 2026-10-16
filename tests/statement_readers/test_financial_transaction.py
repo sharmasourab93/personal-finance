@@ -8,8 +8,10 @@ from datetime import date, datetime
 from decimal import Decimal
 from unittest import TestCase
 
-from statement_readers.exceptions import StatementValidationError
-from statement_readers.models.financial_transaction import FinancialTransaction
+from book_keeper.statement_readers.exceptions import StatementValidationError
+from book_keeper.statement_readers.models.financial_transaction import (
+    FinancialTransaction,
+)
 
 
 class FinancialTransactionTests(TestCase):

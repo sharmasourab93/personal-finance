@@ -1,6 +1,6 @@
 """Opt-in integration checks against private PDFs, with sanitized assertions.
 
-Run from the repo root: python -m tests.test_private_statements
+Run from the repo root: python -m tests.statement_readers.test_private_statements
 No private PDF bytes, passwords, balances, or transaction text are stored here.
 """
 
@@ -15,15 +15,29 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
-from statement_readers.api import build_default_service, extract_transactions
-from statement_readers.exceptions import MissingPasswordError
-from statement_readers.models.statement_context import StatementContext
-from statement_readers.models.statement_input import StatementInput
-from statement_readers.passwords.environment_password_provider import (
+from book_keeper.statement_readers.api import (
+    build_default_service,
+    extract_transactions,
+)
+from book_keeper.statement_readers.exceptions import MissingPasswordError
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.models.statement_input import StatementInput
+from book_keeper.statement_readers.passwords.environment_password_provider import (
     EnvironmentPasswordProvider,
 )
-from statement_readers.passwords.password_request import PasswordRequest
-from statement_readers.pdf.pdf_document_reader import PdfDocumentReader
+from book_keeper.statement_readers.passwords.password_request import (
+    PasswordRequest,
+)
+from book_keeper.statement_readers.pdf.pdf_document_reader import (
+    PdfDocumentReader,
+)
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+PRIVATE_CONFIG_PATH = (
+    REPOSITORY_ROOT / "book_keeper" / "statement_readers" / "config.json"
+)
 
 if __name__ == "__main__":
     os.environ["PERSONAL_FINANCE_PRIVATE_TESTS"] = "1"
@@ -56,15 +70,16 @@ class PrivateStatementTests(unittest.TestCase):
             environment = patch.dict(
                 os.environ,
                 {
-                    "STATEMENT_PASSWORDS": Path(
-                        "statement_readers/config.json"
-                    ).read_text(encoding="utf-8"),
+                    "STATEMENT_PASSWORDS": PRIVATE_CONFIG_PATH.read_text(
+                        encoding="utf-8"
+                    ),
                 },
             )
             environment.start()
             cls.addClassCleanup(environment.stop)
         cls.paths = {
-            p.parent.name: p for p in Path("financial_data").rglob("*.pdf")
+            p.parent.name: p
+            for p in (REPOSITORY_ROOT / "financial_data").rglob("*.pdf")
         }
         cls.results = {}
         cls.audits = {}
@@ -418,7 +433,7 @@ class PrivateStatementTests(unittest.TestCase):
                 extract_transactions(locations)
             result = extract_transactions(
                 locations,
-                config_path="statement_readers/config.json",
+                config_path=PRIVATE_CONFIG_PATH,
             )
         self.assertEqual(len(result["bob_bank_account"]), EXPECTED["BOB"][1])
 

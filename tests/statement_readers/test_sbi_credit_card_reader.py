@@ -7,14 +7,18 @@ from decimal import Decimal
 from unittest import TestCase
 from unittest.mock import Mock
 
-from statement_readers.api import build_default_service
-from statement_readers.exceptions import (
+from book_keeper.statement_readers.api import build_default_service
+from book_keeper.statement_readers.exceptions import (
     ExtractionError,
     StatementValidationError,
 )
-from statement_readers.models.statement_context import StatementContext
-from statement_readers.models.statement_input import StatementInput
-from statement_readers.readers.credit_cards import SbiCreditCardReader
+from book_keeper.statement_readers.models.statement_context import (
+    StatementContext,
+)
+from book_keeper.statement_readers.models.statement_input import StatementInput
+from book_keeper.statement_readers.readers.credit_cards import (
+    SbiCreditCardReader,
+)
 
 TRANSACTIONS = """Date Transaction Details Amount ( ` )
 for Statement Period: 01 Sep 26 to 30 Sep 26
