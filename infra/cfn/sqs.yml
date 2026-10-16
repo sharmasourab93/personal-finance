@@ -124,6 +124,13 @@ Resources:
       Protocol: sqs
       Endpoint: !GetAtt Queue.Arn
       RawMessageDelivery: true
+      FilterPolicyScope: MessageBody
+      FilterPolicy:
+        Records:
+          s3:
+            object:
+              key:
+                - wildcard: "*/statements/*"
 
 Outputs:
   QueueArn:

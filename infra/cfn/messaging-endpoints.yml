@@ -1,0 +1,127 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Shared optional SNS and SQS interface endpoints for Personal Finance workloads.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  EnableVpcEndpoints:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Creates paid interface endpoints when true. Keep one shared stack per VPC/environment.
+  VpcId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^vpc-[a-f0-9]+$"
+  PrivateSubnetIds:
+    Type: CommaDelimitedList
+    Default: ""
+  WorkloadSecurityGroupId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^sg-[a-f0-9]+$"
+
+Rules:
+  RequireVpcEndpointInputs:
+    RuleCondition: !Equals [!Ref EnableVpcEndpoints, "true"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref VpcId, ""]]
+        AssertDescription: VpcId is required when private endpoints are enabled.
+      - Assert: !Not [!Contains [!Ref PrivateSubnetIds, ""]]
+        AssertDescription: Supply private subnet IDs when private endpoints are enabled.
+      - Assert: !Not [!Equals [!Ref WorkloadSecurityGroupId, ""]]
+        AssertDescription: WorkloadSecurityGroupId is required when private endpoints are enabled.
+
+Conditions:
+  UseVpcEndpoints: !Equals [!Ref EnableVpcEndpoints, "true"]
+
+Resources:
+  MessagingEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: UseVpcEndpoints
+    Properties:
+      GroupDescription: Private SNS and SQS HTTPS access from Personal Finance workloads.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref WorkloadSecurityGroupId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationSecurityGroupId: !Ref WorkloadSecurityGroupId
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  WorkloadMessagingEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: UseVpcEndpoints
+    Properties:
+      GroupId: !Ref WorkloadSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !Ref MessagingEndpointSecurityGroup
+      Description: HTTPS access to private SNS and SQS endpoints.
+
+  SnsVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: UseVpcEndpoints
+    Properties:
+      VpcEndpointType: Interface
+      VpcId: !Ref VpcId
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.sns"
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnetIds
+      SecurityGroupIds: [!Ref MessagingEndpointSecurityGroup]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: sns:Publish
+            Resource: !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-*"
+
+  SqsVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: UseVpcEndpoints
+    Properties:
+      VpcEndpointType: Interface
+      VpcId: !Ref VpcId
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.sqs"
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnetIds
+      SecurityGroupIds: [!Ref MessagingEndpointSecurityGroup]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:ChangeMessageVisibility
+              - sqs:GetQueueAttributes
+              - sqs:GetQueueUrl
+            Resource:
+              - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-*"
+
+Outputs:
+  SnsVpcEndpointId:
+    Condition: UseVpcEndpoints
+    Value: !Ref SnsVpcEndpoint
+  SqsVpcEndpointId:
+    Condition: UseVpcEndpoints
+    Value: !Ref SqsVpcEndpoint

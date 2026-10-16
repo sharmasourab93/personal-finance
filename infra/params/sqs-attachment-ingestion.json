@@ -9,7 +9,7 @@
   },
   {
     "ParameterKey": "SourceTopicName",
-    "ParameterValue": "attachment-events"
+    "ParameterValue": "sns-attachment-events"
   },
   {
     "ParameterKey": "QueueVisibilityTimeout",

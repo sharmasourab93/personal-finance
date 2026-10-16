@@ -95,6 +95,13 @@ Resources:
         - TopicConfigurations:
             - Event: "s3:ObjectCreated:*"
               Topic: !Ref AttachmentNotificationTopicArn
+              Filter:
+                S3Key:
+                  Rules:
+                    - Name: prefix
+                      Value: pfin-sourab/statements/
+                    - Name: suffix
+                      Value: .pdf
         - !Ref AWS::NoValue
 
   AttachmentBucketPolicy:
