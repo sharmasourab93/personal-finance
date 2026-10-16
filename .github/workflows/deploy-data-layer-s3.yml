@@ -1,0 +1,79 @@
+name: Deploy Personal Finance Attachment Bucket
+
+on:
+  workflow_dispatch:
+    inputs:
+      aws_region:
+        description: AWS region (Mumbai).
+        required: true
+        type: choice
+        default: ap-south-1
+        options:
+          - ap-south-1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-s3-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-ap-south-1
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy private attachment bucket
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Validate template
+        run: |
+          aws cloudformation validate-template \
+            --template-body file://infra/cfn/s3.yml
+
+      - name: Deploy stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REF_NAME}" in
+            main) ENV_NAME="prod" ;;
+            qa) ENV_NAME="int" ;;
+            *) ENV_NAME="dev" ;;
+          esac
+          # Enforce the agreed rollout order: network first, attachment bucket second.
+          ENDPOINT_ID="$(aws cloudformation describe-stacks \
+            --stack-name "personal-finance-${ENV_NAME}-network" \
+            --query "Stacks[0].Outputs[?OutputKey=='S3GatewayEndpointId'].OutputValue | [0]" \
+            --output text)"
+          if [[ ! "$ENDPOINT_ID" =~ ^vpce-[a-z0-9]+$ ]]; then
+            echo "::error::Deploy the Personal Finance network stack first."
+            exit 1
+          fi
+
+          PARAM_FILE="infra/params/s3.json"
+          STACK_NAME="personal-finance-${ENV_NAME}-attachments"
+          PARAMETER_LINES="$(jq -er '.[] | select(.ParameterKey != "EnvironmentName") | "\(.ParameterKey)=\(.ParameterValue)"' "$PARAM_FILE")"
+          mapfile -t PARAM_OVERRIDES <<< "$PARAMETER_LINES"
+          PARAM_OVERRIDES+=("EnvironmentName=${ENV_NAME}")
+
+          aws cloudformation deploy \
+            --stack-name "$STACK_NAME" \
+            --template-file infra/cfn/s3.yml \
+            --parameter-overrides "${PARAM_OVERRIDES[@]}" \
+            --tags Project=personal-finance "Environment=${ENV_NAME}" \
+            --no-fail-on-empty-changeset
+
+          aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].Outputs' \
+            --output table

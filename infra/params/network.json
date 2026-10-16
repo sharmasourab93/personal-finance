@@ -1,0 +1,58 @@
+[
+  {
+    "ParameterKey": "ProjectName",
+    "ParameterValue": "personal-finance"
+  },
+  {
+    "ParameterKey": "EnvironmentName",
+    "ParameterValue": "dev"
+  },
+  {
+    "ParameterKey": "VpcCidr",
+    "ParameterValue": "10.50.0.0/16"
+  },
+  {
+    "ParameterKey": "PublicSubnetACidr",
+    "ParameterValue": "10.50.0.0/24"
+  },
+  {
+    "ParameterKey": "PublicSubnetBCidr",
+    "ParameterValue": "10.50.1.0/24"
+  },
+  {
+    "ParameterKey": "PrivateSubnetACidr",
+    "ParameterValue": "10.50.10.0/24"
+  },
+  {
+    "ParameterKey": "PrivateSubnetBCidr",
+    "ParameterValue": "10.50.11.0/24"
+  },
+  {
+    "ParameterKey": "EgressMode",
+    "ParameterValue": "None"
+  },
+  {
+    "ParameterKey": "NatInstanceType",
+    "ParameterValue": "t4g.nano"
+  },
+  {
+    "ParameterKey": "NatInstanceAmiId",
+    "ParameterValue": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+  },
+  {
+    "ParameterKey": "AllowedHttpsEgressCidr1",
+    "ParameterValue": "0.0.0.0/0"
+  },
+  {
+    "ParameterKey": "AllowedHttpsEgressCidr2",
+    "ParameterValue": ""
+  },
+  {
+    "ParameterKey": "AllowedHttpsEgressCidr3",
+    "ParameterValue": ""
+  },
+  {
+    "ParameterKey": "AllowedHttpsEgressPrefixListId1",
+    "ParameterValue": ""
+  }
+]

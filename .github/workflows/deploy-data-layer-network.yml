@@ -1,0 +1,103 @@
+name: Deploy Personal Finance Network
+
+on:
+  workflow_dispatch:
+    inputs:
+      aws_region:
+        description: AWS region (Mumbai).
+        required: true
+        type: choice
+        default: ap-south-1
+        options:
+          - ap-south-1
+      egress_mode:
+        description: Internet egress. None retains S3 endpoint access without a NAT resource.
+        required: true
+        type: choice
+        default: None
+        options:
+          - None
+          - NatInstanceSingle
+          - NatGatewaySingle
+          - NatGatewayPerAz
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-network-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-ap-south-1
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy VPC, S3 endpoint, and optional NAT
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Validate template
+        run: |
+          aws cloudformation validate-template \
+            --template-body file://infra/cfn/network.yml
+
+      - name: Resolve regional S3 prefix list
+        id: s3_prefix_list
+        shell: bash
+        env:
+          DEPLOY_REGION: ${{ inputs.aws_region }}
+        run: |
+          set -euo pipefail
+          S3_PREFIX_LIST_ID="$(aws ec2 describe-prefix-lists \
+            --filters "Name=prefix-list-name,Values=com.amazonaws.${DEPLOY_REGION}.s3" \
+            --query 'PrefixLists[0].PrefixListId' \
+            --output text)"
+          if [[ ! "$S3_PREFIX_LIST_ID" =~ ^pl-[a-z0-9]+$ ]]; then
+            echo "::error::Could not resolve the regional S3 prefix list."
+            exit 1
+          fi
+          echo "prefix_list_id=${S3_PREFIX_LIST_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy stack
+        shell: bash
+        env:
+          EGRESS_MODE: ${{ inputs.egress_mode }}
+          S3_PREFIX_LIST_ID: ${{ steps.s3_prefix_list.outputs.prefix_list_id }}
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REF_NAME}" in
+            main) ENV_NAME="prod" ;;
+            qa) ENV_NAME="int" ;;
+            *) ENV_NAME="dev" ;;
+          esac
+          PARAM_FILE="infra/params/network.json"
+          STACK_NAME="personal-finance-${ENV_NAME}-network"
+          PARAMETER_LINES="$(jq -er '.[] | select(.ParameterKey != "EnvironmentName" and .ParameterKey != "EgressMode" and .ParameterKey != "S3PrefixListId") | "\(.ParameterKey)=\(.ParameterValue)"' "$PARAM_FILE")"
+          mapfile -t PARAM_OVERRIDES <<< "$PARAMETER_LINES"
+          PARAM_OVERRIDES+=(
+            "EnvironmentName=${ENV_NAME}"
+            "EgressMode=${EGRESS_MODE}"
+            "S3PrefixListId=${S3_PREFIX_LIST_ID}"
+          )
+
+          aws cloudformation deploy \
+            --stack-name "$STACK_NAME" \
+            --template-file infra/cfn/network.yml \
+            --parameter-overrides "${PARAM_OVERRIDES[@]}" \
+            --tags Project=personal-finance "Environment=${ENV_NAME}" \
+            --no-fail-on-empty-changeset
+
+          aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].Outputs' \
+            --output table

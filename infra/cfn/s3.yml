@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Private, versioned Personal Finance attachment bucket in Mumbai. Event notifications are added later.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues:
+      - personal-finance
+    Description: Project prefix used to name resources.
+
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - int
+      - prod
+    Description: Deployment environment.
+
+  BucketPurpose:
+    Type: String
+    Default: attachments
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{2,15}$"
+    Description: Bucket purpose suffix, limited to keep the complete bucket name within 63 characters.
+
+  NoncurrentVersionExpirationDays:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    MaxValue: 3650
+    Description: Days to retain superseded versions. Current attachments do not expire.
+
+  AbortIncompleteMultipartUploadDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    MaxValue: 365
+    Description: Days before an incomplete multipart upload is aborted.
+
+Resources:
+  AttachmentBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${ProjectName}-${EnvironmentName}-${BucketPurpose}-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireNoncurrentVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: !Ref NoncurrentVersionExpirationDays
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: !Ref AbortIncompleteMultipartUploadDays
+          - Id: RemoveExpiredDeleteMarkers
+            Status: Enabled
+            ExpiredObjectDeleteMarker: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-${BucketPurpose}"
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Purpose
+          Value: !Ref BucketPurpose
+      VersioningConfiguration:
+        Status: Enabled
+
+  AttachmentBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AttachmentBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt AttachmentBucket.Arn
+              - !Sub "${AttachmentBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
+Outputs:
+  AttachmentBucketName:
+    Description: S3 bucket for financial document attachments.
+    Value: !Ref AttachmentBucket
+    Export:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-attachment-bucket-name"
+
+  AttachmentBucketArn:
+    Description: ARN of the attachment bucket.
+    Value: !GetAtt AttachmentBucket.Arn
+    Export:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-attachment-bucket-arn"
+
+  AttachmentBucketRegion:
+    Description: Region in which the bucket is provisioned.
+    Value: !Ref AWS::Region
