@@ -423,6 +423,10 @@ Outputs:
     Export:
       Name: !Sub "${ProjectName}-${EnvironmentName}-private-subnet-ids"
 
+  PrivateRouteTableIds:
+    Description: Private route-table IDs used by the deployment workflow for route cleanup.
+    Value: !Join [",", [!Ref PrivateRouteTableA, !Ref PrivateRouteTableB]]
+
   PublicSubnetIds:
     Description: Public subnet IDs for NAT gateways.
     Value: !Join [",", [!Ref PublicSubnetA, !Ref PublicSubnetB]]

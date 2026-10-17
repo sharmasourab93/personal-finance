@@ -1,0 +1,13 @@
+[
+  { "ParameterKey": "ProjectName", "ParameterValue": "personal-finance" },
+  { "ParameterKey": "EnvironmentName", "ParameterValue": "dev" },
+  { "ParameterKey": "FunctionNameSuffix", "ParameterValue": "book-keeper" },
+  { "ParameterKey": "LambdaHandler", "ParameterValue": "lambda_handler.handler" },
+  { "ParameterKey": "FunctionDescription", "ParameterValue": "Extract statement PDFs delivered through S3, SNS and SQS, then invoke AuroraWriter." },
+  { "ParameterKey": "SourceQueueName", "ParameterValue": "sqs-attachment-ingestion" },
+  { "ParameterKey": "InputObjectPrefix", "ParameterValue": "pfin-sourab/statements/" },
+  { "ParameterKey": "UseStatementPasswords", "ParameterValue": "true" },
+  { "ParameterKey": "MemorySize", "ParameterValue": "512" },
+  { "ParameterKey": "TimeoutSeconds", "ParameterValue": "120" },
+  { "ParameterKey": "LogRetentionDays", "ParameterValue": "14" }
+]
