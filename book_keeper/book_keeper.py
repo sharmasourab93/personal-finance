@@ -32,6 +32,7 @@ class BookKeeper:
         """Extract one document and return its payload only after a confirmed save."""
 
         payload = self.statement_reader.extract_many([location])
+        print(payload)
         if self.database_writer.insert_transactions(payload) is not True:
             raise StatementPersistenceError("Database insertion did not confirm success")
         return payload
