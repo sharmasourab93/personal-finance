@@ -1,0 +1,93 @@
+name: Deploy Personal Finance BookKeeper Lambda
+
+on:
+  workflow_dispatch:
+    inputs:
+      parameter_file:
+        description: Existing JSON filename containing 'lambda' inside infra/params/.
+        required: true
+        type: string
+        default: lambda-bookkeeper-statement.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-book-keeper-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-ap-south-1
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+    env:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+      AWS_REGION: ap-south-1
+      AWS_DEFAULT_REGION: ap-south-1
+      AWS_PAGER: ""
+      AWS_CLI_AUTO_PROMPT: "off"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select parameter file
+        shell: bash
+        env:
+          PARAMETER_FILE: ${{ inputs.parameter_file }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PARAMETER_FILE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.json$ || "${PARAMETER_FILE,,}" != *lambda* || ! -f "infra/params/$PARAMETER_FILE" ]]; then
+            echo "::error::Select an existing JSON filename containing 'lambda' inside infra/params/, without a directory."
+            exit 1
+          fi
+          printf 'PARAM_FILE=infra/params/%s\n' "$PARAMETER_FILE" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Configure deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-${{ env.ENV_NAME }}-deploy
+          role-session-name: personal-finance-${{ github.run_id }}
+          role-duration-seconds: 3600
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Build Linux Lambda ZIP
+        shell: bash
+        run: bash .github/scripts/build-lambda.sh
+
+      - name: Package CloudFormation template and parameters
+        id: package
+        shell: bash
+        env:
+          STATEMENT_PASSWORDS: ${{ secrets.STATEMENT_PASSWORDS }}
+        run: bash .github/scripts/package-lambda.sh
+
+      - name: Deploy Lambda CloudFormation stack
+        id: deploy
+        # v1.3.0: pinned, without automatic resource-event streaming to the job log.
+        uses: aws-actions/aws-cloudformation-github-deploy@33527b83bddcf6b3f0b135d9550bde8475325c73
+        timeout-minutes: 35
+        with:
+          name: ${{ steps.package.outputs.stack_name }}
+          template: ${{ steps.package.outputs.template_file }}
+          parameter-overrides: file://${{ steps.package.outputs.parameters_file }}
+          capabilities: CAPABILITY_NAMED_IAM
+          no-fail-on-empty-changeset: "1"
+          timeout-in-minutes: "30"
+          tags: '[{"Key":"Project","Value":"personal-finance"},{"Key":"Environment","Value":"${{ env.ENV_NAME }}"}]'
+
+      - name: Remove temporary deployment files
+        if: always()
+        shell: bash
+        run: |
+          rm -f -- "$RUNNER_TEMP/book-keeper-lambda-parameters.json" "$RUNNER_TEMP/book-keeper-packaged.yml"

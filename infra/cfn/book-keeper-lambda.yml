@@ -1,0 +1,174 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Personal Finance BookKeeper Lambda
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  FunctionNameSuffix:
+    Type: String
+    Default: book-keeper
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{2,32}$"
+    Description: Unique suffix for this processor; use a different suffix when deploying another BookKeeper Lambda.
+  LambdaHandler:
+    Type: String
+    AllowedPattern: '^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$'
+    MaxLength: 128
+    Description: Python module.callable relative to the deployment ZIP root; the implementation must exist in book_keeper/.
+  FunctionDescription:
+    Type: String
+    Default: Personal Finance BookKeeper document processor.
+    MaxLength: 256
+  InputObjectPrefix:
+    Type: String
+    AllowedPattern: "^[^*?]+/$"
+    Description: Attachment bucket key prefix this processor may read, ending in a slash; this is an IAM scope, not an event filter.
+  SourceQueueName:
+    Type: String
+    Description: Existing queue suffix from the selected parameter file, without the project/environment prefix or a file extension.
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{0,49}$"
+  StatementPasswords:
+    Type: String
+    Default: "{}"
+    NoEcho: true
+    Description: JSON alias-to-password dictionary; supply securely, never from a packaged config file.
+  UseStatementPasswords:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Opt in to the statement password mapping only for a handler that needs it.
+  MemorySize:
+    Type: Number
+    Default: 512
+    MinValue: 128
+    MaxValue: 10240
+  TimeoutSeconds:
+    Type: Number
+    Default: 120
+    MinValue: 1
+    MaxValue: 150
+    Description: Keep the queue visibility timeout at least six times this timeout.
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365]
+
+Conditions:
+  IncludeStatementPasswords: !Equals [!Ref UseStatementPasswords, "true"]
+
+Resources:
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-${EnvironmentName}-${FunctionNameSuffix}"
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${EnvironmentName}-${FunctionNameSuffix}-lambda-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: document-inputs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadInputObjects
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Join
+                  - ""
+                  - - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-attachment-bucket-arn"
+                    - "/"
+                    - !Ref InputObjectPrefix
+                    - "*"
+              - Sid: ConsumeInputQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource:
+                  Fn::GetStackOutput:
+                    StackName: !Sub "${ProjectName}-${EnvironmentName}-sqs-${SourceQueueName}"
+                    OutputName: QueueArn
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  LambdaFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: LambdaLogGroup
+    Properties:
+      FunctionName: !Sub "${ProjectName}-${EnvironmentName}-${FunctionNameSuffix}"
+      Description: !Ref FunctionDescription
+      Runtime: python3.14
+      Architectures: [x86_64]
+      Handler: !Ref LambdaHandler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      # Packaging input: the workflow uploads this ZIP and deploys the generated template.
+      Code: ../../tmp/lambda-deployment/book-keeper-lambda.zip
+      MemorySize: !Ref MemorySize
+      Timeout: !Ref TimeoutSeconds
+      Environment:
+        Variables:
+          STATEMENT_PASSWORDS: !If [IncludeStatementPasswords, !Ref StatementPasswords, !Ref "AWS::NoValue"]
+          PYTHONUNBUFFERED: "1"
+      VpcConfig:
+        SecurityGroupIds:
+          - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-workload-sg-id"
+        SubnetIds: !Split
+          - ","
+          - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-private-subnet-ids"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # Keep this existing logical ID so updates retain the deployed event source mapping.
+  StatementQueueEventSource:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn:
+        Fn::GetStackOutput:
+          StackName: !Sub "${ProjectName}-${EnvironmentName}-sqs-${SourceQueueName}"
+          OutputName: QueueArn
+      FunctionName: !Ref LambdaFunction
+      Enabled: true
+      BatchSize: 1
+      MaximumBatchingWindowInSeconds: 0
+      ScalingConfig:
+        MaximumConcurrency: 20
+
+Outputs:
+  LambdaFunctionName:
+    Value: !Ref LambdaFunction
+  LambdaFunctionArn:
+    Value: !GetAtt LambdaFunction.Arn
+  LambdaExecutionRoleArn:
+    Value: !GetAtt LambdaExecutionRole.Arn
+  EventSourceMappingId:
+    Value: !Ref StatementQueueEventSource
+  SqsTriggerEnabled:
+    Value: "true"
