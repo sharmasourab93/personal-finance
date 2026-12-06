@@ -410,6 +410,16 @@ Resources:
       VpcEndpointType: Gateway
       VpcId: !Ref Vpc
 
+  DynamoDBGatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      RouteTableIds:
+        - !Ref PrivateRouteTableA
+        - !Ref PrivateRouteTableB
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.dynamodb"
+      VpcEndpointType: Gateway
+      VpcId: !Ref Vpc
+
 Outputs:
   VpcId:
     Description: VPC ID.
@@ -442,3 +452,7 @@ Outputs:
   S3GatewayEndpointId:
     Description: S3 gateway endpoint ID.
     Value: !Ref S3GatewayEndpoint
+
+  DynamoDBGatewayEndpointId:
+    Description: DynamoDB gateway endpoint ID.
+    Value: !Ref DynamoDBGatewayEndpoint
