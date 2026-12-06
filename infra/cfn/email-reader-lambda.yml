@@ -30,6 +30,18 @@ Parameters:
     Description: Gmail connection ID matching the seeded label records.
 
 Resources:
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-dlq"
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
   LambdaExecutionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -47,6 +59,9 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt DeadLetterQueue.Arn
               - Effect: Allow
                 Action:
                   - dynamodb:Scan
@@ -84,6 +99,8 @@ Resources:
         S3Key: !Ref CodeKey
       MemorySize: 512
       Timeout: 900
+      DeadLetterConfig:
+        TargetArn: !GetAtt DeadLetterQueue.Arn
       Environment:
         Variables:
           DYNAMODB_LABELS_TABLE_NAME: !Ref LabelsTableName
@@ -115,3 +132,7 @@ Outputs:
     Value: !Ref LambdaFunction
   LambdaFunctionArn:
     Value: !GetAtt LambdaFunction.Arn
+  DeadLetterQueueArn:
+    Value: !GetAtt DeadLetterQueue.Arn
+  DeadLetterQueueUrl:
+    Value: !Ref DeadLetterQueue
