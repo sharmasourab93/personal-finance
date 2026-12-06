@@ -28,17 +28,6 @@ Parameters:
     Type: String
     Default: default
     Description: Gmail connection ID matching the seeded label records.
-  GmailCredentialsParameterName:
-    Type: String
-    AllowedPattern: '^(/[A-Za-z0-9_.-]+)+$'
-    Description: Hierarchical SSM SecureString parameter name for the Gmail OAuth JSON.
-  GmailCredentialsKmsKeyArn:
-    Type: String
-    Default: ""
-    Description: KMS key ARN if the Gmail parameter uses a customer-managed key.
-
-Conditions:
-  UseCustomerManagedKey: !Not [!Equals [!Ref GmailCredentialsKmsKeyArn, ""]]
 
 Resources:
   LambdaExecutionRole:
@@ -68,13 +57,19 @@ Resources:
                 Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TransactionsTableName}"
               - Effect: Allow
                 Action: ssm:GetParameter
-                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GmailCredentialsParameterName}"
-              - !If
-                - UseCustomerManagedKey
-                - Effect: Allow
-                  Action: kms:Decrypt
-                  Resource: !Ref GmailCredentialsKmsKeyArn
-                - !Ref AWS::NoValue
+                Resource:
+                  - Fn::Join:
+                      - ""
+                      - - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter"
+                        - Fn::GetStackOutput:
+                            StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
+                            OutputName: GmailCredentialsParameterName
+                  - Fn::Join:
+                      - ""
+                      - - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter"
+                        - Fn::GetStackOutput:
+                            StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
+                            OutputName: StatementPasswordsParameterName
 
   LambdaFunction:
     Type: AWS::Lambda::Function
@@ -94,7 +89,14 @@ Resources:
           DYNAMODB_LABELS_TABLE_NAME: !Ref LabelsTableName
           DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME: !Ref TransactionsTableName
           GMAIL_CONNECTION_ID: !Ref GmailConnectionId
-          GMAIL_CREDENTIALS_REFERENCE: !Ref GmailCredentialsParameterName
+          GMAIL_CREDENTIALS_REFERENCE:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
+              OutputName: GmailCredentialsParameterName
+          STATEMENT_PASSWORDS_REFERENCE:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
+              OutputName: StatementPasswordsParameterName
       # Gmail and OAuth require outbound HTTPS from these private subnets.
       VpcConfig:
         SecurityGroupIds:

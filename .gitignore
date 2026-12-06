@@ -1,6 +1,12 @@
 # Local financial documents and password configuration.
 /financial_data/
 */config.json
+/email_reader/email_labels.seed.json
+client_secret_*.apps.googleusercontent.com.json
+/email_reader/gmail/config*
+/email_reader/gmail/.oauth-*.tmp
+/email_reader/gmail/authorize.py
+/email_reader/gmail/local.py
 
 # Local interpreter and generated Python files.
 /pfin/
