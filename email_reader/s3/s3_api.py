@@ -8,12 +8,9 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
-from email_reader.contracts import PdfValidator
-from email_reader.models import Destination, EmailReaderError, StorageResult
-
-
-class StorageError(EmailReaderError):
-    """A sanitized storage failure without AWS response or content details."""
+from email_reader.core.contracts import PdfValidator
+from email_reader.core.errors import StorageError
+from email_reader.core.models import Destination, StorageResult
 
 
 class S3Api:

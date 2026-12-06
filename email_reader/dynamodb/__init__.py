@@ -1,15 +1,12 @@
 """Generic DynamoDB operations and the separate email persistence boundary."""
 
-from email_reader.dynamodb.dynamodb_api import (
-    DynamoDBApi,
+from email_reader.core.errors import (
     DynamoDBConditionFailedError,
     DynamoDBError,
-    QueryPage,
-)
-from email_reader.dynamodb.email_repository import (
-    DynamoDBEmailRepository,
     PersistenceNotConfiguredError,
 )
+from email_reader.dynamodb.dynamodb_api import DynamoDBApi, QueryPage
+from email_reader.dynamodb.email_repository import DynamoDBEmailRepository
 from email_reader.dynamodb.email_reader_dynamodb_api import EmailReaderDynamoDBApi
 
 __all__ = [

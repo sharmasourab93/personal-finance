@@ -11,20 +11,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from email_reader.core.errors import PersistenceNotConfiguredError
+from email_reader.core.models import Connection, EmailIdentity, ProcessingClaim
 from email_reader.dynamodb.dynamodb_api import DynamoDBApi
-from email_reader.models import (
-    Connection,
-    EmailIdentity,
-    EmailReaderError,
-    ProcessingClaim,
-)
-
-
-class PersistenceNotConfiguredError(EmailReaderError):
-    """The physical email persistence contract has not been configured."""
-
-    def __init__(self) -> None:
-        super().__init__("persistence_not_configured")
 
 
 class DynamoDBEmailRepository:

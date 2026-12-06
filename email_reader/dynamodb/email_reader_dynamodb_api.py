@@ -12,11 +12,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-from email_reader.dynamodb.dynamodb_api import (
-    DynamoDBApi,
-    DynamoDBConditionFailedError,
-    DynamoDBError,
-)
+from email_reader.core.errors import DynamoDBConditionFailedError, DynamoDBError
+from email_reader.dynamodb.dynamodb_api import DynamoDBApi
 
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 

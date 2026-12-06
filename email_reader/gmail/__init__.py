@@ -40,12 +40,9 @@ SSM parameter references are resolved by the Lambda integration layer before
 supplying credentials; neither GmailReader nor its authenticator imports AWS SDKs.
 """
 
-from email_reader.gmail.authentication import (
-    AuthenticationError,
-    GmailAuthenticator,
-    GmailCredentials,
-)
-from email_reader.gmail.gmail_reader import GmailReader, GmailReaderError
+from email_reader.core.errors import AuthenticationError, GmailReaderError
+from email_reader.gmail.authentication import GmailAuthenticator, GmailCredentials
+from email_reader.gmail.gmail_reader import GmailReader
 from email_reader.gmail.oauth import AuthorizationRequest, GmailOAuth
 from email_reader.gmail.response import (
     FlatMessageResponse,

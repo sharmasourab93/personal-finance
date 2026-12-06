@@ -6,17 +6,13 @@ import logging
 from io import BytesIO
 from typing import Any
 
-from email_reader.models import EmailReaderError
+from email_reader.core.errors import PdfProcessingError
 
 # Malformed parser objects may contain document snippets. Application callers
 # report our fixed failure codes instead of third-party diagnostics.
 _library_logger = logging.getLogger("pypdf")
 _library_logger.addHandler(logging.NullHandler())
 _library_logger.propagate = False
-
-
-class PdfProcessingError(EmailReaderError):
-    """A sanitized PDF failure whose fixed code is safe to persist or log."""
 
 
 class PdfProcessor:

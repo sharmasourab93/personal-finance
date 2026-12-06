@@ -15,14 +15,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from email_reader.models import EmailReaderError
+from email_reader.core.errors import AuthenticationError, EmailReaderError
 
 GMAIL_SCOPES = ("https://www.googleapis.com/auth/gmail.readonly",)
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
-
-
-class AuthenticationError(EmailReaderError):
-    """A fixed failure code without credential values or provider diagnostics."""
 
 
 class GmailClientProvider(Protocol):

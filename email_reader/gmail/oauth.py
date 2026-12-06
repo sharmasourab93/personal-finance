@@ -17,10 +17,10 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
+from email_reader.core.errors import AuthenticationError
 from email_reader.gmail.authentication import (
     GMAIL_SCOPES,
     GOOGLE_TOKEN_URI,
-    AuthenticationError,
     GmailCredentials,
     silence_oauth_logs,
 )

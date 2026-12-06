@@ -21,16 +21,7 @@ from botocore.exceptions import (
     PartialCredentialsError,
 )
 
-from email_reader.models import EmailReaderError
-
-
-class DynamoDBError(EmailReaderError):
-    """A fixed classification without SDK responses, table names or item values."""
-
-
-class DynamoDBConditionFailedError(DynamoDBError):
-    def __init__(self) -> None:
-        super().__init__("dynamodb_condition_failed")
+from email_reader.core.errors import DynamoDBConditionFailedError, DynamoDBError
 
 
 class QueryPage(TypedDict):

@@ -8,7 +8,7 @@ from functools import wraps
 from inspect import signature
 from typing import Any, Literal, ParamSpec, TypedDict, overload
 
-from email_reader.models import EmailReaderError
+from email_reader.core.errors import EmailReaderError
 
 ResponseMethod = Literal["get_message", "get_list"]
 _P = ParamSpec("_P")

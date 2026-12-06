@@ -14,26 +14,22 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from email_reader.contracts import EmailReader
+from email_reader.core.contracts import EmailReader
+from email_reader.core.errors import EmailReaderError, GmailReaderError
+from email_reader.core.models import (
+    DiscoveredEmail,
+    DiscoveryBatch,
+    EmailAttachment,
+    EmailMessage,
+)
 from email_reader.gmail.authentication import (
     GmailAuthenticator,
     GmailClientProvider,
     GmailCredentials,
 )
 from email_reader.gmail.response import flat_message_response
-from email_reader.models import (
-    DiscoveredEmail,
-    DiscoveryBatch,
-    EmailAttachment,
-    EmailMessage,
-    EmailReaderError,
-)
 
 _SUMMARY_DEPTHS = (4, 8, 16, 32)
-
-
-class GmailReaderError(EmailReaderError):
-    """A Gmail failure containing only a fixed, non-sensitive classification."""
 
 
 class GmailReader(EmailReader):
