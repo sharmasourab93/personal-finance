@@ -60,8 +60,11 @@ read in full. Later runs use max_timestamp in Unix milliseconds for that label,
 revisiting the boundary and using conditional inserts to avoid duplicate records.
 Omit max_timestamp until it is known. Checkpoints advance once a label has been
 read and its records written. Transactions use (connection_id, message_id) as
-their key and include Gmail internal_date_ms. Discovery stores headers and other
-metadata directly in DynamoDB.
+their key and include Gmail internal_date_ms. Discovery also stores
+received_at_utc and received_at_local as ISO 8601 strings with millisecond
+precision. The local value uses the runtime timezone. The original received_at
+field remains a UTC alias. Discovery sets processed_timestamp in UTC when it
+prepares a new transaction for insertion.
 
 A timestamp cutoff looks for recent arrivals. On an already processed label it
 will skip older messages that were newly tagged. To re-read the entire label,

@@ -106,10 +106,10 @@ class EmailDiscovery:
             raise EmailReaderError("invalid_gmail_response")
         timestamp = _timestamp_ms(message.get("internalDate"))
         try:
-            received_at = (_EPOCH + timedelta(milliseconds=timestamp)).isoformat(
-                timespec="milliseconds"
-            )
-        except OverflowError:
+            received = _EPOCH + timedelta(milliseconds=timestamp)
+            received_at_utc = received.isoformat(timespec="milliseconds")
+            received_at_local = received.astimezone().isoformat(timespec="milliseconds")
+        except (OverflowError, OSError, ValueError):
             raise EmailReaderError("invalid_message_timestamp") from None
 
         payload = message.get("payload", {})
@@ -138,7 +138,9 @@ class EmailDiscovery:
             "thread_id": thread_id,
             "gmail_history_id": history_id,
             "internal_date_ms": timestamp,
-            "received_at": received_at,
+            "received_at": received_at_utc,
+            "received_at_utc": received_at_utc,
+            "received_at_local": received_at_local,
             "estimated_size_bytes": size,
             "is_read": "UNREAD" not in label_ids,
             "sender": headers.get("from", ""),
@@ -192,6 +194,9 @@ class EmailDiscovery:
                 skipped += 1
                 continue
             self._check_time(context)
+            record["processed_timestamp"] = datetime.now(timezone.utc).isoformat(
+                timespec="milliseconds"
+            )
             created = self._dynamodb.insert_email(self._transactions_table, record)
             if created:
                 registered += 1
