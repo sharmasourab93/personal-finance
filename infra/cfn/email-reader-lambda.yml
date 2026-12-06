@@ -28,6 +28,14 @@ Parameters:
     Type: String
     Default: default
     Description: Gmail connection ID matching the seeded label records.
+  ReservedConcurrentExecutions:
+    Type: Number
+    Default: 500
+    MinValue: 0
+    Description: Set to 1000 to reserve 1000 executions after quota approval. Use 0 to use the shared regional pool.
+
+Conditions:
+  HasReservedConcurrency: !Not [!Equals [!Ref ReservedConcurrentExecutions, "0"]]
 
 Resources:
   DeadLetterQueue:
@@ -99,6 +107,10 @@ Resources:
         S3Key: !Ref CodeKey
       MemorySize: 512
       Timeout: 900
+      ReservedConcurrentExecutions: !If
+        - HasReservedConcurrency
+        - !Ref ReservedConcurrentExecutions
+        - !Ref AWS::NoValue
       DeadLetterConfig:
         TargetArn: !GetAtt DeadLetterQueue.Arn
       Environment:
