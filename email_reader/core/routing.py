@@ -41,8 +41,8 @@ def _folder(value: str) -> str:
 def load_label_rules(configuration: str) -> tuple[DocumentRoute, ...]:
     """Parse a resolved JSON label parameter without reading files or AWS.
 
-    The caller supplies the entire JSON object, for example from
-    GMAIL_LABEL_CONFIG. File paths and SSM parameter names are not JSON values.
+    The caller supplies the resolved JSON object. File paths and SSM parameter
+    names are not accepted here.
     """
     if not isinstance(configuration, str) or not configuration.strip():
         raise EmailReaderError("invalid_label_configuration")
