@@ -2,13 +2,11 @@
 
 Architecture:
   lambda_handler -> execution_context -> EmailDiscovery / EmailExtraction
-  use cases -> small Protocol ports in contracts.py
+  use cases -> shared interfaces and models in email_reader.core
   adapters -> GmailReader, DynamoDBApi, S3Api, PdfProcessor
 
-For local inspection without AWS, run python -m email_reader.local_api. Copy
-config.example.json to the gitignored config.json. Run email_reader.gmail.authorize
-to approve Google consent and save gmail/config.json, then supply password aliases.
-The local API uses those files; Lambda's SSM configuration remains independent.
+For local Gmail metadata reads without AWS, run python -m email_reader.gmail.local
+with the Gmail OAuth environment variables and GMAIL_LABEL described below.
 
 EmailReaderRegistry selects a provider strategy using Connection.provider. Readers
 return DiscoveredEmail, EmailMessage and EmailAttachment values; raw provider API
@@ -16,8 +14,11 @@ responses never enter the application services. Implement the EmailReader port,
 register an instance and supply its routing rules to add another provider. No
 discovery/extraction edits, inheritance tree or service locator is required.
 
-build_execution_context is the default composition root. It creates one DynamoDB
-repository and injects the same instance into both use cases. It resolves Gmail
+lambda_handler initializes the execution-role DynamoDB SDK client, DynamoDBApi
+and DynamoDBEmailRepository outside the handler, once per execution environment.
+Each invocation passes the shared repository to build_execution_context, which
+injects the same instance into both use cases. Other application adapters and
+secret resolution remain invocation-scoped. The composition resolves Gmail
 credentials through a Lambda-owned loader; the Gmail package has no repository,
 SSM or storage dependencies. compose_execution_context accepts replacement adapters
 without creating clients. Lambda also accepts an explicitly composed execution
@@ -25,8 +26,12 @@ context via its optional execution keyword for non-AWS callers.
 
 S3Api accepts an S3 client and PdfValidator; it has no provider, configuration or
 routing knowledge. PdfProcessor accepts bytes/passwords and performs no I/O beyond
-in-memory PDF processing. DynamoDBApi accepts a client/table setting but its real
-schema-dependent operations and stream decoder intentionally raise until supplied.
+in-memory PDF processing. DynamoDBApi owns real schema-independent item operations
+using an injected low-level client; callers supply table names, keys, conditions
+and query expressions. It serializes native Python values, preserves Decimal
+numbers on reads, and reports sanitized errors including conditional conflicts.
+DynamoDBEmailRepository owns the separate application item mappings and stream
+decoder; these intentionally raise until the physical persistence contract exists.
 
 Default runtime settings:
   GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN: resolved OAuth values.
@@ -38,16 +43,15 @@ Default runtime settings:
     Supply the resolved value through the environment, including when stored in SSM.
     This setting accepts neither a file path nor an SSM parameter name. There is no
     automatic file fallback. gmail/config/gmail_labels.json is a reference example.
-  DYNAMODB_TABLE_NAME: reserved for the future persistence adapter.
+  DYNAMODB_TABLE_NAME: reserved for the future application repository mapping.
   S3_BUCKET_NAME, S3_METADATA_PREFIX, S3_PROCESSED_PREFIX: required routing settings.
 
 For example, set GMAIL_LABEL_CONFIG to the entire value:
   {"Bank/HDFC/ACStatements":{"source":"HDFC","document_type":"BANK_STATEMENT","folder":"bank/hdfc/account"}}
 The application validates this parameter without logging its contents. SSM-to-env
 resolution belongs to the caller/deployment; this setting performs no SSM lookup.
-Local inspection uses GMAIL_LABEL in gmail.local or an explicit label per HTTP
-request in local_api; those helpers do not read GMAIL_LABEL_CONFIG.
-gmail.local requires GMAIL_LABEL in both modes. GMAIL_MESSAGE_ID selects a single
+gmail.local reads GMAIL_LABEL independently of GMAIL_LABEL_CONFIG.
+It requires GMAIL_LABEL in both modes. GMAIL_MESSAGE_ID selects a single
 message within that label; omit it to retrieve all matching pages as a plain list.
 GMAIL_USER_ID defaults to sourab until user resolution is introduced. Both reader
 get_message/get_list responses use the shared flat_message_response decorator.
