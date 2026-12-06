@@ -1,0 +1,115 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Personal Finance Gmail metadata discovery Lambda in the existing VPC.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  CodeBucket:
+    Type: String
+    Description: S3 bucket in the deployment region containing the Lambda ZIP.
+  CodeKey:
+    Type: String
+    Description: S3 key for the Linux x86_64 deployment ZIP. Use a new key for each build.
+  LabelsTableName:
+    Type: String
+    Default: EmailLabels
+    AllowedPattern: '^[A-Za-z0-9_.-]{3,255}$'
+  TransactionsTableName:
+    Type: String
+    Default: EmailTransactions
+    AllowedPattern: '^[A-Za-z0-9_.-]{3,255}$'
+  GmailConnectionId:
+    Type: String
+    Default: default
+    Description: Gmail connection ID matching the seeded label records.
+  GmailCredentialsParameterName:
+    Type: String
+    AllowedPattern: '^(/[A-Za-z0-9_.-]+)+$'
+    Description: Hierarchical SSM SecureString parameter name for the Gmail OAuth JSON.
+  GmailCredentialsKmsKeyArn:
+    Type: String
+    Default: ""
+    Description: KMS key ARN if the Gmail parameter uses a customer-managed key.
+
+Conditions:
+  UseCustomerManagedKey: !Not [!Equals [!Ref GmailCredentialsKmsKeyArn, ""]]
+
+Resources:
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: email-discovery
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Scan
+                  - dynamodb:UpdateItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${LabelsTableName}"
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TransactionsTableName}"
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GmailCredentialsParameterName}"
+              - !If
+                - UseCustomerManagedKey
+                - Effect: Allow
+                  Action: kms:Decrypt
+                  Resource: !Ref GmailCredentialsKmsKeyArn
+                - !Ref AWS::NoValue
+
+  LambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-${EnvironmentName}-email-reader"
+      Runtime: python3.14
+      Architectures: [x86_64]
+      Handler: email_reader.lambda_handler.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      MemorySize: 512
+      Timeout: 900
+      Environment:
+        Variables:
+          DYNAMODB_LABELS_TABLE_NAME: !Ref LabelsTableName
+          DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME: !Ref TransactionsTableName
+          GMAIL_CONNECTION_ID: !Ref GmailConnectionId
+          GMAIL_CREDENTIALS_REFERENCE: !Ref GmailCredentialsParameterName
+      # Gmail and OAuth require outbound HTTPS from these private subnets.
+      VpcConfig:
+        SecurityGroupIds:
+          - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-workload-sg-id"
+        SubnetIds: !Split
+          - ","
+          - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-private-subnet-ids"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+Outputs:
+  LambdaFunctionName:
+    Value: !Ref LambdaFunction
+  LambdaFunctionArn:
+    Value: !GetAtt LambdaFunction.Arn
