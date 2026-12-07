@@ -8,7 +8,7 @@ from typing import Any
 
 from email_reader.core.contracts import SecretResolver
 from email_reader.core.errors import EmailReaderError
-from email_reader.core.models import Connection, SecretReference
+from email_reader.core.models import Connection, SecretReference, StatementSettings
 
 
 class SsmParameterSecretResolver:
@@ -125,23 +125,46 @@ class SsmParameterSecretResolver:
         return dict(values)
 
 
-class ReferencedPasswordProvider:
-    """Select a password only from the current connection's explicit reference."""
+class ReferencedStatementSettingsProvider:
+    """Read one label's settings from the connection's statement SecureString."""
 
     def __init__(self, secrets: SecretResolver) -> None:
         self._secrets = secrets
 
-    def get_password(self, connection: Connection, alias: str) -> str:
+    def get_settings(self, connection: Connection, label: str) -> StatementSettings:
+        """Accept password/prefix pairs, named settings, and legacy passwords."""
         reference = connection.get("password_reference")
         if reference is None:
-            raise EmailReaderError("pdf_password_unavailable")
+            return StatementSettings()
+
         payload = self._secrets.resolve(reference)
-        if any(
-            not isinstance(key, str) or not isinstance(value, str)
-            for key, value in payload.items()
-        ):
-            raise EmailReaderError("invalid_password_configuration")
-        password = payload.get(alias)
-        if not isinstance(password, str) or not password:
+        if label not in payload:
+            return StatementSettings()
+        entry = payload[label]
+        if isinstance(entry, str):
+            return StatementSettings(password=entry or None)
+        if isinstance(entry, list):
+            if len(entry) != 2:
+                raise EmailReaderError("invalid_statement_configuration")
+            password, prefix = entry
+            entry = {"password": password, "s3_prefix": prefix}
+        if not isinstance(entry, Mapping) or entry.keys() - {"password", "s3_prefix"}:
+            raise EmailReaderError("invalid_statement_configuration")
+
+        prefix = entry.get("s3_prefix")
+        password = entry.get("password")
+        if not isinstance(prefix, str) or not prefix.strip():
+            raise EmailReaderError("invalid_statement_configuration")
+        if "password" in entry and (not isinstance(password, str) or not password):
+            raise EmailReaderError("invalid_statement_configuration")
+        return StatementSettings(password=password, s3_prefix=prefix)
+
+
+class ReferencedPasswordProvider(ReferencedStatementSettingsProvider):
+    """Expose the password-only interface for callers that need no S3 settings."""
+
+    def get_password(self, connection: Connection, alias: str) -> str:
+        password = self.get_settings(connection, alias).password
+        if password is None:
             raise EmailReaderError("pdf_password_unavailable")
         return password

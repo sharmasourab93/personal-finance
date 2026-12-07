@@ -41,6 +41,37 @@ class Destination(TypedDict):
     key: str
 
 
+@dataclass(frozen=True)
+class ExtractionRegistration:
+    """The registered metadata and prior status needed to extract one email."""
+
+    provider: str | None
+    password_alias: str | None
+    status: str | None
+
+
+@dataclass(frozen=True)
+class StatementSettings:
+    """Password and optional output prefix for a single statement label."""
+
+    password: str | None = field(default=None, repr=False)
+    s3_prefix: str | None = None
+
+
+@dataclass(frozen=True)
+class ExtractionResult:
+    """The stored PDFs and, for a terminal failure, its sanitized reason code."""
+
+    documents: tuple[Destination, ...]
+    error_code: str | None = None
+
+    @property
+    def status(self) -> Literal["COMPLETED", "NO_PDF", "FAILED"]:
+        if self.error_code is not None:
+            return "FAILED"
+        return "COMPLETED" if self.documents else "NO_PDF"
+
+
 class DestinationSnapshot(TypedDict):
     bucket: str
     key_prefix: str

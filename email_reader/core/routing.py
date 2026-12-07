@@ -17,6 +17,26 @@ from email_reader.core.models import (
     EmailAttachment,
 )
 
+_STATEMENTS_PREFIX = "pfin-sourab/statements"
+
+
+def statement_s3_prefix(configured_prefix: str | None) -> str:
+    """Validate the label's configured prefix against the statements write scope."""
+    if configured_prefix is None:
+        raise EmailReaderError("statement_route_not_configured")
+
+    prefix = configured_prefix.rstrip("/")
+    parts = prefix.split("/")
+    if (
+        len(parts) < 4
+        or "/".join(parts[:2]) != _STATEMENTS_PREFIX
+        or parts[2] not in {"bank", "creditcards"}
+        or any(not part.strip() or part in {".", ".."} for part in parts[3:])
+        or "\\" in prefix
+    ):
+        raise EmailReaderError("invalid_statement_s3_prefix")
+    return prefix
+
 
 def _component(value: str) -> str:
     if not isinstance(value, str) or not value:
@@ -36,6 +56,38 @@ def _folder(value: str) -> str:
     ):
         raise EmailReaderError("invalid_folder_configuration")
     return "/".join(_component(part) for part in value.split("/"))
+
+
+def email_pdf_destination(
+    bucket: str,
+    prefix: str,
+    connection_id: str,
+    message_id: str,
+    attachment: EmailAttachment,
+) -> Destination:
+    """Keep the attachment filename under a stable, attachment-specific directory."""
+    filename = attachment.filename or "document.pdf"
+    if filename in {".", ".."} or any(ord(character) < 32 for character in filename):
+        raise EmailReaderError("invalid_attachment_filename")
+    filename = filename.translate(
+        str.maketrans({"%": "%25", "/": "%2F", "\\": "%5C", "?": "%3F", "#": "%23"})
+    )
+    # The statements bucket notification matches a case-sensitive .pdf suffix.
+    stem = filename[:-4] if filename.lower().endswith(".pdf") else filename
+    filename = stem + ".pdf"
+    identity = hashlib.sha256(attachment.attachment_id.encode("utf-8")).hexdigest()
+    key = "/".join(
+        (
+            _folder(prefix),
+            _component(connection_id),
+            _component(message_id),
+            identity,
+            filename,
+        )
+    )
+    if len(key.encode("utf-8")) > 1024:
+        raise EmailReaderError("invalid_attachment_filename")
+    return {"bucket": bucket, "key": key}
 
 
 def load_label_rules(configuration: str) -> tuple[DocumentRoute, ...]:

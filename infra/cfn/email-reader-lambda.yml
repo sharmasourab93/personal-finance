@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Personal Finance Gmail metadata discovery Lambda in the existing VPC.
+Description: Personal Finance email discovery and PDF extraction Lambda in the existing VPC.
 
 Parameters:
   ProjectName:
@@ -93,6 +93,44 @@ Resources:
                         - Fn::GetStackOutput:
                             StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
                             OutputName: StatementPasswordsParameterName
+        - PolicyName: email-extraction
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                  - dynamodb:ListStreams
+                Resource:
+                  Fn::GetStackOutput:
+                    StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-tables"
+                    OutputName: EmailTransactionsStreamArn
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TransactionsTableName}"
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource:
+                  - Fn::Join:
+                      - ""
+                      - - !Sub "arn:${AWS::Partition}:s3:::"
+                        - Fn::GetStackOutput:
+                            StackName: !Sub "${ProjectName}-${EnvironmentName}-attachments"
+                            OutputName: AttachmentBucketName
+                        - /pfin-sourab/statements/bank/*
+                  - Fn::Join:
+                      - ""
+                      - - !Sub "arn:${AWS::Partition}:s3:::"
+                        - Fn::GetStackOutput:
+                            StackName: !Sub "${ProjectName}-${EnvironmentName}-attachments"
+                            OutputName: AttachmentBucketName
+                        - /pfin-sourab/statements/creditcards/*
 
   LambdaFunction:
     Type: AWS::Lambda::Function
@@ -126,6 +164,14 @@ Resources:
             Fn::GetStackOutput:
               StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
               OutputName: StatementPasswordsParameterName
+          EMAIL_TRANSACTIONS_STREAM_ARN:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-tables"
+              OutputName: EmailTransactionsStreamArn
+          EMAIL_EXTRACTION_BUCKET:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-attachments"
+              OutputName: AttachmentBucketName
       # Gmail and OAuth require outbound HTTPS from these private subnets.
       VpcConfig:
         SecurityGroupIds:
@@ -138,6 +184,22 @@ Resources:
           Value: !Ref ProjectName
         - Key: Environment
           Value: !Ref EnvironmentName
+
+  TransactionStreamMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      FunctionName: !Ref LambdaFunction
+      EventSourceArn:
+        Fn::GetStackOutput:
+          StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-tables"
+          OutputName: EmailTransactionsStreamArn
+      StartingPosition: TRIM_HORIZON
+      BatchSize: 5
+      MaximumRetryAttempts: 3
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt DeadLetterQueue.Arn
 
 Outputs:
   LambdaFunctionName:

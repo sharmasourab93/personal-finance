@@ -14,8 +14,11 @@ from email_reader.core.models import (
     EmailAttachment,
     EmailIdentity,
     EmailMessage,
+    ExtractionRegistration,
+    ExtractionResult,
     ProcessingClaim,
     SecretReference,
+    StatementSettings,
     StorageResult,
 )
 
@@ -60,6 +63,20 @@ class EmailRepository(Protocol):
 
 class StreamRecordDecoder(Protocol):
     def decode_stream_record(self, record: dict[str, Any]) -> EmailIdentity | None: ...
+
+
+class ExtractionRepository(Protocol):
+    """Read a registered email and save an extraction outcome conditionally."""
+
+    def load(self, identity: EmailIdentity) -> ExtractionRegistration | None: ...
+
+    def save(
+        self,
+        identity: EmailIdentity,
+        result: ExtractionResult,
+        *,
+        expected_status: str | None,
+    ) -> None: ...
 
 
 class EmailPersistence(
@@ -112,6 +129,10 @@ class PasswordProvider(Protocol):
     def get_password(self, connection: Connection, alias: str) -> str: ...
 
 
+class StatementSettingsProvider(Protocol):
+    def get_settings(self, connection: Connection, label: str) -> StatementSettings: ...
+
+
 class PdfValidator(Protocol):
     def validate_pdf(self, pdf_bytes: bytes) -> None: ...
 
@@ -130,6 +151,20 @@ class DocumentStorage(Protocol):
     def put_pdf(self, pdf_bytes: bytes, destination: Destination) -> StorageResult: ...
 
     def object_exists(self, bucket: str, key: str) -> bool: ...
+
+
+class AttachmentExporter(Protocol):
+    """Store one readable PDF and return its stable destination."""
+
+    def export(
+        self,
+        reader: EmailReader,
+        identity: EmailIdentity,
+        attachment: EmailAttachment,
+        *,
+        settings: StatementSettings,
+        check_time: Callable[[], None],
+    ) -> Destination: ...
 
 
 class RoutingPolicy(Protocol):

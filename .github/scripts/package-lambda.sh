@@ -68,10 +68,31 @@ TEMPLATE="$RUNNER_TEMP/book-keeper-packaged.yml"
 }
 # Keep static entries intact; CloudFormation checks their declared constraints.
 jq --arg environment "$ENV_NAME" '
+  def valid_statement_entry:
+    (if type == "array" and length == 2 then
+       {password: .[0], s3_prefix: .[1]}
+     else . end)
+    | if type == "string" then true
+    elif type == "object" then
+      all(keys_unsorted[]; . == "s3_prefix" or . == "password")
+      and (.s3_prefix | if type == "string" then test("\\S") else false end)
+      and (if has("password") then
+             (.password | if type == "string" then length > 0 else false end)
+           else true end)
+    else false end;
+  def password_map:
+    if type == "object" and all(.[]; valid_statement_entry) then
+      with_entries(
+        if (.value | type) == "string" then .
+        elif (.value | type) == "array" then .value = .value[0]
+        elif (.value | has("password")) then .value = .value.password
+        else empty end
+      )
+    else error("Invalid statement settings") end;
   ((any(.[]; .ParameterKey == "UseStatementPasswords" and .ParameterValue == "true")
     | if . then (env.STATEMENT_PASSWORDS // "") else "" end)
     | if . == "" then "{}" else . end | fromjson
-    | if type == "object" and all(.[]; type == "string") then tojson else error("Invalid password mapping") end) as $passwords
+    | password_map | tojson) as $passwords
   | map(select(.ParameterKey != "EnvironmentName" and .ParameterKey != "StatementPasswords"))
     + [{ParameterKey: "EnvironmentName", ParameterValue: $environment},
        {ParameterKey: "StatementPasswords", ParameterValue: $passwords}]' "$PARAM_FILE" > "$PARAMETERS" 2>/dev/null || {
