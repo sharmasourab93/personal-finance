@@ -20,7 +20,7 @@ Resources:
       TableName: EmailLabels
       BillingMode: PROVISIONED
       ProvisionedThroughput:
-        ReadCapacityUnits: 2
+        ReadCapacityUnits: 5
         WriteCapacityUnits: 1
       AttributeDefinitions:
         - AttributeName: connection_id
@@ -61,8 +61,8 @@ Resources:
       TableName: EmailTransactions
       BillingMode: PROVISIONED
       ProvisionedThroughput:
-        ReadCapacityUnits: 1
-        WriteCapacityUnits: 1
+        ReadCapacityUnits: 25
+        WriteCapacityUnits: 25
       AttributeDefinitions:
         - AttributeName: connection_id
           AttributeType: S
