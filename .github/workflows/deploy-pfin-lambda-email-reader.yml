@@ -75,7 +75,7 @@ jobs:
             --template-file "$TEMPLATE_FILE" \
             --capabilities CAPABILITY_IAM \
             --parameter-overrides EnvironmentName=dev "CodeBucket=$bucket" "CodeKey=$code_key" \
-              "DependenciesKey=$dependencies_key" \
+              "DependenciesKey=$dependencies_key" ReservedConcurrentExecutions=0 \
             --tags Project=personal-finance Environment=dev \
             --no-fail-on-empty-changeset
 
