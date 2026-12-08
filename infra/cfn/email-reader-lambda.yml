@@ -12,10 +12,13 @@ Parameters:
     AllowedValues: [dev, int, prod]
   CodeBucket:
     Type: String
-    Description: S3 bucket in the deployment region containing the Lambda ZIP.
+    Description: S3 bucket in the deployment region containing both Lambda ZIPs.
   CodeKey:
     Type: String
-    Description: S3 key for the Linux x86_64 deployment ZIP. Use a new key for each build.
+    Description: S3 key for the function ZIP. Use a new key for each build.
+  DependenciesKey:
+    Type: String
+    Description: S3 key for the Linux x86_64 Python 3.14 dependency layer ZIP.
   LabelsTableName:
     Type: String
     Default: EmailLabels
@@ -132,6 +135,16 @@ Resources:
                             OutputName: AttachmentBucketName
                         - /pfin-sourab/statements/creditcards/*
 
+  EmailReaderDependencies:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-dependencies"
+      CompatibleRuntimes: [python3.14]
+      CompatibleArchitectures: [x86_64]
+      Content:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref DependenciesKey
+
   LambdaFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -143,6 +156,8 @@ Resources:
       Code:
         S3Bucket: !Ref CodeBucket
         S3Key: !Ref CodeKey
+      Layers:
+        - !Ref EmailReaderDependencies
       MemorySize: 512
       Timeout: 900
       ReservedConcurrentExecutions: !If
@@ -206,6 +221,8 @@ Outputs:
     Value: !Ref LambdaFunction
   LambdaFunctionArn:
     Value: !GetAtt LambdaFunction.Arn
+  DependenciesLayerVersionArn:
+    Value: !Ref EmailReaderDependencies
   DeadLetterQueueArn:
     Value: !GetAtt DeadLetterQueue.Arn
   DeadLetterQueueUrl:
