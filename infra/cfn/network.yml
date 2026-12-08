@@ -283,11 +283,29 @@ Resources:
           set -eux
           sysctl -w net.ipv4.ip_forward=1
           echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-capital-alpha-nat.conf
-          dnf install -y iptables-services
+
+          # The package install can exceed the RAM of a nano instance.
+          bootstrap_swap="$(mktemp /var/tmp/nat-bootstrap-swap.XXXXXX)"
+          swap_enabled=false
+          cleanup_swap() {
+            if [[ "$swap_enabled" == true ]]; then
+              swapoff "$bootstrap_swap"
+            fi
+            rm -f -- "$bootstrap_swap"
+          }
+          trap cleanup_swap EXIT
+          dd if=/dev/zero of="$bootstrap_swap" bs=1M count=1024 status=none
+          mkswap "$bootstrap_swap"
+          swapon "$bootstrap_swap"
+          swap_enabled=true
+
+          dnf install -y --setopt=install_weak_deps=False iptables-services
           DEFAULT_IFACE="$(ip route show default | awk '{print $5; exit}')"
-          iptables -t nat -A POSTROUTING -o "${!DEFAULT_IFACE}" -j MASQUERADE
-          service iptables save
+          iptables -t nat -A POSTROUTING -o "$DEFAULT_IFACE" -j MASQUERADE
+          iptables-save > /etc/sysconfig/iptables
           systemctl enable --now iptables
+          iptables -t nat -C POSTROUTING -o "$DEFAULT_IFACE" -j MASQUERADE
+          echo "NAT forwarding configured."
       Tags:
         - Key: Name
           Value: !Sub "${ProjectName}-${EnvironmentName}-nat-instance"
@@ -410,6 +428,16 @@ Resources:
       VpcEndpointType: Gateway
       VpcId: !Ref Vpc
 
+  DynamoDBGatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      RouteTableIds:
+        - !Ref PrivateRouteTableA
+        - !Ref PrivateRouteTableB
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.dynamodb"
+      VpcEndpointType: Gateway
+      VpcId: !Ref Vpc
+
 Outputs:
   VpcId:
     Description: VPC ID.
@@ -442,3 +470,7 @@ Outputs:
   S3GatewayEndpointId:
     Description: S3 gateway endpoint ID.
     Value: !Ref S3GatewayEndpoint
+
+  DynamoDBGatewayEndpointId:
+    Description: DynamoDB gateway endpoint ID.
+    Value: !Ref DynamoDBGatewayEndpoint

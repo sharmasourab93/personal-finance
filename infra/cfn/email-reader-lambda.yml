@@ -1,0 +1,212 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Personal Finance email discovery and PDF extraction Lambda in the existing VPC.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  CodeBucket:
+    Type: String
+    Description: S3 bucket in the deployment region containing the Lambda ZIP.
+  CodeKey:
+    Type: String
+    Description: S3 key for the Linux x86_64 deployment ZIP. Use a new key for each build.
+  LabelsTableName:
+    Type: String
+    Default: EmailLabels
+    AllowedPattern: '^[A-Za-z0-9_.-]{3,255}$'
+  TransactionsTableName:
+    Type: String
+    Default: EmailTransactions
+    AllowedPattern: '^[A-Za-z0-9_.-]{3,255}$'
+  GmailConnectionId:
+    Type: String
+    Default: default
+    Description: Gmail connection ID matching the seeded label records.
+  ReservedConcurrentExecutions:
+    Type: Number
+    Default: 500
+    MinValue: 0
+    Description: Set to 1000 to reserve 1000 executions after quota approval. Use 0 to use the shared regional pool.
+
+Conditions:
+  HasReservedConcurrency: !Not [!Equals [!Ref ReservedConcurrentExecutions, "0"]]
+
+Resources:
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-dlq"
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: email-discovery
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt DeadLetterQueue.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:Scan
+                  - dynamodb:UpdateItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${LabelsTableName}"
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TransactionsTableName}"
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - Fn::Join:
+                      - ""
+                      - - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter"
+                        - Fn::GetStackOutput:
+                            StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
+                            OutputName: GmailCredentialsParameterName
+                  - Fn::Join:
+                      - ""
+                      - - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter"
+                        - Fn::GetStackOutput:
+                            StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
+                            OutputName: StatementPasswordsParameterName
+        - PolicyName: email-extraction
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                  - dynamodb:ListStreams
+                Resource:
+                  Fn::GetStackOutput:
+                    StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-tables"
+                    OutputName: EmailTransactionsStreamArn
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TransactionsTableName}"
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource:
+                  - Fn::Join:
+                      - ""
+                      - - !Sub "arn:${AWS::Partition}:s3:::"
+                        - Fn::GetStackOutput:
+                            StackName: !Sub "${ProjectName}-${EnvironmentName}-attachments"
+                            OutputName: AttachmentBucketName
+                        - /pfin-sourab/statements/bank/*
+                  - Fn::Join:
+                      - ""
+                      - - !Sub "arn:${AWS::Partition}:s3:::"
+                        - Fn::GetStackOutput:
+                            StackName: !Sub "${ProjectName}-${EnvironmentName}-attachments"
+                            OutputName: AttachmentBucketName
+                        - /pfin-sourab/statements/creditcards/*
+
+  LambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-${EnvironmentName}-email-reader"
+      Runtime: python3.14
+      Architectures: [x86_64]
+      Handler: email_reader.lambda_handler.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      MemorySize: 512
+      Timeout: 900
+      ReservedConcurrentExecutions: !If
+        - HasReservedConcurrency
+        - !Ref ReservedConcurrentExecutions
+        - !Ref AWS::NoValue
+      DeadLetterConfig:
+        TargetArn: !GetAtt DeadLetterQueue.Arn
+      Environment:
+        Variables:
+          DYNAMODB_LABELS_TABLE_NAME: !Ref LabelsTableName
+          DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME: !Ref TransactionsTableName
+          GMAIL_CONNECTION_ID: !Ref GmailConnectionId
+          GMAIL_CREDENTIALS_REFERENCE:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
+              OutputName: GmailCredentialsParameterName
+          STATEMENT_PASSWORDS_REFERENCE:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-secrets"
+              OutputName: StatementPasswordsParameterName
+          EMAIL_TRANSACTIONS_STREAM_ARN:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-tables"
+              OutputName: EmailTransactionsStreamArn
+          EMAIL_EXTRACTION_BUCKET:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-attachments"
+              OutputName: AttachmentBucketName
+      # Gmail and OAuth require outbound HTTPS from these private subnets.
+      VpcConfig:
+        SecurityGroupIds:
+          - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-workload-sg-id"
+        SubnetIds: !Split
+          - ","
+          - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-private-subnet-ids"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  TransactionStreamMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      FunctionName: !Ref LambdaFunction
+      EventSourceArn:
+        Fn::GetStackOutput:
+          StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-tables"
+          OutputName: EmailTransactionsStreamArn
+      StartingPosition: TRIM_HORIZON
+      BatchSize: 5
+      MaximumRetryAttempts: 3
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt DeadLetterQueue.Arn
+
+Outputs:
+  LambdaFunctionName:
+    Value: !Ref LambdaFunction
+  LambdaFunctionArn:
+    Value: !GetAtt LambdaFunction.Arn
+  DeadLetterQueueArn:
+    Value: !GetAtt DeadLetterQueue.Arn
+  DeadLetterQueueUrl:
+    Value: !Ref DeadLetterQueue

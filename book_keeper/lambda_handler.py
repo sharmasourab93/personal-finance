@@ -32,7 +32,18 @@ if not __package__ and "book_keeper" not in sys.modules:
         del sys.modules["book_keeper"]
         raise
 
-from book_keeper.book_keeper import BookKeeper
+from book_keeper.book_keeper import BookKeeper, StatementPersistenceError
+from book_keeper.statement_readers.exceptions import (
+    AmbiguousStatementReaderError,
+    DocumentNotFoundError,
+    DocumentReadError,
+    ExtractionError,
+    IncorrectPasswordError,
+    InputLocationError,
+    MissingPasswordError,
+    StatementValidationError,
+    UnsupportedStatementError,
+)
 
 
 class StatementIngestionError(RuntimeError):
@@ -46,6 +57,7 @@ def handler(event: dict[str, Any], context: object) -> dict[str, int]:
     passwords, and underlying AWS errors are never included in diagnostics.
     """
 
+    stage = "validate_event"
     try:
         messages = event.get("Records")
         if not isinstance(messages, list) or not messages:
@@ -60,16 +72,67 @@ def handler(event: dict[str, Any], context: object) -> dict[str, int]:
         if not locations:
             return {"processed_statements": 0}
 
+        stage = "initialize_book_keeper"
         keeper = BookKeeper()
+        stage = "process_statement"
         for location in locations:
             keeper.process_statement(location)
-    except Exception:
+    except Exception as error:
         # A normal return containing success=False would still acknowledge SQS.
+        reason = "invalid_event" if stage == "validate_event" else _failure_reason(error)
         raise StatementIngestionError(
-            "Statement processing failed; the SQS batch must be retried"
+            f"Statement processing failed [stage={stage}, reason={reason}]; "
+            "the SQS batch must be retried"
         ) from None
 
     return {"processed_statements": len(locations)}
+
+
+def _failure_reason(error: Exception) -> str:
+    """Classify failures using fixed codes, never exception messages or paths."""
+
+    causes = []
+    current = error
+    # Reader adapters preserve AWS causes. Bound traversal even for cyclic chains.
+    for _ in range(8):
+        if current is None:
+            break
+        causes.append(current)
+        current = current.__cause__
+
+    aws_reasons = {
+        "AccessDenied": "aws_access_denied",
+        "AccessDeniedException": "aws_access_denied",
+        "403": "aws_access_denied",
+        "NoSuchBucket": "s3_object_not_found",
+        "NoSuchKey": "s3_object_not_found",
+        "404": "s3_object_not_found",
+        "ExpiredToken": "aws_credentials_expired",
+    }
+    for cause in causes:
+        response = getattr(cause, "response", None)
+        if isinstance(response, dict) and isinstance(response.get("Error"), dict):
+            code = response["Error"].get("Code")
+            if isinstance(code, str) and code in aws_reasons:
+                return aws_reasons[code]
+
+    reasons = (
+        (NotImplementedError, "not_implemented"),
+        (StatementPersistenceError, "persistence_not_confirmed"),
+        (MissingPasswordError, "missing_pdf_password"),
+        (IncorrectPasswordError, "incorrect_pdf_password"),
+        (DocumentNotFoundError, "document_not_found"),
+        (DocumentReadError, "document_read_failed"),
+        (UnsupportedStatementError, "unsupported_statement"),
+        (AmbiguousStatementReaderError, "ambiguous_statement_reader"),
+        (StatementValidationError, "statement_validation_failed"),
+        (InputLocationError, "invalid_document_location"),
+        (ExtractionError, "extraction_failed"),
+    )
+    for exception_type, reason in reasons:
+        if any(isinstance(cause, exception_type) for cause in causes):
+            return reason
+    return "processing_failed"
 
 
 def _statement_locations(message: dict[str, Any]) -> list[str]:

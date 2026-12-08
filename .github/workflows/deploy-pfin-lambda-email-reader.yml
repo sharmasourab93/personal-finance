@@ -1,0 +1,81 @@
+name: Deploy Personal Finance Email Reader Lambda
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-dev-email-reader-lambda-ap-south-1
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  AWS_PAGER: ""
+  AWS_CLI_AUTO_PROMPT: "off"
+  STACK_NAME: personal-finance-dev-email-reader-lambda
+  TEMPLATE_FILE: infra/cfn/email-reader-lambda.yml
+
+jobs:
+  deploy:
+    name: Deploy Email Reader Lambda
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Build Linux Lambda ZIP
+        shell: bash
+        run: bash .github/scripts/build-email-reader-lambda.sh
+
+      - name: Configure deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-dev-deploy
+          role-session-name: personal-finance-${{ github.run_id }}
+          role-duration-seconds: 3600
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Validate template
+        run: |
+          aws cloudformation validate-template --template-body "file://${TEMPLATE_FILE}"
+
+      - name: Upload ZIP and deploy stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          bucket="$(aws cloudformation describe-stacks --stack-name personal-finance-dev-attachments \
+            --query "Stacks[0].Outputs[?OutputKey=='AttachmentBucketName'].OutputValue | [0]" --output text)"
+          if [[ -z "$bucket" || "$bucket" == None || "$bucket" == null ]]; then
+            echo "::error::The dev attachment stack must expose AttachmentBucketName."
+            exit 1
+          fi
+          echo "::add-mask::$bucket"
+          code_key="lambda-artifacts/email-reader/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.zip"
+          aws s3 cp "$RUNNER_TEMP/email-reader-lambda.zip" "s3://$bucket/$code_key" --only-show-errors
+
+          aws cloudformation deploy \
+            --stack-name "$STACK_NAME" \
+            --template-file "$TEMPLATE_FILE" \
+            --capabilities CAPABILITY_IAM \
+            --parameter-overrides EnvironmentName=dev "CodeBucket=$bucket" "CodeKey=$code_key" \
+            --tags Project=personal-finance Environment=dev \
+            --no-fail-on-empty-changeset
+
+      - name: Show Lambda outputs
+        run: |
+          aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].Outputs' --output table

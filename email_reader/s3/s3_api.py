@@ -1,0 +1,154 @@
+"""Standalone S3 adapter for private JSON and validated PDF storage."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from collections.abc import Mapping
+from typing import Any
+
+from email_reader.core.contracts import PdfValidator
+from email_reader.core.errors import StorageError
+from email_reader.core.models import Destination, StorageResult
+
+_MAX_PUT_ATTEMPTS = 3
+_CONFLICT_RETRY_DELAY_SECONDS = 0.1
+
+
+class S3Api:
+    """Store private documents at destinations supplied by the caller."""
+
+    def __init__(self, client: Any, pdf_validator: PdfValidator) -> None:
+        """Use the caller's S3 client and PDF validator."""
+        self._client = client
+        self._pdf_validator = pdf_validator
+
+    @staticmethod
+    def _error_code(error: Exception) -> str:
+        """Read the service code used to classify an S3 failure."""
+        response = getattr(error, "response", {})
+        if isinstance(response, dict):
+            details = response.get("Error", {})
+            if isinstance(details, dict):
+                return str(details.get("Code", ""))
+        return ""
+
+    @staticmethod
+    def _validate_destination(destination: Destination) -> tuple[str, str]:
+        """Check the bucket and key before issuing an S3 request."""
+        try:
+            bucket, key = destination["bucket"], destination["key"]
+        except Exception:
+            raise StorageError("invalid_destination") from None
+        if (
+            not isinstance(bucket, str)
+            or not bucket
+            or not isinstance(key, str)
+            or not key
+            or key.startswith("/")
+            or "?" in key
+            or "#" in key
+        ):
+            raise StorageError("invalid_destination")
+        return bucket, key
+
+    def object_exists(self, bucket: str, key: str) -> bool:
+        """Check the object and propagate access or transport failures."""
+        self._validate_destination({"bucket": bucket, "key": key})
+        try:
+            self._client.head_object(Bucket=bucket, Key=key)
+        except Exception as error:
+            if self._error_code(error) in {"404", "NoSuchKey", "NotFound"}:
+                return False
+            raise StorageError("s3_head_failed") from None
+        return True
+
+    def _put(
+        self,
+        content: bytes,
+        destination: Destination,
+        content_type: str,
+        pdf: bool = False,
+    ) -> StorageResult:
+        """Create the object or accept a matching prior write."""
+        bucket, key = self._validate_destination(destination)
+        metadata = {"sha256": hashlib.sha256(content).hexdigest()}
+        if pdf:
+            metadata["pdf-validation"] = "readable-unencrypted-v1"
+
+        for attempt in range(_MAX_PUT_ATTEMPTS):
+            try:
+                # Bucket defaults control object ownership and encryption.
+                self._client.put_object(
+                    Bucket=bucket,
+                    Key=key,
+                    Body=content,
+                    ContentType=content_type,
+                    Metadata=metadata,
+                    IfNoneMatch="*",
+                )
+                return {"bucket": bucket, "key": key, "created": True}
+            except Exception as error:
+                code = self._error_code(error)
+                if code in {"412", "PreconditionFailed"}:
+                    self._verify_existing_object(
+                        bucket, key, content_type, metadata
+                    )
+                    return {"bucket": bucket, "key": key, "created": False}
+
+                # A concurrent write can fail before S3 settles the condition.
+                if (
+                    code in {"409", "ConditionalRequestConflict"}
+                    and attempt < _MAX_PUT_ATTEMPTS - 1
+                ):
+                    time.sleep(_CONFLICT_RETRY_DELAY_SECONDS * 2**attempt)
+                    continue
+                raise StorageError("s3_upload_failed") from None
+        raise StorageError("s3_upload_failed")
+
+    def _verify_existing_object(
+        self,
+        bucket: str,
+        key: str,
+        content_type: str,
+        metadata: Mapping[str, str],
+    ) -> None:
+        """Require matching content metadata before accepting a retry."""
+        try:
+            existing = self._client.head_object(Bucket=bucket, Key=key)
+        except Exception:
+            raise StorageError("s3_existing_object_check_failed") from None
+
+        if existing.get("ContentType") != content_type or any(
+            existing.get("Metadata", {}).get(field) != value
+            for field, value in metadata.items()
+        ):
+            raise StorageError("s3_object_conflict") from None
+
+    def put_metadata(
+        self, metadata: Mapping[str, Any], destination: Destination
+    ) -> StorageResult:
+        """Encode canonical JSON and store it using a conditional write."""
+
+        if not isinstance(metadata, Mapping):
+            raise StorageError("invalid_metadata")
+        try:
+            content = json.dumps(
+                dict(metadata),
+                ensure_ascii=True,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        except Exception:
+            raise StorageError("invalid_metadata") from None
+        return self._put(content, destination, "application/json")
+
+    def put_pdf(
+        self, pdf_bytes: bytes, destination: Destination
+    ) -> StorageResult:
+        """Validate PDF bytes before attempting the conditional write."""
+
+        self._pdf_validator.validate_pdf(pdf_bytes)
+        return self._put(pdf_bytes, destination, "application/pdf", pdf=True)

@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: DynamoDB tables for Personal Finance email discovery.
+
+Resources:
+  EmailLabels:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    # DynamoDB defines key attributes below. Application attributes are documented here.
+    Metadata:
+      NonKeyAttributes:
+        Label_Name: { Type: S, Description: Gmail label name }
+        Processed:
+          Type: BOOL
+          Description: Seeded as false and set to true after discovery finishes reading the label history.
+        max_timestamp:
+          Type: N
+          Description: Per-label checkpoint in Unix milliseconds. Omitted from new seed items.
+    Properties:
+      TableName: EmailLabels
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 1
+      AttributeDefinitions:
+        - AttributeName: connection_id
+          AttributeType: S
+        - AttributeName: label_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: connection_id
+          KeyType: HASH
+        - AttributeName: label_id
+          KeyType: RANGE
+
+  EmailTransactions:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Metadata:
+      NonKeyAttributes:
+        provider: { Type: S, Description: Email provider such as gmail }
+        label_id: { Type: S, Description: Gmail ID of the watched label that registered the message }
+        selected_label: { Type: S, Description: Name of the watched label that registered the message }
+        label_ids: { Type: L, ElementType: S, Description: All Gmail label IDs on the message }
+        thread_id: { Type: S, Description: Gmail thread ID }
+        gmail_history_id: { Type: S, Description: Gmail history ID }
+        internal_date_ms: { Type: N, Description: Gmail internal timestamp in Unix milliseconds }
+        received_at: { Type: S, Description: UTC alias for received_at_utc }
+        received_at_utc: { Type: S, Description: Gmail received time in UTC ISO 8601 }
+        received_at_local: { Type: S, Description: Gmail received time in the runtime timezone with its UTC offset }
+        processed_timestamp: { Type: S, Description: UTC ISO 8601 time when discovery prepares the insert }
+        estimated_size_bytes: { Type: N, Nullable: true, Description: Gmail estimated message size in bytes }
+        is_read: { Type: BOOL, Description: Whether the message lacks the Gmail UNREAD label }
+        sender: { Type: S, Description: From header }
+        recipient: { Type: S, Description: To header }
+        subject: { Type: S, Description: Subject header }
+        header_date: { Type: S, Description: Original Date header }
+        rfc_message_id: { Type: S, Description: Message-ID header }
+    Properties:
+      TableName: EmailTransactions
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 25
+        WriteCapacityUnits: 25
+      AttributeDefinitions:
+        - AttributeName: connection_id
+          AttributeType: S
+        - AttributeName: message_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: connection_id
+          KeyType: HASH
+        - AttributeName: message_id
+          KeyType: RANGE
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+
+Outputs:
+  EmailLabelsTableName:
+    Value: !Ref EmailLabels
+  EmailTransactionsTableName:
+    Value: !Ref EmailTransactions
+  EmailTransactionsStreamArn:
+    Value: !GetAtt EmailTransactions.StreamArn
