@@ -33,9 +33,9 @@ Parameters:
     Description: Gmail connection ID matching the seeded label records.
   ReservedConcurrentExecutions:
     Type: Number
-    Default: 500
+    Default: 0
     MinValue: 0
-    Description: Set to 1000 to reserve 1000 executions after quota approval. Use 0 to use the shared regional pool.
+    Description: Use 0 for shared regional concurrency. Set a positive reservation only when the regional quota allows it.
 
 Conditions:
   HasReservedConcurrency: !Not [!Equals [!Ref ReservedConcurrentExecutions, "0"]]
