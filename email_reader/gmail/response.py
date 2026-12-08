@@ -1,10 +1,10 @@
-"""Flat Gmail metadata responses without provider calls or attachment contents."""
+"""Validate Gmail metadata and shape flat responses for callers."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
-from functools import wraps
+from functools import partial, wraps
 from inspect import signature
 from typing import Any, Literal, ParamSpec, TypedDict, overload
 
@@ -15,6 +15,8 @@ _P = ParamSpec("_P")
 
 
 class FlatMessageResponse(TypedDict):
+    """Metadata fields exposed by the single-message and list methods."""
+
     method: ResponseMethod
     processed_timestamp: str
     user_id: str
@@ -38,15 +40,54 @@ class FlatMessageResponse(TypedDict):
 
 
 def _context_value(value: Any) -> str:
+    """Require a nonblank value from the caller's bound arguments."""
     if not isinstance(value, str) or not value.strip():
         raise EmailReaderError("invalid_response_context")
     return value
 
 
 def _message_identifier(value: Any) -> str:
+    """Require a nonblank identifier from the provider response."""
     if not isinstance(value, str) or not value.strip():
         raise EmailReaderError("invalid_gmail_response")
     return value
+
+
+def _received_times(raw_timestamp: Any) -> tuple[int, str, str]:
+    """Read epoch milliseconds and format UTC and local timestamps."""
+    if isinstance(raw_timestamp, bool) or not isinstance(
+        raw_timestamp, (str, int)
+    ):
+        raise EmailReaderError("invalid_message_timestamp")
+    try:
+        milliseconds = int(raw_timestamp)
+        received = datetime.fromtimestamp(milliseconds / 1000, tz=timezone.utc)
+        return (
+            milliseconds,
+            received.isoformat(timespec="milliseconds"),
+            received.astimezone().isoformat(timespec="milliseconds"),
+        )
+    except TypeError, ValueError, OverflowError, OSError:
+        raise EmailReaderError("invalid_message_timestamp") from None
+
+
+def _headers_by_name(payload: Any) -> dict[str, str]:
+    """Validate the projected headers and normalize their names."""
+    if not isinstance(payload, dict) or not isinstance(
+        payload.get("headers"), list
+    ):
+        raise EmailReaderError("invalid_gmail_response")
+    headers: dict[str, str] = {}
+    for header in payload["headers"]:
+        if (
+            not isinstance(header, dict)
+            or not isinstance(header.get("name"), str)
+            or not header["name"].strip()
+            or not isinstance(header.get("value"), str)
+        ):
+            raise EmailReaderError("invalid_gmail_response")
+        headers[header["name"].lower()] = header["value"]
+    return headers
 
 
 def _format_message_response(
@@ -78,30 +119,10 @@ def _format_message_response(
     ):
         raise EmailReaderError("invalid_gmail_response")
 
-    raw_timestamp = message.get("internalDate")
-    if isinstance(raw_timestamp, bool) or not isinstance(raw_timestamp, (str, int)):
-        raise EmailReaderError("invalid_message_timestamp")
-    try:
-        internal_date_ms = int(raw_timestamp)
-        received = datetime.fromtimestamp(internal_date_ms / 1000, tz=timezone.utc)
-        received_at_utc = received.isoformat(timespec="milliseconds")
-        received_at_local = received.astimezone().isoformat(timespec="milliseconds")
-    except (TypeError, ValueError, OverflowError, OSError):
-        raise EmailReaderError("invalid_message_timestamp") from None
-
-    payload = message.get("payload")
-    if not isinstance(payload, dict) or not isinstance(payload.get("headers"), list):
-        raise EmailReaderError("invalid_gmail_response")
-    headers: dict[str, str] = {}
-    for header in payload["headers"]:
-        if (
-            not isinstance(header, dict)
-            or not isinstance(header.get("name"), str)
-            or not header["name"].strip()
-            or not isinstance(header.get("value"), str)
-        ):
-            raise EmailReaderError("invalid_gmail_response")
-        headers[header["name"].lower()] = header["value"]
+    internal_date_ms, received_at_utc, received_at_local = _received_times(
+        message.get("internalDate")
+    )
+    headers = _headers_by_name(message.get("payload"))
 
     return {
         "method": method,
@@ -132,15 +153,20 @@ def flat_message_response(
     method: Literal["get_message"],
 ) -> Callable[
     [Callable[_P, dict[str, Any]]], Callable[_P, FlatMessageResponse]
-]: ...
+]:
+    """Type the decorator for one message response."""
+    ...
 
 
 @overload
 def flat_message_response(
     method: Literal["get_list"],
 ) -> Callable[
-    [Callable[_P, list[dict[str, Any]]]], Callable[_P, list[FlatMessageResponse]]
-]: ...
+    [Callable[_P, list[dict[str, Any]]]],
+    Callable[_P, list[FlatMessageResponse]],
+]:
+    """Type the decorator for a list of message responses."""
+    ...
 
 
 def flat_message_response(
@@ -149,26 +175,32 @@ def flat_message_response(
     """Decorate one-message or list methods with the same flat metadata schema.
 
     Wrapped methods must declare connection_id, label and user_id parameters.
-    Their defaults, including the caller's user_id default, are applied before
-    validating context. The raw result must include an actual has_attachments
-    boolean supplied by the reader; header-only metadata cannot infer this flag.
+    The wrapper applies their defaults before validating context. Each raw
+    record must include a has_attachments boolean supplied by the reader.
     """
-    if not isinstance(method, str) or method not in {"get_message", "get_list"}:
+    if not isinstance(method, str) or method not in {
+        "get_message",
+        "get_list",
+    }:
         raise EmailReaderError("invalid_response_method")
 
     def decorate(function: Callable[_P, Any]) -> Callable[_P, Any]:
+        """Bind the original method signature to preserve context defaults."""
         call_signature = signature(function)
 
         @wraps(function)
         def wrapped(
             *args: _P.args, **kwargs: _P.kwargs
         ) -> FlatMessageResponse | list[FlatMessageResponse]:
+            """Call the reader once and format each result record."""
             try:
                 arguments = call_signature.bind(*args, **kwargs)
                 arguments.apply_defaults()
             except TypeError:
                 raise EmailReaderError("invalid_response_context") from None
-            connection_id = _context_value(arguments.arguments.get("connection_id"))
+            connection_id = _context_value(
+                arguments.arguments.get("connection_id")
+            )
             label = _context_value(arguments.arguments.get("label"))
             user_id = _context_value(arguments.arguments.get("user_id"))
 
@@ -176,28 +208,19 @@ def flat_message_response(
             processed_timestamp = datetime.now(timezone.utc).isoformat(
                 timespec="milliseconds"
             )
+            format_message = partial(
+                _format_message_response,
+                method=method,
+                processed_timestamp=processed_timestamp,
+                user_id=user_id,
+                connection_id=connection_id,
+                label=label,
+            )
             if method == "get_message":
-                return _format_message_response(
-                    raw,
-                    method=method,
-                    processed_timestamp=processed_timestamp,
-                    user_id=user_id,
-                    connection_id=connection_id,
-                    label=label,
-                )
+                return format_message(raw)
             if not isinstance(raw, list):
                 raise EmailReaderError("invalid_gmail_response")
-            return [
-                _format_message_response(
-                    message,
-                    method=method,
-                    processed_timestamp=processed_timestamp,
-                    user_id=user_id,
-                    connection_id=connection_id,
-                    label=label,
-                )
-                for message in raw
-            ]
+            return [format_message(message) for message in raw]
 
         return wrapped
 

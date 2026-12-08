@@ -1,4 +1,4 @@
-"""Small structural interfaces for dependency inversion and standalone reuse."""
+"""Define the ports implemented by providers, repositories, and processors."""
 
 from __future__ import annotations
 
@@ -22,9 +22,15 @@ from email_reader.core.models import (
     StorageResult,
 )
 
+# Persistence ports expose the operations required by each use case.
+
 
 class ConnectionRepository(Protocol):
-    def get_connection(self, connection_id: str) -> Connection: ...
+    """Look up connection settings by their application identity."""
+
+    def get_connection(self, connection_id: str) -> Connection:
+        """Return the settings for a single connection."""
+        ...
 
 
 class CheckpointRepository(Protocol):
@@ -42,33 +48,53 @@ class CheckpointRepository(Protocol):
 
 
 class EmailRepository(Protocol):
-    def register_email(self, email_metadata: dict[str, Any]) -> None: ...
+    """Persist registrations and track their processing lifecycle."""
+
+    def register_email(self, email_metadata: dict[str, Any]) -> None:
+        """Register discovered email metadata for later processing."""
+        ...
 
     def get_email(
         self, connection_id: str, message_id: str
-    ) -> dict[str, Any] | None: ...
+    ) -> dict[str, Any] | None:
+        """Return the matching registration if it exists."""
+        ...
 
     def mark_processing(
         self, connection_id: str, message_id: str
-    ) -> ProcessingClaim: ...
+    ) -> ProcessingClaim:
+        """Claim the registration and report whether processing can start."""
+        ...
 
     def mark_completed(
         self, connection_id: str, message_id: str, result: dict[str, Any]
-    ) -> None: ...
+    ) -> None:
+        """Record a successful processing outcome."""
+        ...
 
     def mark_failed(
         self, connection_id: str, message_id: str, error: dict[str, Any]
-    ) -> None: ...
+    ) -> None:
+        """Record a failed processing outcome."""
+        ...
 
 
 class StreamRecordDecoder(Protocol):
-    def decode_stream_record(self, record: dict[str, Any]) -> EmailIdentity | None: ...
+    """Translate persistence events into application identities."""
+
+    def decode_stream_record(
+        self, record: dict[str, Any]
+    ) -> EmailIdentity | None:
+        """Return the identity when the record should trigger processing."""
+        ...
 
 
 class ExtractionRepository(Protocol):
     """Read a registered email and save an extraction outcome conditionally."""
 
-    def load(self, identity: EmailIdentity) -> ExtractionRegistration | None: ...
+    def load(self, identity: EmailIdentity) -> ExtractionRegistration | None:
+        """Read the routing label and prior status for a registered email."""
+        ...
 
     def save(
         self,
@@ -76,7 +102,9 @@ class ExtractionRepository(Protocol):
         result: ExtractionResult,
         *,
         expected_status: str | None,
-    ) -> None: ...
+    ) -> None:
+        """Store the outcome if the registration still has the prior status."""
+        ...
 
 
 class EmailPersistence(
@@ -86,21 +114,14 @@ class EmailPersistence(
     StreamRecordDecoder,
     Protocol,
 ):
-    """Combined adapter contract used only by the composition root."""
+    """Combine persistence ports for callers that provide a shared adapter."""
+
+
+# Provider and configuration ports keep service-specific APIs at the edges.
 
 
 class EmailReader(Protocol):
-    """Provider strategy; raw API envelopes never enter application services.
-
-    Discovery accepts one label string and yields each matching message once,
-    with only that selected label and a nonempty opaque checkpoint. The caller
-    scopes the cursor to connection and label, starting with None for a new label.
-    The checkpoint is safe to commit only after full consumption and
-    successful registration. Provider metadata may add fields but cannot replace
-    canonical identity/status/routing fields. Message/attachment identities must
-    remain stable across retries. Attachment bytes may be encrypted; unlocking
-    belongs exclusively to the separately injected PDF processor.
-    """
+    """Expose normalized email facts and stable references across retries."""
 
     def discover(
         self,
@@ -108,49 +129,106 @@ class EmailReader(Protocol):
         checkpoint: str | None,
         label: str,
         check_time: Callable[[], None],
-    ) -> DiscoveryBatch: ...
+    ) -> DiscoveryBatch:
+        """Yield each matching message once with the selected label.
 
-    def read_message(self, connection_id: str, message_id: str) -> EmailMessage: ...
+        Scope the opaque checkpoint to a connection and label. A new label
+        starts with no checkpoint. Commit the returned checkpoint after
+        consuming the batch and registering its messages. Provider metadata
+        supplements the canonical application fields.
+        """
+        ...
+
+    def read_message(
+        self, connection_id: str, message_id: str
+    ) -> EmailMessage:
+        """Read the message and its normalized attachment references."""
+        ...
 
     def read_attachment(
         self, connection_id: str, message_id: str, attachment: EmailAttachment
-    ) -> bytes: ...
+    ) -> bytes:
+        """Read the original attachment bytes for the PDF processor."""
+        ...
 
 
 class ReaderResolver(Protocol):
-    def resolve(self, provider: str) -> EmailReader: ...
+    """Select an email reader by provider."""
+
+    def resolve(self, provider: str) -> EmailReader:
+        """Return the adapter registered for the provider."""
+        ...
 
 
 class SecretResolver(Protocol):
-    def resolve(self, reference: SecretReference | str) -> Mapping[str, Any]: ...
+    """Resolve secret values from a configured reference."""
+
+    def resolve(self, reference: SecretReference | str) -> Mapping[str, Any]:
+        """Read the resolved settings for the supplied reference."""
+        ...
 
 
 class PasswordProvider(Protocol):
-    def get_password(self, connection: Connection, alias: str) -> str: ...
+    """Expose the password-only settings interface."""
+
+    def get_password(self, connection: Connection, alias: str) -> str:
+        """Resolve a password by connection and alias."""
+        ...
 
 
 class StatementSettingsProvider(Protocol):
-    def get_settings(self, connection: Connection, label: str) -> StatementSettings: ...
+    """Supply the extraction settings for one selected label."""
+
+    def get_settings(
+        self, connection: Connection, label: str
+    ) -> StatementSettings:
+        """Resolve the password and destination prefix for the label."""
+        ...
+
+
+# Document ports allow validation, storage, and routing to be reused.
 
 
 class PdfValidator(Protocol):
-    def validate_pdf(self, pdf_bytes: bytes) -> None: ...
+    """Validate a PDF independently of the provider that supplied it."""
+
+    def validate_pdf(self, pdf_bytes: bytes) -> None:
+        """Raise a validation error for an unreadable PDF."""
+        ...
 
 
 class PdfProcessor(PdfValidator, Protocol):
-    def is_encrypted(self, pdf_bytes: bytes) -> bool: ...
+    """Inspect and unlock PDF content."""
 
-    def unlock_pdf(self, pdf_bytes: bytes, password: str | None = None) -> bytes: ...
+    def is_encrypted(self, pdf_bytes: bytes) -> bool:
+        """Report whether the PDF requires decryption."""
+        ...
+
+    def unlock_pdf(
+        self, pdf_bytes: bytes, password: str | None = None
+    ) -> bytes:
+        """Return a readable PDF using the supplied password if needed."""
+        ...
 
 
 class DocumentStorage(Protocol):
+    """Store documents at caller-supplied destinations."""
+
     def put_metadata(
         self, metadata: Mapping[str, Any], destination: Destination
-    ) -> StorageResult: ...
+    ) -> StorageResult:
+        """Store metadata and report the resulting object."""
+        ...
 
-    def put_pdf(self, pdf_bytes: bytes, destination: Destination) -> StorageResult: ...
+    def put_pdf(
+        self, pdf_bytes: bytes, destination: Destination
+    ) -> StorageResult:
+        """Store a readable PDF and report the resulting object."""
+        ...
 
-    def object_exists(self, bucket: str, key: str) -> bool: ...
+    def object_exists(self, bucket: str, key: str) -> bool:
+        """Report whether the object exists at the supplied location."""
+        ...
 
 
 class AttachmentExporter(Protocol):
@@ -164,20 +242,40 @@ class AttachmentExporter(Protocol):
         *,
         settings: StatementSettings,
         check_time: Callable[[], None],
-    ) -> Destination: ...
+    ) -> Destination:
+        """Read, process, and store the attachment using its label settings."""
+        ...
 
 
 class RoutingPolicy(Protocol):
-    def labels_for(self, provider: str) -> Sequence[str]: ...
+    """Classify configured labels and compute document destinations."""
 
-    def select_route(self, provider: str, labels: Sequence[str]) -> DocumentRoute: ...
+    def labels_for(self, provider: str) -> Sequence[str]:
+        """Return the configured labels for a provider."""
+        ...
+
+    def select_route(
+        self, provider: str, labels: Sequence[str]
+    ) -> DocumentRoute:
+        """Select a matching route according to the routing policy."""
+        ...
 
     def destination_snapshot(
-        self, user_id: str, connection_id: str, message_id: str, route: DocumentRoute
-    ) -> DestinationSnapshot: ...
+        self,
+        user_id: str,
+        connection_id: str,
+        message_id: str,
+        route: DocumentRoute,
+    ) -> DestinationSnapshot:
+        """Capture the destination for a message's future PDF uploads."""
+        ...
 
-    def metadata_destination(self, metadata: Mapping[str, Any]) -> Destination: ...
+    def metadata_destination(self, metadata: Mapping[str, Any]) -> Destination:
+        """Derive a stable destination for the given metadata revision."""
+        ...
 
     def pdf_destination(
         self, snapshot: DestinationSnapshot, attachment: EmailAttachment
-    ) -> Destination: ...
+    ) -> Destination:
+        """Derive an attachment destination from a saved snapshot."""
+        ...

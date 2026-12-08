@@ -6,34 +6,39 @@ from typing import Any
 
 
 class EmailReaderError(RuntimeError):
-    """Only fixed, non-sensitive classifications may cross adapter boundaries."""
+    """An operation failure identified by a fixed, non-sensitive code."""
 
     def __init__(self, code: str) -> None:
+        """Expose the adapter's fixed reason code in a safe diagnostic."""
         self.code = code
         super().__init__(f"Email Reader operation failed [reason={code}]")
 
 
 class AuthenticationError(EmailReaderError):
-    """A fixed failure code without credential values or provider diagnostics."""
+    """An authentication failure identified by a fixed reason code."""
 
 
 class AuthorizationError(AuthenticationError):
     """A fixed, sanitized failure classification safe to display locally."""
 
     def __init__(self, code: str) -> None:
+        """Report the fixed reason code from the authorization operation."""
         super().__init__(code)
 
 
 class GmailReaderError(EmailReaderError):
-    """A Gmail failure containing only a fixed, non-sensitive classification."""
+    """A Gmail failure identified by a non-sensitive reason code."""
 
 
 class DynamoDBError(EmailReaderError):
-    """A fixed classification without SDK responses, table names or item values."""
+    """A database failure that omits SDK responses and data values."""
 
 
 class DynamoDBConditionFailedError(DynamoDBError):
+    """A conditional write found that the expected state had changed."""
+
     def __init__(self) -> None:
+        """Classify the failed write without including item values."""
         super().__init__("dynamodb_condition_failed")
 
 
@@ -41,6 +46,7 @@ class PersistenceNotConfiguredError(EmailReaderError):
     """The physical email persistence contract has not been configured."""
 
     def __init__(self) -> None:
+        """Report the missing configuration by its fixed reason code."""
         super().__init__("persistence_not_configured")
 
 
@@ -53,19 +59,30 @@ class StorageError(EmailReaderError):
 
 
 class DiscoveryError(EmailReaderError):
+    """Report one or more discovery failures to the calling service."""
+
     def __init__(self, failures: list[dict[str, str]]) -> None:
+        """Retain failure details for explicit access by the caller."""
         self.failures = failures
         super().__init__("discovery_failed")
 
 
 class ExtractionError(EmailReaderError):
-    def __init__(self, code: str, result: dict[str, Any] | None = None) -> None:
+    """Report an extraction failure and its available partial outcome."""
+
+    def __init__(
+        self, code: str, result: dict[str, Any] | None = None
+    ) -> None:
+        """Keep the optional outcome separate from the diagnostic message."""
         self.result = result
         super().__init__(code)
 
 
 class StreamBatchError(EmailReaderError):
+    """Report one or more failures while processing a stream batch."""
+
     def __init__(self, failures: list[dict[str, Any]]) -> None:
+        """Keep the failure list available for the stream response."""
         self.failures = failures
         super().__init__("stream_batch_failed")
 

@@ -1,9 +1,8 @@
 """Gmail reads and synchronization through an authenticated client provider.
 
-Message discovery, listing and history reads target one explicitly selected label.
-This module has no connection repository, secret resolver, persistence or storage
-dependency. Supply GmailAuthenticator, or use from_credentials/from_environment
-for standalone reads. OAuth and credential handling live in authentication.py.
+Discovery, listing, and history reads target one explicitly selected label.
+Supply GmailAuthenticator or use from_credentials or from_environment for
+standalone reads. OAuth and credential handling live in authentication.py.
 """
 
 from __future__ import annotations
@@ -30,12 +29,22 @@ from email_reader.gmail.authentication import (
 from email_reader.gmail.response import flat_message_response
 
 _SUMMARY_DEPTHS = (4, 8, 16, 32)
+_UNAVAILABLE_MESSAGE_CODES = frozenset(
+    {"message_not_found", "message_label_mismatch"}
+)
+_TEMPORARY_REQUEST_ERROR = "gmail_temporarily_unavailable"
+_REQUEST_ERROR_BY_STATUS = {
+    401: "gmail_unauthorized",
+    403: "gmail_access_denied_or_rate_limited",
+    429: _TEMPORARY_REQUEST_ERROR,
+}
 
 
 class GmailReader(EmailReader):
-    """Provider adapter whose only runtime dependency supplies Gmail clients."""
+    """Read Gmail through an injected provider of authenticated clients."""
 
     def __init__(self, authenticator: GmailClientProvider) -> None:
+        """Use the supplied client provider for all Gmail reads."""
         self._authenticator = authenticator
 
     @classmethod
@@ -45,7 +54,7 @@ class GmailReader(EmailReader):
         *,
         connection_id: str = "default",
     ) -> GmailReader:
-        """Read one account using credentials already resolved by the caller."""
+        """Read one account using caller-supplied credentials."""
         return cls(
             GmailAuthenticator.from_credentials(
                 credentials, connection_id=connection_id
@@ -62,8 +71,8 @@ class GmailReader(EmailReader):
         """Use resolved environment credentials with no AWS dependencies.
 
         Supply GMAIL_CREDENTIALS_JSON, or GMAIL_CLIENT_ID/GMAIL_CLIENT_SECRET/
-        GMAIL_REFRESH_TOKEN. SSM names/paths must be resolved by the caller first.
-        GMAIL_CONNECTION_ID selects the account binding (default: default).
+        GMAIL_REFRESH_TOKEN. Resolve SSM references before calling this method.
+        GMAIL_CONNECTION_ID selects the account and defaults to default.
         """
         return cls(
             GmailAuthenticator.from_environment(
@@ -72,11 +81,11 @@ class GmailReader(EmailReader):
         )
 
     def get_client(self, connection_id: str) -> Any:
-        """Delegate authentication without knowing how credentials are obtained."""
+        """Get an authenticated client for the selected connection."""
         return self._authenticator.get_client(connection_id)
 
     def get_labels(self, connection_id: str) -> list[dict[str, Any]]:
-        """Return mailbox label objects; Gmail label listing is unpaginated."""
+        """Return the mailbox's unpaginated label catalog."""
 
         response = self._execute(
             lambda: self.get_client(connection_id)
@@ -90,7 +99,7 @@ class GmailReader(EmailReader):
         return labels
 
     def resolve_label_id(self, connection_id: str, label_name: str) -> str:
-        """Resolve one exact label name; listing the label catalog reads no mail."""
+        """Resolve one exact name from the mailbox's label catalog."""
         label_name = self._single_label(label_name)
         for label in self.get_labels(connection_id):
             if isinstance(label, dict) and label.get("name") == label_name:
@@ -100,7 +109,7 @@ class GmailReader(EmailReader):
     def resolve_label_ids(
         self, connection_id: str, label_names: Sequence[str]
     ) -> dict[str, str]:
-        """Compatibility wrapper accepting exactly one name, never multiple labels."""
+        """Resolve exactly one label name through the sequence interface."""
         if (
             not isinstance(label_names, Sequence)
             or isinstance(label_names, (str, bytes))
@@ -125,8 +134,8 @@ class GmailReader(EmailReader):
         """Return one ID page with optional unread and attachment filters.
 
         All flags default to False, adding no restriction for that property.
-        attachments_only requires has:attachment; exclude_attachments requires
-        -has:attachment. Both attachment flags cannot be True together.
+        attachments_only requires has:attachment. exclude_attachments requires
+        -has:attachment. The attachment flags are mutually exclusive.
         unread_only can combine with either valid attachment selection.
         Other query conditions still apply. Reading never marks messages read.
         Use iter_messages to consume every matching page.
@@ -147,14 +156,18 @@ class GmailReader(EmailReader):
         }
         if page_token is not None:
             parameters["pageToken"] = page_token
+
+        # Group a caller's query before adding the selected filters.
         search = query.strip() if query else ""
-        filters = []
-        if unread_only:
-            filters.append("is:unread")
-        if attachments_only:
-            filters.append("has:attachment")
-        elif exclude_attachments:
-            filters.append("-has:attachment")
+        filters = [
+            term
+            for enabled, term in (
+                (unread_only, "is:unread"),
+                (attachments_only, "has:attachment"),
+                (exclude_attachments, "-has:attachment"),
+            )
+            if enabled
+        ]
         if filters:
             search = " ".join(([f"({search})"] if search else []) + filters)
         if search:
@@ -181,12 +194,10 @@ class GmailReader(EmailReader):
     ) -> Iterator[dict[str, Any]]:
         """Yield message-ID references across all matching pages, lazily.
 
-        Omit filters/query to enumerate all messages under this label, regardless
-        of read status. Metadata requires get_message_metadata for each ID.
-        An optional deadline callback runs before every page request. This method
-        neither persists progress nor changes Gmail read/unread flags.
-        Attachment inclusion/exclusion flags are mutually exclusive and remain
-        unchanged across pages. Both False leaves attachment status unrestricted.
+        With no filters or query, all messages under this label are eligible.
+        Use get_message_metadata to fetch metadata for each ID. The deadline
+        callback runs before every page request. The same filters apply across
+        all pages, and reading does not modify Gmail flags or save progress.
         """
         label_id = self._single_label(label_id)
         self._validate_list_options(
@@ -232,7 +243,7 @@ class GmailReader(EmailReader):
         *,
         label_id: str,
     ) -> dict[str, Any]:
-        """Return history for one label; expired checkpoints raise history_expired."""
+        """Return history for one label or report an expired checkpoint."""
         label_id = self._single_label(label_id)
         parameters: dict[str, Any] = {
             "userId": "me",
@@ -251,7 +262,7 @@ class GmailReader(EmailReader):
         )
 
     def get_history_id(self, connection_id: str) -> str:
-        """Capture mailbox history before a full scan, even for empty mailboxes."""
+        """Read the mailbox checkpoint before a full scan."""
 
         response = self._execute(
             lambda: self.get_client(connection_id)
@@ -263,7 +274,7 @@ class GmailReader(EmailReader):
     def get_message_metadata(
         self, connection_id: str, message_id: str
     ) -> dict[str, Any]:
-        """Read identifiers, labels, timestamps and headers without email bodies."""
+        """Read identifiers, labels, timestamps, and selected headers."""
 
         return self._execute(
             lambda: self.get_client(connection_id)
@@ -280,7 +291,10 @@ class GmailReader(EmailReader):
                     "Date",
                     "Message-ID",
                 ],
-                fields="id,threadId,labelIds,historyId,internalDate,sizeEstimate,payload/headers",
+                fields=(
+                    "id,threadId,labelIds,historyId,internalDate,"
+                    "sizeEstimate,payload/headers"
+                ),
             ),
             missing_code="message_not_found",
         )
@@ -319,11 +333,10 @@ class GmailReader(EmailReader):
         max_results: int = 100,
         check_time: Callable[[], None] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return a plain list of flat records across every matching label page.
+        """Return flat metadata across every matching label page.
 
-        max_results is the page size, not a total limit. Deleted messages and
-        messages moved out of the label during listing are omitted. Other
-        failures propagate; a failed scan never returns a successful partial list.
+        max_results sets the page size. Messages deleted or moved out of the
+        label during listing are omitted. Other failures abort the scan.
         """
         self._validate_list_options(
             attachments_only=attachments_only,
@@ -358,9 +371,11 @@ class GmailReader(EmailReader):
                     connection_id, message_id, label_id, check_time=check_time
                 )
             except GmailReaderError as error:
-                if error.code in {"message_not_found", "message_label_mismatch"}:
+                if error.code in _UNAVAILABLE_MESSAGE_CODES:
                     continue
                 raise
+
+            # Recheck flags in case a message changed after it was listed.
             if unread_only and "UNREAD" not in metadata["labelIds"]:
                 continue
             if attachments_only and not metadata["has_attachments"]:
@@ -378,7 +393,7 @@ class GmailReader(EmailReader):
         *,
         check_time: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
-        """Read bounded MIME structure, omitting all body.data at every depth."""
+        """Read bounded MIME structure and omit body data at every depth."""
         if not isinstance(message_id, str) or not message_id.strip():
             raise GmailReaderError("invalid_message_id")
         for depth in _SUMMARY_DEPTHS:
@@ -416,6 +431,7 @@ class GmailReader(EmailReader):
 
     @staticmethod
     def _summary_part_fields(depth: int) -> str:
+        """Build a field projection for the requested MIME tree depth."""
         fields = "mimeType,filename,headers(name,value)"
         for _ in range(depth):
             fields = f"mimeType,filename,headers(name,value),parts({fields})"
@@ -445,12 +461,14 @@ class GmailReader(EmailReader):
                 raise GmailReaderError("invalid_gmail_response")
             if header["name"].lower() == "content-disposition":
                 disposition = header["value"].split(";", 1)[0].strip().lower()
-        # Filename/disposition distinguish text attachments from message bodies.
+        # Filename and disposition distinguish text attachments from bodies.
         # File MIME types also cover unnamed binary attachments such as PDFs.
         media_type = mime_type.split(";", 1)[0].strip().lower()
         multipart = media_type.startswith("multipart/")
-        if filename or disposition == "attachment" or not (
-            multipart or media_type.startswith("text/")
+        if (
+            filename
+            or disposition == "attachment"
+            or not (multipart or media_type.startswith("text/"))
         ):
             return True
         children = part.get("parts", [])
@@ -503,43 +521,47 @@ class GmailReader(EmailReader):
     ) -> DiscoveryBatch:
         """Discover one label and return a checkpoint to commit later.
 
-        The caller must fully consume ``messages`` and register each value before
-        saving ``checkpoint``. Metadata is fetched lazily; failures during that
-        iteration must prevent the checkpoint write. The caller must keep the
-        checkpoint scoped to this connection and label; None starts a full scan
-        of this label only. No other configured label is enumerated.
+        Consume and register all lazily fetched messages before saving the
+        checkpoint. Scope the checkpoint to this connection and label.
+        A None checkpoint starts a full scan of the selected label.
         """
         label = self._single_label(label)
         check_time()
         label_id = self.resolve_label_id(connection_id, label)
-        initial = checkpoint is None
-        candidates: set[str] = set()
-        next_checkpoint = ""
-        if checkpoint is not None:
-            try:
-                candidates, next_checkpoint = self._history_candidates(
-                    connection_id, checkpoint, label_id, check_time
-                )
-            except GmailReaderError as error:
-                if error.code != "history_expired":
-                    raise
-                initial = True
-        if initial:
-            check_time()
-            # Changes during enumeration are replayed on the next invocation.
-            next_checkpoint = self.get_history_id(connection_id)
-            candidates = self._label_message_ids(
-                connection_id,
-                label_id,
-                check_time,
-                attachments_only=False,
-            )
+        candidates, next_checkpoint = self._discovery_candidates(
+            connection_id, checkpoint, label_id, check_time
+        )
         return DiscoveryBatch(
             messages=self._discovered_messages(
                 connection_id, candidates, label, label_id, check_time
             ),
             checkpoint=next_checkpoint,
         )
+
+    def _discovery_candidates(
+        self,
+        connection_id: str,
+        checkpoint: str | None,
+        label_id: str,
+        check_time: Callable[[], None],
+    ) -> tuple[set[str], str]:
+        """Use history when available or capture a fresh scan checkpoint."""
+        if checkpoint is not None:
+            try:
+                return self._history_candidates(
+                    connection_id, checkpoint, label_id, check_time
+                )
+            except GmailReaderError as error:
+                if error.code != "history_expired":
+                    raise
+
+        check_time()
+        # Capture the checkpoint before enumeration so changes can replay.
+        next_checkpoint = self.get_history_id(connection_id)
+        candidates = self._label_message_ids(
+            connection_id, label_id, check_time, attachments_only=False
+        )
+        return candidates, next_checkpoint
 
     def _label_message_ids(
         self,
@@ -549,6 +571,7 @@ class GmailReader(EmailReader):
         *,
         attachments_only: bool,
     ) -> set[str]:
+        """Collect each distinct message ID from the selected label."""
         return {
             message["id"]
             for message in self.iter_messages(
@@ -566,6 +589,7 @@ class GmailReader(EmailReader):
         label_id: str,
         check_time: Callable[[], None],
     ) -> tuple[set[str], str]:
+        """Collect changed message IDs and the last page's checkpoint."""
         ids: set[str] = set()
         page_token = None
         seen_tokens: set[str] = set()
@@ -599,6 +623,7 @@ class GmailReader(EmailReader):
         label_id: str,
         check_time: Callable[[], None],
     ) -> Iterator[DiscoveredEmail]:
+        """Fetch current label metadata for candidate IDs in sorted order."""
         for message_id in sorted(candidates):
             check_time()
             try:
@@ -606,7 +631,7 @@ class GmailReader(EmailReader):
                     connection_id, message_id, label_id, check_time=check_time
                 )
             except GmailReaderError as error:
-                if error.code in {"message_not_found", "message_label_mismatch"}:
+                if error.code in _UNAVAILABLE_MESSAGE_CODES:
                     continue
                 raise
             try:
@@ -654,6 +679,7 @@ class GmailReader(EmailReader):
     def _mime_attachments(
         self, payload: Mapping[str, Any], path: str = "0"
     ) -> Iterator[EmailAttachment]:
+        """Yield attachment descriptors in MIME pre-order."""
         filename = payload.get("filename") or ""
         mime_type = payload.get("mimeType") or "application/octet-stream"
         if not isinstance(filename, str) or not isinstance(mime_type, str):
@@ -664,6 +690,7 @@ class GmailReader(EmailReader):
             mime_type.split(";", 1)[0].strip().lower() == "application/pdf"
         )
         if attachment_id or filename or is_pdf:
+            # Use the tree path when Gmail omits the part identifier.
             stable_identity = str(payload.get("partId") or path)
             yield EmailAttachment(
                 attachment_id=stable_identity,
@@ -697,6 +724,7 @@ class GmailReader(EmailReader):
 
     @staticmethod
     def _decode_attachment(data: Any) -> bytes:
+        """Decode URL-safe Base64 with or without the original padding."""
         if not isinstance(data, str):
             raise GmailReaderError("invalid_attachment_encoding")
         try:
@@ -717,7 +745,10 @@ class GmailReader(EmailReader):
         query: str | None,
         max_results: int,
     ) -> None:
-        GmailReader._validate_attachment_filters(attachments_only, exclude_attachments)
+        """Check Gmail search flags, query type, and page size."""
+        GmailReader._validate_attachment_filters(
+            attachments_only, exclude_attachments
+        )
         if (
             isinstance(max_results, bool)
             or not isinstance(max_results, int)
@@ -731,6 +762,7 @@ class GmailReader(EmailReader):
     def _validate_attachment_filters(
         attachments_only: bool, exclude_attachments: bool
     ) -> None:
+        """Require boolean flags and a consistent attachment selection."""
         if not isinstance(attachments_only, bool) or not isinstance(
             exclude_attachments, bool
         ):
@@ -740,12 +772,14 @@ class GmailReader(EmailReader):
 
     @staticmethod
     def _single_label(value: Any) -> str:
+        """Require one label and preserve its exact spelling."""
         if not isinstance(value, str) or not value.strip():
             raise GmailReaderError("single_label_required")
         return value
 
     @staticmethod
     def _required_string(value: Any) -> str:
+        """Require a nonempty string from the Gmail response."""
         if not isinstance(value, str) or not value:
             raise GmailReaderError("invalid_gmail_response")
         return value
@@ -754,6 +788,7 @@ class GmailReader(EmailReader):
     def _next_page_token(
         cls, page: Mapping[str, Any], seen: set[str]
     ) -> str | None:
+        """Return a new page token and reject pagination cycles."""
         token = page.get("nextPageToken")
         if token is None:
             return None
@@ -776,23 +811,23 @@ class GmailReader(EmailReader):
         except EmailReaderError:
             raise
         except Exception as error:
-            if type(error).__name__ == "RefreshError":
-                code = "oauth_refresh_failed"
-            else:
-                status = getattr(getattr(error, "resp", None), "status", None)
-                if status == 404:
-                    code = missing_code
-                elif status == 401:
-                    code = "gmail_unauthorized"
-                elif status == 403:
-                    code = "gmail_access_denied_or_rate_limited"
-                elif status == 429 or (
-                    isinstance(status, int) and status >= 500
-                ):
-                    code = "gmail_temporarily_unavailable"
-                else:
-                    code = "gmail_request_failed"
+            code = GmailReader._request_failure_code(error, missing_code)
             raise GmailReaderError(code) from None
         if not isinstance(response, dict):
             raise GmailReaderError("invalid_gmail_response")
         return response
+
+    @staticmethod
+    def _request_failure_code(error: Exception, missing_code: str) -> str:
+        """Classify SDK failures without retaining provider details."""
+        if type(error).__name__ == "RefreshError":
+            return "oauth_refresh_failed"
+        status = getattr(getattr(error, "resp", None), "status", None)
+        if status == 404:
+            return missing_code
+        if isinstance(status, int) and status >= 500:
+            return _TEMPORARY_REQUEST_ERROR
+        try:
+            return _REQUEST_ERROR_BY_STATUS.get(status, "gmail_request_failed")
+        except TypeError:
+            return "gmail_request_failed"

@@ -1,1 +1,1 @@
-"""Shared interfaces, models, errors, and application support for email ingestion."""
+"""Shared interfaces, models, and services for email ingestion."""

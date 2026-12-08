@@ -1,4 +1,4 @@
-"""Map extraction registrations and outcomes to the email transactions table."""
+"""Map extraction state to the email transactions table."""
 
 from email_reader.core.errors import EmailReaderError
 from email_reader.core.models import (
@@ -6,15 +6,21 @@ from email_reader.core.models import (
     ExtractionRegistration,
     ExtractionResult,
 )
-from email_reader.dynamodb.email_reader_dynamodb_api import EmailReaderDynamoDBApi
+from email_reader.dynamodb.email_reader_dynamodb_api import (
+    EmailReaderDynamoDBApi,
+)
 
 
 class DynamoDBExtractionRepository:
-    """Persist extraction metadata through the shared email DynamoDB adapter."""
+    """Persist extraction state through the shared DynamoDB adapter."""
 
     def __init__(
-        self, dynamodb: EmailReaderDynamoDBApi, table_name: str, default_provider: str
+        self,
+        dynamodb: EmailReaderDynamoDBApi,
+        table_name: str,
+        default_provider: str,
     ) -> None:
+        """Bind the table and a provider fallback for older rows."""
         if not table_name:
             raise EmailReaderError("invalid_extraction_configuration")
         self._dynamodb = dynamodb
@@ -22,10 +28,12 @@ class DynamoDBExtractionRepository:
         self._default_provider = default_provider
 
     def load(self, identity: EmailIdentity) -> ExtractionRegistration | None:
-        """Use the connection's default provider for rows saved without one."""
+        """Read the routing fields and status for a registered email."""
         row = self._dynamodb.get_email(self._table, **identity)
         if row is None:
             return None
+
+        # Older registration rows inherit the connection's provider.
         provider = row.get("provider", self._default_provider)
         label = row.get("selected_label")
         status = row.get("extraction_status")
@@ -44,7 +52,7 @@ class DynamoDBExtractionRepository:
         *,
         expected_status: str | None,
     ) -> None:
-        """Condition the write on the status observed before extraction."""
+        """Save the extraction outcome if the observed status still matches."""
         self._dynamodb.update_fields(
             self._table,
             identity,

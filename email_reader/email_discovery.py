@@ -1,59 +1,139 @@
-"""Discover watched Gmail labels and register message metadata in DynamoDB."""
+"""Register message metadata and advance each watched label's checkpoint."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from email_reader.core.errors import DiscoveryError, EmailReaderError
 
-if TYPE_CHECKING:
-    from email_reader.dynamodb import EmailReaderDynamoDBApi
-    from email_reader.gmail import GmailReader
-
 logger = logging.getLogger(__name__)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_MIN_REMAINING_TIME_MS = 10_000
+
+
+class _DiscoveryReader(Protocol):
+    """Supply message references and metadata for one watched label."""
+
+    def iter_messages(
+        self,
+        connection_id: str,
+        label_id: str,
+        *,
+        query: str | None,
+        check_time: Callable[[], None],
+    ) -> Iterable[Mapping[str, Any]]:
+        """Yield matching references across all pages."""
+        ...
+
+    def get_message_metadata(
+        self, connection_id: str, message_id: str
+    ) -> Mapping[str, Any]:
+        """Fetch the fields used by the discovery record projection."""
+        ...
+
+
+class _DiscoveryStore(Protocol):
+    """Provide the persistence operations needed to register a label scan."""
+
+    def get_items(self, table_name: str) -> Iterable[Mapping[str, Any]]:
+        """Read configured labels across all pages."""
+        ...
+
+    def insert_email(
+        self, table_name: str, metadata: Mapping[str, Any]
+    ) -> bool:
+        """Return whether registration created a new record."""
+        ...
+
+    def update_fields(
+        self,
+        table_name: str,
+        key: Mapping[str, Any],
+        fields: Mapping[str, Any],
+        *,
+        conditions: Mapping[str, Any],
+    ) -> object:
+        """Update the checkpoint only if the observed label state matches."""
+        ...
 
 
 def _timestamp_ms(value: Any) -> int:
-    if not isinstance(value, bool):
-        if isinstance(value, int):
-            return value
-        if (
-            isinstance(value, Decimal)
-            and value.is_finite()
-            and value == value.to_integral_value()
-        ):
+    """Read Unix milliseconds or an older timezone-aware ISO timestamp."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if (
+        isinstance(value, Decimal)
+        and value.is_finite()
+        and value == value.to_integral_value()
+    ):
+        return int(value)
+
+    if isinstance(value, str):
+        try:
             return int(value)
-        if isinstance(value, str):
-            try:
-                return int(value)
-            except ValueError:
-                try:
-                    parsed = datetime.fromisoformat(value)
-                except ValueError:
-                    pass
-                else:
-                    if parsed.utcoffset() is not None:
-                        return (parsed - _EPOCH) // timedelta(milliseconds=1)
+        except ValueError:
+            pass
+
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            raise EmailReaderError("invalid_message_timestamp") from None
+        if parsed.utcoffset() is not None:
+            return (parsed - _EPOCH) // timedelta(milliseconds=1)
+
     raise EmailReaderError("invalid_message_timestamp")
 
 
+def _received_times(timestamp: int) -> tuple[str, str]:
+    """Render the same arrival in UTC and the invocation's local timezone."""
+    try:
+        received = _EPOCH + timedelta(milliseconds=timestamp)
+        return (
+            received.isoformat(timespec="milliseconds"),
+            received.astimezone().isoformat(timespec="milliseconds"),
+        )
+    except OverflowError, OSError, ValueError:
+        raise EmailReaderError("invalid_message_timestamp") from None
+
+
+def _message_headers(message: Mapping[str, Any]) -> dict[str, str]:
+    """Read case-insensitive headers from the provider's metadata envelope."""
+    payload = message.get("payload", {})
+    if not isinstance(payload, Mapping):
+        raise EmailReaderError("invalid_gmail_response")
+    raw_headers = payload.get("headers", [])
+    if not isinstance(raw_headers, list):
+        raise EmailReaderError("invalid_gmail_response")
+
+    headers: dict[str, str] = {}
+    for header in raw_headers:
+        if (
+            not isinstance(header, Mapping)
+            or not isinstance(header.get("name"), str)
+            or not isinstance(header.get("value"), str)
+        ):
+            raise EmailReaderError("invalid_gmail_response")
+        headers[header["name"].lower()] = header["value"]
+    return headers
+
+
 class EmailDiscovery:
-    """Read labels for one Gmail connection and write one item per message."""
+    """Coordinate label scans for one connection through injected ports."""
 
     def __init__(
         self,
         *,
-        dynamodb: EmailReaderDynamoDBApi,
-        reader: GmailReader,
+        dynamodb: _DiscoveryStore,
+        reader: _DiscoveryReader,
         labels_table: str,
         transactions_table: str,
         connection_id: str,
     ) -> None:
+        """Bind a reader and store to one connection and distinct tables."""
         if (
             any(
                 not isinstance(value, str) or not value.strip()
@@ -70,19 +150,25 @@ class EmailDiscovery:
 
     @staticmethod
     def _check_time(context: object) -> None:
+        """Leave enough invocation time for a request or checkpoint write."""
         remaining = getattr(context, "get_remaining_time_in_millis", None)
-        if callable(remaining) and remaining() < 10_000:
+        if callable(remaining) and remaining() < _MIN_REMAINING_TIME_MS:
             raise EmailReaderError("insufficient_execution_time")
 
     def _message_record(
         self, message_id: str, label_id: str, label_name: str
     ) -> dict[str, Any] | None:
+        """Translate one matching message into its metadata-only record."""
         try:
-            message = self._reader.get_message_metadata(self._connection_id, message_id)
+            message = self._reader.get_message_metadata(
+                self._connection_id, message_id
+            )
         except EmailReaderError as error:
             if error.code == "message_not_found":
                 return None
             raise
+
+        # Recheck identity and label membership after listing the message.
         if message.get("id") != message_id:
             raise EmailReaderError("message_identity_mismatch")
         label_ids = message.get("labelIds", [])
@@ -91,7 +177,7 @@ class EmailDiscovery:
         ):
             raise EmailReaderError("invalid_gmail_response")
         if label_id not in label_ids:
-            return None  # The label was removed after the message was listed.
+            return None
 
         thread_id = message.get("threadId")
         history_id = message.get("historyId")
@@ -105,28 +191,8 @@ class EmailDiscovery:
         ):
             raise EmailReaderError("invalid_gmail_response")
         timestamp = _timestamp_ms(message.get("internalDate"))
-        try:
-            received = _EPOCH + timedelta(milliseconds=timestamp)
-            received_at_utc = received.isoformat(timespec="milliseconds")
-            received_at_local = received.astimezone().isoformat(timespec="milliseconds")
-        except (OverflowError, OSError, ValueError):
-            raise EmailReaderError("invalid_message_timestamp") from None
-
-        payload = message.get("payload", {})
-        if not isinstance(payload, Mapping):
-            raise EmailReaderError("invalid_gmail_response")
-        raw_headers = payload.get("headers", [])
-        if not isinstance(raw_headers, list):
-            raise EmailReaderError("invalid_gmail_response")
-        headers = {}
-        for header in raw_headers:
-            if (
-                not isinstance(header, Mapping)
-                or not isinstance(header.get("name"), str)
-                or not isinstance(header.get("value"), str)
-            ):
-                raise EmailReaderError("invalid_gmail_response")
-            headers[header["name"].lower()] = header["value"]
+        received_at_utc, received_at_local = _received_times(timestamp)
+        headers = _message_headers(message)
 
         return {
             "connection_id": self._connection_id,
@@ -153,6 +219,7 @@ class EmailDiscovery:
     def _discover_label(
         self, row: Mapping[str, Any], context: object
     ) -> dict[str, Any]:
+        """Register all eligible messages before committing a label scan."""
         label_id = row.get("label_id")
         label_name = row.get("Label_Name")
         processed = row.get("Processed", False)
@@ -168,16 +235,20 @@ class EmailDiscovery:
             raise EmailReaderError("invalid_label_configuration")
 
         saved_ms = (
-            _timestamp_ms(saved_timestamp) if saved_timestamp is not None else None
+            _timestamp_ms(saved_timestamp)
+            if saved_timestamp is not None
+            else None
         )
         cutoff = saved_ms if processed and saved_ms != 0 else None
-        # Gmail search uses seconds. Include the boundary second, then compare
-        # exact milliseconds below. A message with the same ms can have a new ID.
+        # Include the boundary second in Gmail search, then compare exact
+        # milliseconds below. The same timestamp can contain new messages.
         query = (
             f"after:{cutoff // 1000 - 1}"
             if cutoff is not None and cutoff >= 1000
             else None
         )
+
+        # Duplicate inserts still count toward the timestamp checkpoint.
         latest = cutoff
         registered = skipped = 0
         for reference in self._reader.iter_messages(
@@ -187,17 +258,21 @@ class EmailDiscovery:
             check_time=lambda: self._check_time(context),
         ):
             self._check_time(context)
-            record = self._message_record(reference["id"], label_id, label_name)
+            record = self._message_record(
+                reference["id"], label_id, label_name
+            )
             if record is None or (
                 cutoff is not None and record["internal_date_ms"] < cutoff
             ):
                 skipped += 1
                 continue
             self._check_time(context)
-            record["processed_timestamp"] = datetime.now(timezone.utc).isoformat(
-                timespec="milliseconds"
+            record["processed_timestamp"] = datetime.now(
+                timezone.utc
+            ).isoformat(timespec="milliseconds")
+            created = self._dynamodb.insert_email(
+                self._transactions_table, record
             )
-            created = self._dynamodb.insert_email(self._transactions_table, record)
             if created:
                 registered += 1
             else:
@@ -205,12 +280,15 @@ class EmailDiscovery:
             timestamp = record["internal_date_ms"]
             latest = timestamp if latest is None else max(latest, timestamp)
 
+        # A concurrent label change invalidates the checkpoint write.
         self._check_time(context)
         fields: dict[str, Any] = {"Processed": True}
         if latest is not None:
             fields["max_timestamp"] = latest
         elif saved_ms is not None:
-            fields["max_timestamp"] = 0  # Clear the cutoff after an empty backfill.
+            fields["max_timestamp"] = (
+                0  # Clear the cutoff after an empty backfill.
+            )
         if not processed or latest != cutoff:
             self._dynamodb.update_fields(
                 self._labels_table,
@@ -229,16 +307,21 @@ class EmailDiscovery:
             "max_timestamp": latest,
         }
 
-    def run(self, event: Mapping[str, Any], context: object = None) -> dict[str, Any]:
-        """Process the configured connection's labels, optionally narrowed to one name."""
+    def run(
+        self, event: Mapping[str, Any], context: object = None
+    ) -> dict[str, Any]:
+        """Scan the connection's watched labels or one requested label."""
         if (
-            event.get("connection_id", self._connection_id) != self._connection_id
+            event.get("connection_id", self._connection_id)
+            != self._connection_id
             or "connection_ids" in event
             or "labels" in event
         ):
             raise EmailReaderError("invalid_discovery_selection")
         selected = event.get("label")
-        if "label" in event and (not isinstance(selected, str) or not selected.strip()):
+        if "label" in event and (
+            not isinstance(selected, str) or not selected.strip()
+        ):
             raise EmailReaderError("invalid_discovery_selection")
 
         self._check_time(context)
@@ -251,6 +334,7 @@ class EmailDiscovery:
         if selected is not None and not rows:
             raise EmailReaderError("label_not_configured")
 
+        # Keep each label's failure local so the other scans can complete.
         results: list[dict[str, Any]] = []
         failures: list[dict[str, str]] = []
         for row in rows:
@@ -262,7 +346,9 @@ class EmailDiscovery:
                 failures.append(
                     {
                         "connection_id": self._connection_id,
-                        "label_id": label_id if isinstance(label_id, str) else "",
+                        "label_id": (
+                            label_id if isinstance(label_id, str) else ""
+                        ),
                         "code": error.code,
                     }
                 )

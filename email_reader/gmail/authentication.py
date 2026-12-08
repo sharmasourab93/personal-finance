@@ -1,9 +1,7 @@
 """Standalone Gmail credentials and OAuth client creation.
 
-This module accepts credential values or a caller-supplied loader. It never
-resolves AWS references, reads application repositories, or persists tokens.
-Environment authentication expects actual OAuth values; callers using a secret
-backend must resolve their references outside the Gmail package first.
+Supply resolved credential values or a credential loader. Application code
+owns secret resolution and token persistence.
 """
 
 from __future__ import annotations
@@ -19,23 +17,38 @@ from email_reader.core.errors import AuthenticationError, EmailReaderError
 
 GMAIL_SCOPES = ("https://www.googleapis.com/auth/gmail.readonly",)
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
+OAUTH_CLIENT_TYPES = ("installed", "web")
+
+_REFRESH_FAILURE_CODES = {
+    "invalid_grant": "oauth_invalid_grant",
+    "invalid_client": "oauth_invalid_client",
+    "unauthorized_client": "oauth_unauthorized_client",
+    "invalid_scope": "oauth_invalid_scope",
+    "invalid_request": "oauth_invalid_request",
+    "access_denied": "oauth_access_denied",
+    "temporarily_unavailable": "oauth_service_unavailable",
+    "server_error": "oauth_service_unavailable",
+}
 
 
 class GmailClientProvider(Protocol):
     """The sole authentication capability needed by the Gmail reader."""
 
-    def get_client(self, connection_id: str) -> Any: ...
+    def get_client(self, connection_id: str) -> Any:
+        """Return the Gmail client bound to a connection."""
+        ...
 
 
 @dataclass(frozen=True)
 class GmailCredentials:
-    """OAuth values whose implicit representation never reveals their contents."""
+    """Hold OAuth credentials with a redacted representation."""
 
     client_id: str = field(repr=False)
     client_secret: str = field(repr=False)
     refresh_token: str = field(repr=False)
 
     def __post_init__(self) -> None:
+        """Require all credential values before building a client."""
         if not all(
             isinstance(value, str) and value.strip()
             for value in (
@@ -59,14 +72,14 @@ class GmailCredentials:
 
         if not isinstance(credentials, Mapping):
             raise AuthenticationError("invalid_credentials_configuration")
-        if "installed" in credentials and "web" in credentials:
+        # An authorized-user payload is flat. Client downloads wrap the ID
+        # and secret under one client type and keep the refresh token outside.
+        client_types = [
+            kind for kind in OAUTH_CLIENT_TYPES if kind in credentials
+        ]
+        if len(client_types) > 1:
             raise AuthenticationError("invalid_credentials_configuration")
-        if "installed" in credentials:
-            client = credentials["installed"]
-        elif "web" in credentials:
-            client = credentials["web"]
-        else:
-            client = credentials
+        client = credentials[client_types[0]] if client_types else credentials
         if not isinstance(client, Mapping):
             raise AuthenticationError("invalid_credentials_configuration")
         return cls(
@@ -81,11 +94,9 @@ class GmailCredentials:
     ) -> GmailCredentials:
         """Read one complete credential source from an explicitly supplied env.
 
-        Choose GMAIL_CREDENTIALS_JSON or all three GMAIL_CLIENT_ID,
-        GMAIL_CLIENT_SECRET and GMAIL_REFRESH_TOKEN variables. Mixing these forms
-        or supplying only some individual values is an error. A
-        GMAIL_CREDENTIALS_REFERENCE alone requires external resolution: Gmail
-        authentication does not interpret a parameter name as a secret value.
+        Choose GMAIL_CREDENTIALS_JSON or all three of GMAIL_CLIENT_ID,
+        GMAIL_CLIENT_SECRET, and GMAIL_REFRESH_TOKEN. Resolve
+        GMAIL_CREDENTIALS_REFERENCE in the application before using it.
         """
 
         selected = _environment(environment)
@@ -122,7 +133,7 @@ class GmailCredentials:
         raise AuthenticationError("credentials_not_configured")
 
     def to_mapping(self) -> dict[str, str]:
-        """Explicitly export secret values; callers must not log this mapping."""
+        """Export secret values for a caller-owned credential store."""
 
         return {
             "client_id": self.client_id,
@@ -140,37 +151,38 @@ _OAUTH_LOG_NAMESPACES = (
     "oauthlib",
     "requests_oauthlib",
 )
+_OAUTH_LOG_PREFIXES = tuple(name + "." for name in _OAUTH_LOG_NAMESPACES)
+
+
+def _is_oauth_logger(name: str) -> bool:
+    """Recognize a protected SDK namespace or one of its descendants."""
+    return name in _OAUTH_LOG_NAMESPACES or name.startswith(
+        _OAUTH_LOG_PREFIXES
+    )
 
 
 def _allow_non_oauth_record(record: logging.LogRecord) -> bool:
     """Keep shared handlers useful for records outside the protected SDKs."""
-    return not any(
-        record.name == namespace or record.name.startswith(namespace + ".")
-        for namespace in _OAUTH_LOG_NAMESPACES
-    )
+    return not _is_oauth_logger(record.name)
 
 
 def silence_oauth_logs() -> None:
-    """Suppress sensitive SDK diagnostics without changing host HTTP loggers.
+    """Suppress diagnostics that can expose callbacks or token responses.
 
-    OAuth/Google SDK boundaries stop callback URLs and token responses from
-    propagating. Existing handlers remain installed; a selective filter also
-    protects handlers reached by newly created SDK descendants. Shared handlers
-    continue to accept unrelated application records. Generic requests/urllib3
-    logger configuration is left untouched. Application failures use fixed codes.
+    Filter shared handlers so they still accept unrelated application records
+    when these SDKs create new descendant loggers.
     """
 
     names = set(_OAUTH_LOG_NAMESPACES)
-    for name in tuple(logging.Logger.manager.loggerDict):
-        if any(
-            name.startswith(namespace + ".") for namespace in _OAUTH_LOG_NAMESPACES
-        ):
-            names.add(name)
+    names.update(
+        name
+        for name in tuple(logging.Logger.manager.loggerDict)
+        if _is_oauth_logger(name)
+    )
     for name in names:
         logger = logging.getLogger(name)
         logger.disabled = True
-        # A disabled ancestor can still handle records propagated by a new child.
-        # Filter its existing handlers instead of removing application handlers.
+        # New descendants can still reach this logger's handlers.
         for handler in tuple(logger.handlers):
             handler.addFilter(_allow_non_oauth_record)
         if not logger.handlers:
@@ -179,11 +191,10 @@ def silence_oauth_logs() -> None:
 
 
 class GmailAuthenticator:
-    """Create Gmail clients through an independent credential-loader function.
+    """Create and cache Gmail clients through an injected credential loader.
 
-    Each instance owns its own client cache. Constructors never invoke loaders or
-    contact Google. The optional factory receives a GmailCredentials value, which
-    allows a caller to supply an API client without importing Google's SDK.
+    A caller can inject a factory that accepts validated GmailCredentials.
+    Credentials and SDK clients are loaded lazily for each connection.
     """
 
     def __init__(
@@ -192,6 +203,7 @@ class GmailAuthenticator:
         *,
         client_factory: Callable[[GmailCredentials], Any] | None = None,
     ) -> None:
+        """Bind the loader and an optional factory for Gmail clients."""
         if not callable(credentials_loader) or (
             client_factory is not None and not callable(client_factory)
         ):
@@ -206,7 +218,7 @@ class GmailAuthenticator:
         silence_oauth_logs()
 
     def get_client(self, connection_id: str) -> Any:
-        """Load this account's credentials and lazily cache its Gmail client."""
+        """Load and cache the Gmail client for one connection."""
 
         _connection_id(connection_id)
         if connection_id in self._clients:
@@ -219,6 +231,8 @@ class GmailAuthenticator:
             raise AuthenticationError("credentials_loader_failed") from None
         if not isinstance(credentials, GmailCredentials):
             raise AuthenticationError("invalid_credentials_configuration")
+
+        # Cache the client only after the factory returns a usable result.
         try:
             client = self._client_factory(credentials)
             if client is None:
@@ -240,7 +254,7 @@ class GmailAuthenticator:
         connection_id: str = "default",
         client_factory: Callable[[GmailCredentials], Any] | None = None,
     ) -> GmailAuthenticator:
-        """Bind explicitly supplied credentials to exactly one connection ID."""
+        """Bind supplied credentials to one connection."""
 
         bound_id = _connection_id(connection_id)
         selected = (
@@ -250,6 +264,7 @@ class GmailAuthenticator:
         )
 
         def load(requested_id: str) -> GmailCredentials:
+            """Return the credentials only for their bound connection."""
             if requested_id != bound_id:
                 raise AuthenticationError("invalid_connection")
             return selected
@@ -264,7 +279,7 @@ class GmailAuthenticator:
         connection_id: str | None = None,
         client_factory: Callable[[GmailCredentials], Any] | None = None,
     ) -> GmailAuthenticator:
-        """Bind environment credentials to GMAIL_CONNECTION_ID, defaulting to default."""
+        """Bind environment credentials to the configured connection ID."""
 
         selected = _environment(environment)
         bound_id = (
@@ -280,6 +295,7 @@ class GmailAuthenticator:
 
     @staticmethod
     def _create_client(credentials: GmailCredentials) -> Any:
+        """Refresh credentials and build the Gmail SDK client."""
         try:
             from google.auth.exceptions import RefreshError, TransportError
             from google.auth.transport.requests import Request
@@ -289,6 +305,8 @@ class GmailAuthenticator:
             raise AuthenticationError(
                 "gmail_dependencies_unavailable"
             ) from None
+
+        # Classify token refresh errors before constructing the API client.
         try:
             oauth_credentials = Credentials(
                 token=None,
@@ -321,30 +339,20 @@ class GmailAuthenticator:
 
 
 def _refresh_failure_code(error: Exception) -> str:
-    """Classify Google's response using fixed codes, never provider messages."""
-    allowed = {
-        "invalid_grant": "oauth_invalid_grant",
-        "invalid_client": "oauth_invalid_client",
-        "unauthorized_client": "oauth_unauthorized_client",
-        "invalid_scope": "oauth_invalid_scope",
-        "invalid_request": "oauth_invalid_request",
-        "access_denied": "oauth_access_denied",
-        "temporarily_unavailable": "oauth_service_unavailable",
-        "server_error": "oauth_service_unavailable",
-    }
-    # google-auth retains the parsed error response as a separate exception arg.
-    # Do not serialize that response, descriptions, or the exception's message.
+    """Map Google's refresh error to a fixed reason code."""
+    # google-auth carries the parsed response separately from its message.
     for value in error.args:
         if isinstance(value, Mapping):
             code = value.get("error")
-            if isinstance(code, str) and code in allowed:
-                return allowed[code]
+            if isinstance(code, str) and code in _REFRESH_FAILURE_CODES:
+                return _REFRESH_FAILURE_CODES[code]
     if getattr(error, "retryable", False):
         return "oauth_service_unavailable"
     return "oauth_refresh_failed"
 
 
 def _environment(environment: Mapping[str, str] | None) -> Mapping[str, str]:
+    """Use the provided environment or the current process environment."""
     if environment is None:
         return os.environ
     if not isinstance(environment, Mapping):
@@ -353,6 +361,7 @@ def _environment(environment: Mapping[str, str] | None) -> Mapping[str, str]:
 
 
 def _connection_id(value: str) -> str:
+    """Validate the connection ID while preserving its exact value."""
     if not isinstance(value, str) or not value.strip():
         raise AuthenticationError("invalid_connection")
     return value

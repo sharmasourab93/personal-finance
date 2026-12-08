@@ -1,8 +1,4 @@
-"""Extract PDFs for one registered email and record the outcome.
-
-The use case resolves a provider and coordinates extraction. The exporter
-handles one document, and the repository owns the transaction row format.
-"""
+"""Coordinate extraction for a registered email and export its PDFs."""
 
 from __future__ import annotations
 
@@ -11,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from email_reader.core.errors import EmailReaderError
 from email_reader.core.models import EmailIdentity, ExtractionResult
-from email_reader.core.routing import email_pdf_destination, statement_s3_prefix
+from email_reader.core.routing import email_pdf_destination
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -58,7 +54,7 @@ _MIN_REMAINING_TIME_MS = 10_000
 
 
 class EmailExtraction:
-    """Coordinate extraction through the reader, exporter, and repository ports."""
+    """Coordinate extraction through the reader and persistence ports."""
 
     def __init__(
         self,
@@ -69,13 +65,16 @@ class EmailExtraction:
         exporter: AttachmentExporter,
         connection: Connection,
     ) -> None:
+        """Bind the extraction use case to one configured connection."""
         self._repository = repository
         self._readers = readers
         self._statement_settings = statement_settings
         self._exporter = exporter
         self._connection = connection
 
-    def run(self, connection_id: str, message_id: str, context: object = None) -> None:
+    def run(
+        self, connection_id: str, message_id: str, context: object = None
+    ) -> None:
         """Load a registered email, export its PDFs, and commit the outcome.
 
         A completed extraction or a previous no-PDF result is final. A failed
@@ -89,14 +88,22 @@ class EmailExtraction:
         }
         check_time = partial(self._check_time, context)
 
+        # A prior success or no-PDF result requires no provider I/O.
         check_time()
         registration = self._repository.load(identity)
-        if registration is None or registration.status in {"COMPLETED", "NO_PDF"}:
+        if registration is None or registration.status in {
+            "COMPLETED",
+            "NO_PDF",
+        }:
             return
 
         result = self._extract_attachments(identity, registration, check_time)
+
+        # Compare with the status observed before reading the attachments.
         check_time()
-        self._repository.save(identity, result, expected_status=registration.status)
+        self._repository.save(
+            identity, result, expected_status=registration.status
+        )
 
     def _extract_attachments(
         self,
@@ -108,6 +115,7 @@ class EmailExtraction:
         documents: list[Destination] = []
 
         try:
+            # Resolve the provider stored at discovery and verify the message.
             if registration.provider is None:
                 raise EmailReaderError("invalid_email_provider")
             reader = self._readers.resolve(registration.provider)
@@ -118,7 +126,9 @@ class EmailExtraction:
                 raise EmailReaderError("message_identity_mismatch")
 
             pdfs = [
-                attachment for attachment in message.attachments if attachment.is_pdf
+                attachment
+                for attachment in message.attachments
+                if attachment.is_pdf
             ]
             if not pdfs:
                 return ExtractionResult(())
@@ -129,7 +139,11 @@ class EmailExtraction:
             if label is None:
                 raise EmailReaderError("statement_route_not_configured")
             check_time()
-            settings = self._statement_settings.get_settings(self._connection, label)
+            settings = self._statement_settings.get_settings(
+                self._connection, label
+            )
+
+            # Collect successful uploads for the final or partial outcome.
             for attachment in pdfs:
                 destination = self._exporter.export(
                     reader,
@@ -164,6 +178,7 @@ class PdfAttachmentExporter:
         storage: DocumentStorage,
         bucket: str,
     ) -> None:
+        """Inject document processing and storage for the configured bucket."""
         if not bucket:
             raise EmailReaderError("invalid_extraction_configuration")
         self._pdf = pdf
@@ -179,19 +194,24 @@ class PdfAttachmentExporter:
         settings: StatementSettings,
         check_time: Callable[[], None],
     ) -> Destination:
-        """Keep the original filename and reuse the same destination on retries."""
+        """Unlock one attachment and write it to its retry-stable key."""
         check_time()
         connection_id = identity["connection_id"]
         message_id = identity["message_id"]
-        prefix = statement_s3_prefix(settings.s3_prefix)
+
+        # Check the configured destination before reading attachment content.
         destination = email_pdf_destination(
-            self._bucket, prefix, connection_id, message_id, attachment
+            self._bucket,
+            settings.s3_prefix,
+            connection_id,
+            message_id,
+            attachment,
         )
         content = reader.read_attachment(connection_id, message_id, attachment)
         unlocked = self._pdf.unlock_pdf(content, settings.password)
 
-        # The storage adapter validates the PDF and conditionally creates the
-        # object. A retry after a failed status write can reuse matching content.
+        # Storage validates the PDF and creates the object conditionally.
+        # A retry after a failed status write can reuse matching content.
         check_time()
         self._storage.put_pdf(unlocked, destination)
         return destination

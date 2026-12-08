@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from email_reader.core.contracts import SecretResolver
 from email_reader.core.models import Connection
 from email_reader.core.secrets import SsmParameterSecretResolver
 from email_reader.email_discovery import EmailDiscovery
-from email_reader.email_extraction import EmailExtraction, PdfAttachmentExporter
+from email_reader.email_extraction import (
+    EmailExtraction,
+    PdfAttachmentExporter,
+)
 
 if TYPE_CHECKING:
     from email_reader.dynamodb import EmailReaderDynamoDBApi
     from email_reader.gmail import GmailReader
+
+_STATEMENT_PASSWORDS_REFERENCE = "STATEMENT_PASSWORDS_REFERENCE"
 
 
 @dataclass(frozen=True)
@@ -24,7 +29,7 @@ class ExecutionContext:
 
     discovery: EmailDiscovery | None = None
     extraction: EmailExtraction | None = None
-    stream_arn: str = ""
+    stream_arn: str = field(default="", repr=False)
 
 
 def _gmail_reader(
@@ -34,18 +39,26 @@ def _gmail_reader(
     aws_session: Any,
     secrets: SecretResolver | None = None,
 ) -> GmailReader:
+    """Build a reader whose credential loader is scoped to one connection."""
     from email_reader.core.errors import AuthenticationError
-    from email_reader.gmail import GmailAuthenticator, GmailCredentials, GmailReader
+    from email_reader.gmail import (
+        GmailAuthenticator,
+        GmailCredentials,
+        GmailReader,
+    )
 
     reference = settings.get("GMAIL_CREDENTIALS_REFERENCE")
 
     def load_credentials(requested_id: str) -> GmailCredentials:
+        """Resolve OAuth credentials only when the bound connection is read."""
         if requested_id != connection_id:
             raise AuthenticationError("invalid_connection")
         if not reference:
             return GmailCredentials.from_environment(settings)
         resolver = (
-            secrets if secrets is not None else _secret_resolver(aws_session, settings)
+            secrets
+            if secrets is not None
+            else _secret_resolver(aws_session, settings)
         )
         return GmailCredentials.from_mapping(resolver.resolve(reference))
 
@@ -55,6 +68,7 @@ def _gmail_reader(
 def _secret_resolver(
     aws_session: Any, settings: Mapping[str, str]
 ) -> SsmParameterSecretResolver:
+    """Construct a resolver with the invocation's session and configuration."""
     if aws_session is None:
         import boto3
 
@@ -71,6 +85,8 @@ def build_email_discovery(
     """Wire the Gmail reader and DynamoDB adapter for metadata discovery."""
     settings = os.environ if environment is None else environment
     connection_id = settings.get("GMAIL_CONNECTION_ID", "default")
+
+    # The legacy transaction-table setting still covers local deployments.
     transactions_table = settings.get(
         "DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME",
         settings.get("DYNAMODB_TABLE_NAME", ""),
@@ -79,7 +95,9 @@ def build_email_discovery(
     return EmailDiscovery(
         dynamodb=dynamodb,
         reader=_gmail_reader(
-            connection_id=connection_id, settings=settings, aws_session=aws_session
+            connection_id=connection_id,
+            settings=settings,
+            aws_session=aws_session,
         ),
         labels_table=settings.get("DYNAMODB_LABELS_TABLE_NAME", ""),
         transactions_table=transactions_table,
@@ -93,10 +111,12 @@ def build_email_extraction(
     aws_session: Any,
     environment: Mapping[str, str] | None = None,
 ) -> EmailExtraction:
-    """Wire the existing independent adapters into the stream consumer."""
+    """Build the stream extraction use case with its runtime adapters."""
     from email_reader.core.reader_registry import EmailReaderRegistry
     from email_reader.core.secrets import ReferencedStatementSettingsProvider
-    from email_reader.dynamodb.extraction_repository import DynamoDBExtractionRepository
+    from email_reader.dynamodb.extraction_repository import (
+        DynamoDBExtractionRepository,
+    )
     from email_reader.pdf_processor import PdfProcessor
     from email_reader.s3 import S3Api
 
@@ -107,10 +127,12 @@ def build_email_extraction(
         "connection_id": connection_id,
         "provider": "gmail",
     }
-    if settings.get("STATEMENT_PASSWORDS_REFERENCE"):
+    if settings.get(_STATEMENT_PASSWORDS_REFERENCE):
         connection["password_reference"] = {
-            "parameter_env": "STATEMENT_PASSWORDS_REFERENCE"
+            "parameter_env": _STATEMENT_PASSWORDS_REFERENCE
         }
+
+    # The connection resolves both secret references through one SSM client.
     secrets = _secret_resolver(aws_session, settings)
     reader = _gmail_reader(
         connection_id=connection_id,
@@ -124,10 +146,13 @@ def build_email_extraction(
         storage=S3Api(aws_session.client("s3"), pdf),
         bucket=settings.get("EMAIL_EXTRACTION_BUCKET", ""),
     )
+
     return EmailExtraction(
         repository=DynamoDBExtractionRepository(
             dynamodb,
-            table_name=settings.get("DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME", ""),
+            table_name=settings.get(
+                "DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME", ""
+            ),
             default_provider=connection["provider"],
         ),
         readers=EmailReaderRegistry({"gmail": reader}),

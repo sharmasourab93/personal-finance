@@ -1,10 +1,9 @@
-"""Reusable Gmail consent flow with explicit or environment client configuration.
+"""Start Gmail consent and validate its OAuth callback.
 
-A web application redirects the browser to ``begin_authorization().authorization_url``
-and retains the complete AuthorizationRequest in a trusted, short-lived session.
-Its callback supplies the full callback URL and that same request to
-``complete_authorization``. The host must bind requests to the initiating user,
-consume each request once, and persist the returned credentials securely.
+The host stores the AuthorizationRequest in a trusted, short-lived session,
+then redirects the browser to its authorization URL. On callback, the host
+binds the request to the initiating user, consumes it once, and stores the
+credentials returned by ``complete_authorization`` securely.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ import os
 import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from string import ascii_letters, digits
 from typing import Any
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
@@ -21,14 +21,18 @@ from email_reader.core.errors import AuthenticationError
 from email_reader.gmail.authentication import (
     GMAIL_SCOPES,
     GOOGLE_TOKEN_URI,
+    OAUTH_CLIENT_TYPES,
     GmailCredentials,
     silence_oauth_logs,
 )
 
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_PKCE_CHARACTERS = frozenset(ascii_letters + digits + "-._~")
+
 
 @dataclass(frozen=True)
 class AuthorizationRequest:
-    """Sensitive, per-consent session state; never accept it from callback input."""
+    """Hold sensitive consent state supplied by the trusted host session."""
 
     authorization_url: str = field(repr=False)
     state: str = field(repr=False)
@@ -38,17 +42,24 @@ class AuthorizationRequest:
 
 
 def _validated_client_config(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate one client configuration and its Google OAuth endpoints."""
     if not isinstance(config, Mapping):
         raise AuthenticationError("invalid_oauth_client_configuration")
-    kinds = [name for name in ("web", "installed") if name in config]
-    if len(kinds) != 1 or not isinstance(config[kinds[0]], Mapping):
+    kinds = [kind for kind in OAUTH_CLIENT_TYPES if kind in config]
+    if len(kinds) != 1:
         raise AuthenticationError("invalid_oauth_client_configuration")
-    details = dict(config[kinds[0]])
+    kind = kinds[0]
+    client = config[kind]
+    if not isinstance(client, Mapping):
+        raise AuthenticationError("invalid_oauth_client_configuration")
+    details = dict(client)
     if not all(
         isinstance(details.get(name), str) and details[name]
         for name in ("client_id", "client_secret", "auth_uri", "token_uri")
     ):
         raise AuthenticationError("invalid_oauth_client_configuration")
+
+    # Restrict both OAuth endpoints before the SDK can send credentials.
     try:
         authorization = urlsplit(details["auth_uri"])
         valid_authorization = (
@@ -68,10 +79,11 @@ def _validated_client_config(config: Mapping[str, Any]) -> dict[str, Any]:
         or any(not isinstance(uri, str) or not uri for uri in redirect_uris)
     ):
         raise AuthenticationError("invalid_oauth_client_configuration")
-    return {kinds[0]: details}
+    return {kind: details}
 
 
 def _validated_redirect_uri(redirect_uri: str) -> str:
+    """Allow HTTPS and HTTP callbacks restricted to loopback hosts."""
     if not isinstance(redirect_uri, str) or not redirect_uri:
         raise AuthenticationError("invalid_oauth_redirect_uri")
     try:
@@ -87,7 +99,7 @@ def _validated_redirect_uri(redirect_uri: str) -> str:
                 parsed.scheme == "https"
                 or (
                     parsed.scheme == "http"
-                    and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+                    and parsed.hostname in _LOOPBACK_HOSTS
                 )
             )
         )
@@ -126,10 +138,10 @@ def create_local_flow(client_config: Mapping[str, Any]) -> Any:
 
 
 class GmailOAuth:
-    """Coordinate a browser consent start and callback without persisting tokens.
+    """Coordinate browser consent and return the authorized credentials.
 
-    A callable ``flow_factory`` may replace Flow.from_client_config; it receives
-    the client mapping and the same keyword arguments as Google's factory.
+    An injected ``flow_factory`` accepts the same client mapping and keyword
+    arguments as Flow.from_client_config.
     """
 
     def __init__(
@@ -139,19 +151,17 @@ class GmailOAuth:
         *,
         flow_factory: Callable[..., Any] | None = None,
     ) -> None:
+        """Bind one validated client and callback to the consent flow."""
         self._config = _validated_client_config(client_config)
         self._redirect_uri = _validated_redirect_uri(redirect_uri)
         self._client = next(iter(self._config.values()))
+
+        # Web callbacks must match the registry. Desktop ports are flexible
+        # but the callback host must be loopback.
         if "web" in self._config:
-            # A web client must explicitly register this exact callback. Desktop
-            # clients permit caller-chosen loopback ports instead.
             if redirect_uri not in self._client.get("redirect_uris", []):
                 raise AuthenticationError("oauth_redirect_uri_not_registered")
-        elif urlsplit(redirect_uri).hostname not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        }:
+        elif urlsplit(redirect_uri).hostname not in _LOOPBACK_HOSTS:
             raise AuthenticationError("desktop_oauth_loopback_required")
         self._flow_factory = flow_factory
 
@@ -165,14 +175,11 @@ class GmailOAuth:
     ) -> GmailOAuth:
         """Build consent from client values, without an existing refresh token.
 
-        Supply GMAIL_OAUTH_CLIENT_JSON containing a downloaded installed/web
-        client, or both GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET. The callback is
-        the explicit override or GMAIL_REDIRECT_URI. Individual values describe
-        a Web application client: its exact callback must also be registered in
-        Google Cloud; constructing this configuration does not register it.
-
-        A reference-only configuration requires external resolution. This module
-        never interprets AWS parameter names or performs secret-backend access.
+        Supply GMAIL_OAUTH_CLIENT_JSON or both GMAIL_CLIENT_ID and
+        GMAIL_CLIENT_SECRET. An explicit callback overrides GMAIL_REDIRECT_URI.
+        Individual values describe a Web application client, which requires an
+        exact callback registration in Google Cloud. The application handles
+        secret references before invoking the consent flow.
         """
 
         selected = os.environ if environment is None else environment
@@ -221,6 +228,7 @@ class GmailOAuth:
         return cls(config, callback, flow_factory=flow_factory)
 
     def _flow(self, **kwargs: Any) -> Any:
+        """Create a flow with the configured factory or the Google SDK."""
         silence_oauth_logs()
         try:
             factory = self._flow_factory
@@ -260,9 +268,7 @@ class GmailOAuth:
                 or not isinstance(verifier, str)
                 or not 43 <= len(verifier) <= 128
                 or any(
-                    character
-                    not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-                    for character in verifier
+                    character not in _PKCE_CHARACTERS for character in verifier
                 )
             ):
                 raise AuthenticationError(
@@ -285,6 +291,7 @@ class GmailOAuth:
     def _validated_callback(
         self, authorization_response: str, request: AuthorizationRequest
     ) -> str:
+        """Validate the session and callback before sending its code."""
         if (
             not isinstance(request, AuthorizationRequest)
             or request.redirect_uri != self._redirect_uri
@@ -325,10 +332,8 @@ class GmailOAuth:
             raise
         except Exception:
             raise AuthenticationError("invalid_oauth_callback") from None
-        # OAuthlib demands HTTPS even for a registered loopback callback. Google
-        # InstalledAppFlow applies the same substitution. Exact redirect matching
-        # above confines it to the explicitly configured loopback endpoint; the
-        # actual redirect_uri sent to the token endpoint remains unchanged.
+        # OAuthlib validates the callback as HTTPS. The flow still sends the
+        # registered loopback redirect URI to the token endpoint.
         if parsed.scheme == "http":
             return urlunsplit(
                 ("https", parsed.netloc, parsed.path, parsed.query, "")
@@ -338,7 +343,7 @@ class GmailOAuth:
     def complete_authorization(
         self, authorization_response: str, request: AuthorizationRequest
     ) -> GmailCredentials:
-        """Exchange a validated callback for reusable refresh-token credentials."""
+        """Exchange a validated callback for refresh-token credentials."""
 
         response = self._validated_callback(authorization_response, request)
         flow = self._flow(
@@ -349,6 +354,9 @@ class GmailOAuth:
         try:
             flow.fetch_token(authorization_response=response, timeout=30)
             credentials = flow.credentials
+
+            # The refresh token and requested Gmail scope are required for
+            # subsequent reads through GmailAuthenticator.
             refresh_token = credentials.refresh_token
             if not isinstance(refresh_token, str) or not refresh_token:
                 raise AuthenticationError("refresh_token_not_returned")

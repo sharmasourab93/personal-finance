@@ -10,10 +10,10 @@ from email_reader.core.errors import EmailReaderError as EmailReaderError
 
 
 class SecretReference(TypedDict, total=False):
-    """Exactly one SSM source, directly named or read from an environment variable.
+    """Identify an SSM source by name or by environment variable.
 
-    parameter references contain a JSON object; path references contain individual
-    secret parameters whose relative hierarchy names become mapping keys.
+    A parameter contains a JSON object. A path contains individual
+    parameters whose relative names become mapping keys.
     """
 
     parameter: str
@@ -23,6 +23,8 @@ class SecretReference(TypedDict, total=False):
 
 
 class Connection(TypedDict):
+    """Connection identity and settings for resolving credentials."""
+
     user_id: str
     connection_id: str
     provider: str
@@ -32,11 +34,15 @@ class Connection(TypedDict):
 
 
 class EmailIdentity(TypedDict):
+    """Identify a message within its connection."""
+
     connection_id: str
     message_id: str
 
 
 class Destination(TypedDict):
+    """Identify a stored object by bucket and key."""
+
     bucket: str
     key: str
 
@@ -46,7 +52,7 @@ class ExtractionRegistration:
     """The registered metadata and prior status needed to extract one email."""
 
     provider: str | None
-    password_alias: str | None
+    password_alias: str | None = field(repr=False)
     status: str | None
 
 
@@ -55,39 +61,46 @@ class StatementSettings:
     """Password and optional output prefix for a single statement label."""
 
     password: str | None = field(default=None, repr=False)
-    s3_prefix: str | None = None
+    s3_prefix: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
 class ExtractionResult:
-    """The stored PDFs and, for a terminal failure, its sanitized reason code."""
+    """Stored PDFs and an optional sanitized reason for terminal failure."""
 
-    documents: tuple[Destination, ...]
+    documents: tuple[Destination, ...] = field(repr=False)
     error_code: str | None = None
 
     @property
     def status(self) -> Literal["COMPLETED", "NO_PDF", "FAILED"]:
+        """Classify the outcome, including partial storage before failure."""
         if self.error_code is not None:
             return "FAILED"
         return "COMPLETED" if self.documents else "NO_PDF"
 
 
 class DestinationSnapshot(TypedDict):
+    """Remember a bucket and prefix so later processing can reuse them."""
+
     bucket: str
     key_prefix: str
 
 
 class StorageResult(Destination):
+    """Report the destination and whether this operation created it."""
+
     created: bool
 
 
 @dataclass(frozen=True)
 class DocumentRoute:
-    label: str
-    source: str
-    document_type: str
-    folder: str
-    password_alias: str
+    """Describe a configured label's classification and destination."""
+
+    label: str = field(repr=False)
+    source: str = field(repr=False)
+    document_type: str = field(repr=False)
+    folder: str = field(repr=False)
+    password_alias: str = field(repr=False)
     priority: float = 0
 
 
@@ -98,41 +111,49 @@ ProcessingClaim = Literal["ACQUIRED", "ALREADY_COMPLETED", "BUSY"]
 class DiscoveredEmail:
     """Normalized discovery metadata, excluding bodies and attachment bytes."""
 
-    message_id: str
-    sync_token: str
+    # Keep provider identifiers and message metadata out of diagnostics.
+    message_id: str = field(repr=False)
+    sync_token: str = field(repr=False)
     sender: str = field(repr=False)
     subject: str = field(repr=False)
-    received_at: str
-    labels: tuple[str, ...]
+    received_at: str = field(repr=False)
+    labels: tuple[str, ...] = field(repr=False)
     has_attachment: bool
-    provider_metadata: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    provider_metadata: Mapping[str, Any] = field(
+        default_factory=dict, repr=False
+    )
 
 
 @dataclass(frozen=True)
 class DiscoveryBatch:
-    """Commit checkpoint only after successfully consuming and registering messages."""
+    """Discovered messages and a checkpoint to commit after registration."""
 
-    messages: Iterable[DiscoveredEmail]
-    checkpoint: str
+    messages: Iterable[DiscoveredEmail] = field(repr=False)
+    checkpoint: str = field(repr=False)
 
 
 @dataclass(frozen=True)
 class EmailAttachment:
     """Opaque provider reference plus normalized attachment descriptors."""
 
-    attachment_id: str
+    attachment_id: str = field(repr=False)
     filename: str = field(repr=False)
-    mime_type: str
+    mime_type: str = field(repr=False)
     reference: Any = field(default=None, repr=False)
 
     @property
     def is_pdf(self) -> bool:
-        return self.mime_type.split(";", 1)[
-            0
-        ].strip().lower() == "application/pdf" or self.filename.lower().endswith(".pdf")
+        """Recognize a PDF by its declared media type or file extension."""
+        media_type = self.mime_type.split(";", 1)[0].strip().lower()
+        return (
+            media_type == "application/pdf"
+            or self.filename.lower().endswith(".pdf")
+        )
 
 
 @dataclass(frozen=True)
 class EmailMessage:
-    message_id: str
-    attachments: tuple[EmailAttachment, ...]
+    """Describe a message and the attachments available for download."""
+
+    message_id: str = field(repr=False)
+    attachments: tuple[EmailAttachment, ...] = field(repr=False)
