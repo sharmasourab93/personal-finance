@@ -11,6 +11,7 @@ from unittest.mock import Mock, call
 import pytest
 from botocore.exceptions import ClientError
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NameObject
 
 from email_reader.core.models import EmailAttachment, EmailMessage
 from email_reader.dynamodb import EmailReaderDynamoDBApi
@@ -45,10 +46,14 @@ def stream_record(name="INSERT", sequence="42"):
     }
 
 
-def encrypted_pdf(password):
+def encrypted_pdf(password, *, metadata_filter=None):
     with PdfWriter() as writer, BytesIO() as output:
         writer.add_blank_page(width=200, height=200)
         writer.add_metadata({"/Title": "Fixture statement"})
+        if metadata_filter:
+            writer.xmp_metadata = b"<fixture/>"
+            metadata = writer.root_object["/Metadata"]
+            metadata[NameObject("/Filter")] = NameObject(metadata_filter)
         writer.encrypt(password, algorithm="AES-256")
         writer.write(output)
         return output.getvalue()
@@ -135,6 +140,24 @@ def assert_upload_is_unlocked(upload):
     assert not pdf.is_encrypted
     assert len(pdf.pages) == 1
     assert pdf.metadata.title == "Fixture statement"
+
+
+def test_stream_stores_readable_pdf_with_unsupported_xmp_filter(
+    lambda_handler, aws_clients, gmail_reads, caplog
+):
+    gmail_reads.attachment.return_value = encrypted_pdf(
+        _PASSWORD, metadata_filter="/UnsupportedFixtureFilter"
+    )
+
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": []
+    }
+
+    upload = aws_clients.s3.put_object.call_args.kwargs
+    assert_upload_is_unlocked(upload)
+    assert PdfReader(BytesIO(upload["Body"])).xmp_metadata is None
+    assert {"S": "COMPLETED"} in update_values(aws_clients)
+    assert "pdf_rewrite_failed" not in caplog.text
 
 
 def test_stream_replays_from_failed_sequence_and_reuses_the_same_upload(

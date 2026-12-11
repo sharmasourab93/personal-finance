@@ -91,28 +91,44 @@ class PdfProcessor:
 
     @staticmethod
     def _copy_title(reader: PdfReader, writer: PdfWriter) -> None:
-        """Preserve the document title in both supported metadata locations."""
-        from pypdf.errors import LimitReachedError, PdfReadError
+        """Preserve titles from either metadata source when readable."""
+        from pypdf.errors import PyPdfError
         from pypdf.xmp import XmpInformation
 
-        metadata = reader.metadata
-        title = metadata.title_raw if metadata is not None else None
-        if isinstance(title, str):
-            writer.add_metadata({"/Title": title})
+        metadata_errors = (
+            PyPdfError,
+            AttributeError,
+            LookupError,
+            NotImplementedError,
+            TypeError,
+            ValueError,
+        )
+        try:
+            metadata = reader.metadata
+            title = metadata.title_raw if metadata is not None else None
+            if isinstance(title, str):
+                writer.add_metadata({"/Title": title})
+        except metadata_errors as error:
+            _LOGGER.debug(
+                "Skipped unreadable optional PDF document info [error_type=%s]",
+                type(error).__name__,
+            )
 
-        # An unreadable optional XMP packet need not prevent page recovery.
+        # XMP uses a separate stream and can fail independently of the pages.
         try:
             source_xmp = reader.xmp_metadata
             localized_titles = (
                 source_xmp.dc_title if source_xmp is not None else None
             )
-        except LimitReachedError, PdfReadError:
-            _LOGGER.debug("Skipped unreadable optional PDF metadata")
-            return
-        if localized_titles:
-            output_xmp = XmpInformation.create()
-            output_xmp.dc_title = localized_titles
-            writer.xmp_metadata = output_xmp
+            if localized_titles:
+                output_xmp = XmpInformation.create()
+                output_xmp.dc_title = localized_titles
+                writer.xmp_metadata = output_xmp
+        except metadata_errors as error:
+            _LOGGER.debug(
+                "Skipped unreadable optional PDF metadata [error_type=%s]",
+                type(error).__name__,
+            )
 
     def unlock_pdf(
         self, pdf_bytes: bytes, password: str | None = None
@@ -145,19 +161,28 @@ class PdfProcessor:
 
     def _rewrite_unencrypted(self, reader: PdfReader) -> bytes:
         """Copy decrypted pages and the title into a fresh PDF."""
+        stage = "create_writer"
         try:
             from pypdf import PdfWriter
 
             output = BytesIO()
             writer = PdfWriter()
             # Copying the pages decrypts their referenced reader objects.
+            stage = "copy_pages"
             for page in reader.pages:
                 writer.add_page(page)
+            stage = "copy_metadata"
             self._copy_title(reader, writer)
+            stage = "write_output"
             writer.write(output)
             readable_pdf = output.getvalue()
+            stage = "close_writer"
             writer.close()
-        except Exception:
-            _LOGGER.warning("PDF rewrite failed [reason=pdf_rewrite_failed]")
+        except Exception as error:
+            _LOGGER.warning(
+                "PDF rewrite failed [reason=pdf_rewrite_failed stage=%s error_type=%s]",
+                stage,
+                type(error).__name__,
+            )
             raise PdfProcessingError("pdf_rewrite_failed") from None
         return readable_pdf
