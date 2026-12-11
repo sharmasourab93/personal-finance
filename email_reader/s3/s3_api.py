@@ -141,6 +141,14 @@ class S3Api:
         try:
             existing = self._client.head_object(Bucket=bucket, Key=key)
         except Exception:
+            existing = None
+
+        existing_type, existing_metadata = (
+            (existing.get("ContentType"), existing.get("Metadata", {}))
+            if isinstance(existing, Mapping)
+            else (None, None)
+        )
+        if not isinstance(existing_metadata, Mapping):
             _LOGGER.warning(
                 "S3 existing object check failed [content_type=%s "
                 "reason=s3_existing_object_check_failed]",
@@ -148,8 +156,8 @@ class S3Api:
             )
             raise StorageError("s3_existing_object_check_failed") from None
 
-        if existing.get("ContentType") != content_type or any(
-            existing.get("Metadata", {}).get(field) != value
+        if existing_type != content_type or any(
+            existing_metadata.get(field) != value
             for field, value in metadata.items()
         ):
             _LOGGER.warning(
