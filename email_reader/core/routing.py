@@ -57,11 +57,11 @@ def _pdf_stem(filename: str) -> str:
 def email_pdf_destination(
     bucket: str,
     prefix: str | None,
-    connection_id: str,
-    message_id: str,
     attachment: EmailAttachment,
+    *,
+    collision_suffix: str | None = None,
 ) -> Destination:
-    """Append a stable attachment path to the configured S3 key prefix."""
+    """Place a PDF directly under its configured statement prefix."""
     # Validate the configured prefix without changing its bytes in the key.
     if prefix is None:
         raise EmailReaderError("statement_route_not_configured")
@@ -77,17 +77,10 @@ def email_pdf_destination(
         ord(character) < 32 for character in filename
     ):
         raise EmailReaderError("invalid_attachment_filename")
-    filename = _pdf_stem(filename.translate(_FILENAME_ESCAPE)) + _PDF_EXTENSION
-
-    # Separate same-name attachments and reuse their keys on retries.
-    identity = hashlib.sha256(
-        attachment.attachment_id.encode("utf-8")
-    ).hexdigest()
-    suffix = "/".join(
-        (_component(connection_id), _component(message_id), identity, filename)
-    )
+    stem = _pdf_stem(filename.translate(_FILENAME_ESCAPE))
+    suffix = f"-{collision_suffix}" if collision_suffix else ""
     separator = "" if prefix.endswith("/") else "/"
-    key = prefix + separator + suffix
+    key = f"{prefix}{separator}{stem}{suffix}{_PDF_EXTENSION}"
     if len(key.encode("utf-8")) > _MAX_S3_KEY_BYTES:
         raise EmailReaderError("invalid_attachment_filename")
     return {"bucket": bucket, "key": key}

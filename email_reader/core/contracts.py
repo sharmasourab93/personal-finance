@@ -221,9 +221,13 @@ class DocumentStorage(Protocol):
         ...
 
     def put_pdf(
-        self, pdf_bytes: bytes, destination: Destination
+        self,
+        pdf_bytes: bytes,
+        destination: Destination,
+        *,
+        source_id: str | None = None,
     ) -> StorageResult:
-        """Store a readable PDF and report the resulting object."""
+        """Store a readable PDF, optionally requiring a matching source on reuse."""
         ...
 
     def object_exists(self, bucket: str, key: str) -> bool:

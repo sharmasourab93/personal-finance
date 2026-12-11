@@ -57,6 +57,73 @@ def multipart(levels, leaf):
     return leaf
 
 
+@pytest.mark.parametrize(
+    ("parts", "has_pdf"),
+    [
+        ([{"mimeType": "text/plain"}], False),
+        ([{"mimeType": "image/png", "filename": "logo.png"}], False),
+        ([{"mimeType": "text/plain", "filename": "pdf-notes.txt"}], False),
+        ([{"mimeType": "application/pdf; version=1.7"}], True),
+        (
+            [{"mimeType": "application/octet-stream", "filename": "Bank.PDF"}],
+            True,
+        ),
+    ],
+)
+def test_pdf_metadata_matches_the_attachment_rule_without_downloading(
+    gmail, parts, has_pdf
+):
+    reader, users = gmail
+    messages = users.messages.return_value
+    expected = message_response(
+        payload={"mimeType": "multipart/mixed", "parts": parts}
+    )
+    messages.get.return_value.execute.return_value = expected
+
+    result = reader.get_pdf_message_metadata("account", "wanted", "label-id")
+
+    assert result is (expected if has_pdf else None)
+    messages.get.assert_called_once()
+    request = messages.get.call_args.kwargs
+    assert request["format"] == "full"
+    assert "mimeType,filename" in request["fields"]
+    assert "body" not in request["fields"]
+    assert "data" not in request["fields"]
+    assert "raw" not in request["fields"]
+    messages.attachments.assert_not_called()
+
+
+def test_pdf_scan_looks_past_visible_non_pdf_and_respects_deadline(gmail):
+    reader, users = gmail
+    first_part = {"mimeType": "image/png", "filename": "inline.png"}
+    pdf = {"mimeType": "application/pdf"}
+    shallow = {
+        "mimeType": "multipart/mixed",
+        "parts": [first_part, multipart(3, {"mimeType": "multipart/mixed"})],
+    }
+    deep = {
+        "mimeType": "multipart/mixed",
+        "parts": [first_part, multipart(4, pdf)],
+    }
+    get = users.messages.return_value.get
+    get.return_value.execute.side_effect = [
+        message_response(payload=shallow),
+        message_response(payload=deep),
+    ]
+    check_time = Mock()
+
+    result = reader.get_pdf_message_metadata(
+        "account", "wanted", "label-id", check_time=check_time
+    )
+
+    assert result["has_attachments"] is True
+    assert [
+        invocation.kwargs["fields"].count("parts(")
+        for invocation in get.call_args_list
+    ] == [4, 8]
+    assert check_time.call_count == 2
+
+
 def test_message_summary_deepens_metadata_only_until_attachment_is_known(
     gmail,
 ):

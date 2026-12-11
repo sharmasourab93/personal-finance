@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from functools import partial
 from typing import TYPE_CHECKING
 
-from email_reader.core.errors import EmailReaderError
+from email_reader.core.errors import EmailReaderError, StorageError
 from email_reader.core.models import EmailIdentity, ExtractionResult
 from email_reader.core.routing import email_pdf_destination
 
@@ -174,6 +176,7 @@ class EmailExtraction:
     ) -> ExtractionResult:
         """Record successful uploads even when a later PDF fails terminally."""
         documents: list[Destination] = []
+        has_attachment: bool | None = None
 
         stage = "resolve_reader"
         try:
@@ -189,13 +192,14 @@ class EmailExtraction:
             if message.message_id != identity["message_id"]:
                 raise EmailReaderError("message_identity_mismatch")
 
+            has_attachment = bool(message.attachments)
             pdfs = [
                 attachment
                 for attachment in message.attachments
                 if attachment.is_pdf
             ]
             if not pdfs:
-                return ExtractionResult(())
+                return ExtractionResult((), has_attachment=has_attachment)
 
             # Fetch the label's settings once. Every PDF shares the same route,
             # and a message without PDFs requires no statement secret lookup.
@@ -229,9 +233,15 @@ class EmailExtraction:
                 or error.code not in _TERMINAL_DOCUMENT_ERRORS
             ):
                 raise
-            return ExtractionResult(tuple(documents), error_code=error.code)
+            return ExtractionResult(
+                tuple(documents),
+                error_code=error.code,
+                has_attachment=has_attachment,
+            )
 
-        return ExtractionResult(tuple(documents))
+        return ExtractionResult(
+            tuple(documents), has_attachment=has_attachment
+        )
 
     @staticmethod
     def _check_time(context: object) -> None:
@@ -276,12 +286,13 @@ class PdfAttachmentExporter:
 
             # Check the configured destination before reading attachment content.
             destination = email_pdf_destination(
-                self._bucket,
-                settings.s3_prefix,
-                connection_id,
-                message_id,
-                attachment,
+                self._bucket, settings.s3_prefix, attachment
             )
+            source = json.dumps(
+                (connection_id, message_id, attachment.attachment_id),
+                separators=(",", ":"),
+            )
+            source_id = hashlib.sha256(source.encode("utf-8")).hexdigest()
             stage = "read_attachment"
             content = reader.read_attachment(
                 connection_id, message_id, attachment
@@ -289,11 +300,27 @@ class PdfAttachmentExporter:
             stage = "unlock_pdf"
             unlocked = self._pdf.unlock_pdf(content, settings.password)
 
-            # Storage validates the PDF and creates the object conditionally.
-            # A retry after a failed status write can reuse matching content.
+            # The conditional write reserves the original filename for the
+            # first source. Other attachments use a stable suffix in the same folder.
             stage = "store_pdf"
             check_time()
-            self._storage.put_pdf(unlocked, destination)
+            try:
+                self._storage.put_pdf(
+                    unlocked, destination, source_id=source_id
+                )
+            except StorageError as error:
+                if error.code != "s3_object_name_conflict":
+                    raise
+                destination = email_pdf_destination(
+                    self._bucket,
+                    settings.s3_prefix,
+                    attachment,
+                    collision_suffix=source_id[:24],
+                )
+                check_time()
+                self._storage.put_pdf(
+                    unlocked, destination, source_id=source_id
+                )
         except Exception as error:
             _log_extraction_failure(stage, error)
             raise

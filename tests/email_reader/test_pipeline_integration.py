@@ -179,10 +179,79 @@ def test_stream_replays_from_failed_sequence_and_reuses_the_same_upload(
         Bucket=first_upload["Bucket"], Key=first_upload["Key"]
     )
     assert first_upload["IfNoneMatch"] == "*"
-    assert first_upload["Key"].startswith(_BANK_PREFIX)
-    assert first_upload["Key"].endswith("/Bank Statement.pdf")
+    assert first_upload["Key"] == _BANK_PREFIX + "Bank Statement.pdf"
     assert_upload_is_unlocked(first_upload)
     assert {"S": "COMPLETED"} in update_values(aws_clients)
+    assert {"BOOL": True} in update_values(aws_clients)
+
+
+def test_stream_reuses_flat_collision_key_after_failed_status_write(
+    lambda_handler, aws_clients, gmail_reads
+):
+    primary = _BANK_PREFIX + "Bank Statement.pdf"
+    objects = {}
+
+    def put_object(**request):
+        key = request["Key"]
+        assert request["IfNoneMatch"] == "*"
+        if key == primary and key not in objects:
+            # Another email already used the plain name with identical bytes.
+            objects[primary] = {
+                "ContentType": request["ContentType"],
+                "Metadata": {
+                    **request["Metadata"],
+                    "attachment-source": "other-source",
+                },
+            }
+        if key in objects:
+            raise ClientError(
+                {"Error": {"Code": "PreconditionFailed"}}, "PutObject"
+            )
+        objects[key] = {
+            "ContentType": request["ContentType"],
+            "Metadata": request["Metadata"],
+        }
+        return {}
+
+    aws_clients.s3.put_object.side_effect = put_object
+    aws_clients.s3.head_object.side_effect = lambda Bucket, Key: objects[Key]
+    aws_clients.dynamodb.update_item.side_effect = [
+        ClientError(
+            {"Error": {"Code": "ProvisionedThroughputExceededException"}},
+            "UpdateItem",
+        ),
+        {},
+    ]
+
+    event = {"Records": [stream_record()]}
+    assert lambda_handler(event, None) == {
+        "batchItemFailures": [{"itemIdentifier": "42"}]
+    }
+    assert lambda_handler(event, None) == {"batchItemFailures": []}
+
+    requests = [
+        call.kwargs for call in aws_clients.s3.put_object.call_args_list
+    ]
+    source = requests[0]["Metadata"]["attachment-source"]
+    fallback = _BANK_PREFIX + f"Bank Statement-{source[:24]}.pdf"
+    assert [request["Key"] for request in requests] == [
+        primary,
+        fallback,
+        primary,
+        fallback,
+    ]
+    assert set(objects) == {primary, fallback}
+    assert objects[primary]["Metadata"]["attachment-source"] == "other-source"
+    assert {
+        "L": [
+            {
+                "M": {
+                    "bucket": {"S": requests[1]["Bucket"]},
+                    "key": {"S": fallback},
+                }
+            }
+        ]
+    } in update_values(aws_clients)
 
 
 def test_stream_retries_when_s3_cannot_verify_an_existing_upload(
@@ -228,8 +297,7 @@ def test_structured_statement_settings_route_an_upper_case_pdf(
     )
     aws_clients.s3.put_object.assert_called_once()
     upload = aws_clients.s3.put_object.call_args.kwargs
-    assert upload["Key"].startswith(prefix + "/default/email-id/")
-    assert upload["Key"].endswith("/Card Statement.pdf")
+    assert upload["Key"] == prefix + "/Card Statement.pdf"
     assert_upload_is_unlocked(upload)
 
 
@@ -286,6 +354,7 @@ def test_wrong_pdf_password_is_terminal_and_does_not_upload(
     aws_clients.s3.put_object.assert_not_called()
     assert {"S": "FAILED"} in update_values(aws_clients)
     assert {"S": "pdf_password_invalid"} in update_values(aws_clients)
+    assert {"BOOL": True} in update_values(aws_clients)
 
 
 def test_second_attachment_terminal_error_records_the_first_upload(
@@ -311,7 +380,7 @@ def test_second_attachment_terminal_error_records_the_first_upload(
     )
     aws_clients.s3.put_object.assert_called_once()
     upload = aws_clients.s3.put_object.call_args.kwargs
-    assert upload["Key"].endswith("/Bank Statement.pdf")
+    assert upload["Key"] == _BANK_PREFIX + "Bank Statement.pdf"
     aws_clients.dynamodb.update_item.assert_called_once()
     values = update_values(aws_clients)
     assert {"S": "FAILED"} in values
@@ -336,6 +405,91 @@ def test_non_insert_records_never_fetch_registration(
     assert lambda_handler(event, None) == {"batchItemFailures": []}
     aws_clients.dynamodb.get_item.assert_not_called()
     gmail_reads.message.assert_not_called()
+
+
+def test_lambda_discovery_registers_only_pdf_metadata(
+    lambda_handler, aws_clients, monkeypatch
+):
+    monkeypatch.setenv("DYNAMODB_LABELS_TABLE_NAME", "Labels")
+    aws_clients.dynamodb.scan.return_value = {
+        "Items": [
+            {
+                "connection_id": {"S": "default"},
+                "label_id": {"S": "watched"},
+                "Label_Name": {"S": _LABEL},
+                "Processed": {"BOOL": True},
+                "max_timestamp": {"N": "2000"},
+            }
+        ],
+        "Count": 1,
+        "ScannedCount": 1,
+    }
+    aws_clients.dynamodb.put_item.return_value = {}
+    client = Mock()
+    monkeypatch.setattr(GmailReader, "get_client", Mock(return_value=client))
+    gmail_messages = client.users.return_value.messages.return_value
+    gmail_messages.list.return_value.execute.side_effect = [
+        {"messages": [{"id": "picture"}], "nextPageToken": "next"},
+        {"messages": [{"id": "statement"}]},
+    ]
+
+    def metadata(message_id, mime_type, filename, timestamp):
+        return {
+            "id": message_id,
+            "threadId": "thread",
+            "historyId": "history",
+            "labelIds": ["watched"],
+            "internalDate": timestamp,
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "headers": [{"name": "Subject", "value": "fixture"}],
+                "parts": [{"mimeType": mime_type, "filename": filename}],
+            },
+        }
+
+    gmail_messages.get.return_value.execute.side_effect = [
+        metadata("picture", "image/png", "scan.png", "4000"),
+        metadata(
+            "statement", "application/octet-stream", "statement.PDF", "3000"
+        ),
+    ]
+
+    result = lambda_handler(
+        {
+            "event_type": "EMAIL_DISCOVERY",
+            "label": _LABEL,
+            "has_attachment": True,
+        },
+        None,
+    )
+
+    assert result["labels"] == [
+        {
+            "label_id": "watched",
+            "registered": 1,
+            "skipped": 1,
+            "max_timestamp": 3000,
+        }
+    ]
+    assert [
+        request.kwargs["q"] for request in gmail_messages.list.call_args_list
+    ] == [
+        "(after:1) has:attachment",
+        "(after:1) has:attachment",
+    ]
+    assert gmail_messages.list.call_args.kwargs["pageToken"] == "next"
+    assert all(
+        "body" not in request.kwargs["fields"]
+        for request in gmail_messages.get.call_args_list
+    )
+    gmail_messages.attachments.assert_not_called()
+    aws_clients.dynamodb.put_item.assert_called_once()
+    item = aws_clients.dynamodb.put_item.call_args.kwargs["Item"]
+    assert item["message_id"] == {"S": "statement"}
+    assert item["subject"] == {"S": "fixture"}
+    assert item["has_attachment"] == {"BOOL": False}
+    assert "payload" not in item
+    aws_clients.dynamodb.update_item.assert_called_once()
 
 
 def test_discovery_integrates_gmail_pagination_and_metadata_projection():

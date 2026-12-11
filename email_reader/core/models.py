@@ -66,10 +66,12 @@ class StatementSettings:
 
 @dataclass(frozen=True)
 class ExtractionResult:
-    """Stored PDFs and an optional sanitized reason for terminal failure."""
+    """Store PDF outcomes and any attachment presence observed by extraction."""
 
     documents: tuple[Destination, ...] = field(repr=False)
     error_code: str | None = None
+    # None indicates that extraction could not inspect the message.
+    has_attachment: bool | None = None
 
     @property
     def status(self) -> Literal["COMPLETED", "NO_PDF", "FAILED"]:
@@ -132,6 +134,12 @@ class DiscoveryBatch:
     checkpoint: str = field(repr=False)
 
 
+def is_pdf_attachment(filename: str, mime_type: str) -> bool:
+    """Recognize a PDF from its declared media type or filename."""
+    media_type = mime_type.split(";", 1)[0].strip().lower()
+    return media_type == "application/pdf" or filename.lower().endswith(".pdf")
+
+
 @dataclass(frozen=True)
 class EmailAttachment:
     """Opaque provider reference plus normalized attachment descriptors."""
@@ -144,11 +152,7 @@ class EmailAttachment:
     @property
     def is_pdf(self) -> bool:
         """Recognize a PDF by its declared media type or file extension."""
-        media_type = self.mime_type.split(";", 1)[0].strip().lower()
-        return (
-            media_type == "application/pdf"
-            or self.filename.lower().endswith(".pdf")
-        )
+        return is_pdf_attachment(self.filename, self.mime_type)
 
 
 @dataclass(frozen=True)

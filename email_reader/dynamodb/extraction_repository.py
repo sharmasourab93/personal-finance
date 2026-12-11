@@ -53,13 +53,16 @@ class DynamoDBExtractionRepository:
         expected_status: str | None,
     ) -> None:
         """Save the extraction outcome if the observed status still matches."""
+        fields: dict[str, object] = {
+            "extraction_status": result.status,
+            "extraction_objects": list(result.documents),
+            "extraction_error": result.error_code,
+        }
+        if result.has_attachment is not None:
+            fields["has_attachment"] = result.has_attachment
         self._dynamodb.update_fields(
             self._table,
             identity,
-            {
-                "extraction_status": result.status,
-                "extraction_objects": list(result.documents),
-                "extraction_error": result.error_code,
-            },
+            fields,
             conditions={"extraction_status": expected_status},
         )

@@ -22,10 +22,12 @@ its legacy fallback. Extraction also uses ``EMAIL_TRANSACTIONS_STREAM_ARN``,
 ``STATEMENT_PASSWORDS_REFERENCE``, and ``EMAIL_EXTRACTION_BUCKET``.
 
 Discovery handles the ``EMAIL_DISCOVERY`` event and optionally accepts an
-exact label name. An unprocessed label is read in full. Subsequent scans
+exact label name. Pass ``"has_attachment": true`` to register only messages
+with a PDF attachment. Omit it or pass ``false`` for normal discovery.
+An unprocessed label starts without a timestamp cutoff. Subsequent scans
 revisit the timestamp boundary and use conditional inserts to preserve
-existing records. Reset a label's processed flag to backfill older messages
-tagged after the checkpoint.
+existing records. Reset a label's processed flag to revisit older messages
+after broadening a filtered scan or tagging older messages.
 
 Standalone Gmail reads are available through ``GmailReader.from_environment``
 or the ``email_reader.gmail.local`` command. The local reader takes

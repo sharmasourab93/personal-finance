@@ -111,6 +111,9 @@ def test_rejects_invalid_configuration_before_io(store, reader, invalid):
         {"label": None},
         {"label": []},
         {"label": " "},
+        {"has_attachment": None},
+        {"has_attachment": "true"},
+        {"has_attachment": 1},
     ],
 )
 def test_rejects_unsupported_selection_before_io(
@@ -123,14 +126,19 @@ def test_rejects_unsupported_selection_before_io(
     assert store.mock_calls == reader.mock_calls == []
 
 
-def test_exact_label_name_and_connection_scope(discovery, store, reader):
+@pytest.mark.parametrize("event_options", [{}, {"has_attachment": False}])
+def test_exact_label_name_and_connection_scope(
+    discovery, store, reader, event_options
+):
     store.get_items.return_value = [
         label("foreign", connection_id="other", Label_Name="Bank"),
         label("lower", Label_Name="bank"),
         label("bank", Label_Name="Bank"),
     ]
 
-    result = discovery.run({"connection_id": _CONNECTION, "label": "Bank"})
+    result = discovery.run(
+        {"connection_id": _CONNECTION, "label": "Bank", **event_options}
+    )
 
     assert result == {
         "status": "COMPLETED",
@@ -146,11 +154,57 @@ def test_exact_label_name_and_connection_scope(discovery, store, reader):
     }
     reader.iter_messages.assert_called_once()
     assert reader.iter_messages.call_args.args == (_CONNECTION, "bank")
+    assert not reader.iter_messages.call_args.kwargs.get("attachments_only")
+    reader.get_pdf_message_metadata.assert_not_called()
     assert store.insert_email.call_args.args[1]["selected_label"] == "Bank"
     assert (
         store.update_fields.call_args.kwargs["conditions"]["Label_Name"]
         == "Bank"
     )
+
+
+def test_pdf_only_discovery_keeps_checkpoint_if_candidates_do_not_qualify(
+    discovery, store, reader
+):
+    store.get_items.return_value = [label(Processed=True, max_timestamp=2000)]
+    reader.iter_messages.return_value = iter(
+        [{"id": "other-file"}, {"id": "moved"}, {"id": "deleted"}]
+    )
+    reader.get_pdf_message_metadata.side_effect = [
+        None,
+        GmailReaderError("message_label_mismatch"),
+        GmailReaderError("message_not_found"),
+    ]
+
+    result = discovery.run({"label": "bank", "has_attachment": True})
+
+    assert result["labels"] == [
+        {
+            "label_id": "bank",
+            "registered": 0,
+            "skipped": 3,
+            "max_timestamp": 2000,
+        }
+    ]
+    assert reader.iter_messages.call_args.kwargs["attachments_only"] is True
+    reader.get_message_metadata.assert_not_called()
+    store.insert_email.assert_not_called()
+    store.update_fields.assert_not_called()
+
+
+def test_pdf_metadata_failure_blocks_checkpoint_and_registration(
+    discovery, store, reader
+):
+    reader.get_pdf_message_metadata.side_effect = GmailReaderError(
+        "message_structure_too_deep"
+    )
+
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run({"label": "bank", "has_attachment": True})
+
+    assert raised.value.failures[0]["code"] == "message_structure_too_deep"
+    store.insert_email.assert_not_called()
+    store.update_fields.assert_not_called()
 
 
 def test_missing_requested_label_and_unconfigured_connection(
@@ -204,6 +258,7 @@ def test_projection_is_metadata_only_and_checkpoint_is_last(
         "received_at_local": local_time.isoformat(timespec="milliseconds"),
         "estimated_size_bytes": 128,
         "is_read": False,
+        "has_attachment": False,
         "sender": "sender@example.invalid",
         "recipient": "recipient@example.invalid",
         "subject": "Fixture statement",

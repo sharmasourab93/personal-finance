@@ -21,6 +21,7 @@ from email_reader.core.models import (
     DiscoveryBatch,
     EmailAttachment,
     EmailMessage,
+    is_pdf_attachment,
 )
 from email_reader.gmail.authentication import (
     GmailAuthenticator,
@@ -355,6 +356,24 @@ class GmailReader(EmailReader):
             missing_code="message_not_found",
         )
 
+    def get_pdf_message_metadata(
+        self,
+        connection_id: str,
+        message_id: str,
+        label_id: str,
+        *,
+        check_time: Callable[[], None] | None = None,
+    ) -> dict[str, Any] | None:
+        """Return body-free metadata when the message has a PDF attachment."""
+        metadata = self._response_metadata(
+            connection_id,
+            message_id,
+            label_id,
+            check_time=check_time,
+            pdf_only=True,
+        )
+        return metadata if metadata["has_attachments"] else None
+
     @flat_message_response("get_message")
     def get_message(
         self,
@@ -448,6 +467,7 @@ class GmailReader(EmailReader):
         label_id: str,
         *,
         check_time: Callable[[], None] | None = None,
+        pdf_only: bool = False,
     ) -> dict[str, Any]:
         """Read bounded MIME structure and omit body data at every depth."""
         if not isinstance(message_id, str) or not message_id.strip():
@@ -477,7 +497,7 @@ class GmailReader(EmailReader):
             if label_id not in label_ids:
                 raise GmailReaderError("message_label_mismatch")
             has_attachments = self._mime_attachment_presence(
-                metadata.get("payload"), depth
+                metadata.get("payload"), depth, pdf_only=pdf_only
             )
             if has_attachments is not None:
                 metadata["payload"].setdefault("headers", [])
@@ -495,7 +515,9 @@ class GmailReader(EmailReader):
         return fields
 
     @classmethod
-    def _mime_attachment_presence(cls, part: Any, depth: int) -> bool | None:
+    def _mime_attachment_presence(
+        cls, part: Any, depth: int, *, pdf_only: bool = False
+    ) -> bool | None:
         """Return None only when the projection needs a deeper read."""
         if not isinstance(part, dict):
             raise GmailReaderError("invalid_gmail_response")
@@ -522,7 +544,10 @@ class GmailReader(EmailReader):
         # File MIME types also cover unnamed binary attachments such as PDFs.
         media_type = mime_type.split(";", 1)[0].strip().lower()
         multipart = media_type.startswith("multipart/")
-        if (
+        if pdf_only:
+            if is_pdf_attachment(filename, mime_type):
+                return True
+        elif (
             filename
             or disposition == "attachment"
             or not (multipart or media_type.startswith("text/"))
@@ -535,7 +560,9 @@ class GmailReader(EmailReader):
             return None
         incomplete = False
         for child in children:
-            presence = cls._mime_attachment_presence(child, depth - 1)
+            presence = cls._mime_attachment_presence(
+                child, depth - 1, pdf_only=pdf_only
+            )
             if presence:
                 return True
             incomplete |= presence is None

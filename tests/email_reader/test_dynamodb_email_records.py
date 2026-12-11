@@ -395,20 +395,38 @@ def test_repository_rejects_invalid_table_and_status(repository):
 
 
 @pytest.mark.parametrize(
-    ("documents", "error", "status", "previous"),
+    ("documents", "error", "status", "previous", "has_attachment", "extra"),
     [
-        ((), None, "NO_PDF", None),
-        ((_DESTINATION,), None, "COMPLETED", "FAILED"),
-        ((_DESTINATION,), "pdf_password_invalid", "FAILED", None),
+        ((), None, "NO_PDF", None, False, {"has_attachment": False}),
+        ((), None, "NO_PDF", None, True, {"has_attachment": True}),
+        (
+            (_DESTINATION,),
+            None,
+            "COMPLETED",
+            "FAILED",
+            True,
+            {"has_attachment": True},
+        ),
+        (
+            (_DESTINATION,),
+            "pdf_password_invalid",
+            "FAILED",
+            None,
+            True,
+            {"has_attachment": True},
+        ),
+        ((), "message_not_found", "FAILED", "FAILED", None, {}),
     ],
 )
 def test_save_records_outcome_partial_documents_and_previous_status(
-    repository, documents, error, status, previous
+    repository, documents, error, status, previous, has_attachment, extra
 ):
     repo, backing = repository
 
     repo.save(
-        _IDENTITY, ExtractionResult(documents, error), expected_status=previous
+        _IDENTITY,
+        ExtractionResult(documents, error, has_attachment=has_attachment),
+        expected_status=previous,
     )
 
     backing.update_fields.assert_called_once_with(
@@ -418,6 +436,7 @@ def test_save_records_outcome_partial_documents_and_previous_status(
             "extraction_status": status,
             "extraction_objects": list(documents),
             "extraction_error": error,
+            **extra,
         },
         conditions={"extraction_status": previous},
     )

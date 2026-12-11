@@ -193,6 +193,7 @@ def test_extraction_uses_one_ssm_client_and_skips_password_secret_for_no_pdf(
             "extraction_status": "NO_PDF",
             "extraction_objects": [],
             "extraction_error": None,
+            "has_attachment": False,
         },
         conditions={"extraction_status": None},
     )

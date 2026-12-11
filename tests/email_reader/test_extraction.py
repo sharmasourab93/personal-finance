@@ -130,7 +130,9 @@ def test_without_pdf_saves_final_no_pdf_and_skips_secret_lookup(
     extraction.run(**_IDENTITY)
 
     ports.repository.save.assert_called_once_with(
-        _IDENTITY, ExtractionResult(()), expected_status=None
+        _IDENTITY,
+        ExtractionResult((), has_attachment=bool(attachments)),
+        expected_status=None,
     )
     assert ports.repository.save.call_args.args[1].status == "NO_PDF"
     assert (
@@ -163,7 +165,12 @@ def test_replays_failed_registration_and_uses_one_settings_lookup(
         b"second-unlocked",
         b"third-unlocked",
     ]
-    ports.storage.put_pdf.return_value = {"created": False}
+    ports.storage.put_pdf.side_effect = [
+        {"created": False},
+        StorageError("s3_object_name_conflict"),
+        {"created": False},
+        {"created": False},
+    ]
 
     extraction.run(**_IDENTITY)
 
@@ -182,22 +189,25 @@ def test_replays_failed_registration_and_uses_one_settings_lookup(
     assert [upload.args[0] for upload in uploads] == [
         b"first-unlocked",
         b"second-unlocked",
+        b"second-unlocked",
         b"third-unlocked",
     ]
-    destinations = tuple(upload.args[1] for upload in uploads)
-    keys = [destination["key"] for destination in destinations]
-    assert len(set(keys)) == 3
-    assert [key.rsplit("/", 1)[1] for key in keys] == [
-        "private-name.pdf",
-        "private-name.pdf",
-        "document.pdf",
+    assert uploads[0].args[1] == uploads[1].args[1]
+    first_id, second_id, fallback_id, third_id = [
+        upload.kwargs["source_id"] for upload in uploads
     ]
-    assert all(
-        key.startswith("private-prefix/private-account/private-message/")
-        for key in keys
-    )
+    assert len({first_id, second_id, third_id}) == 3
+    assert second_id == fallback_id
+    destinations = tuple(uploads[index].args[1] for index in (0, 2, 3))
+    assert [destination["key"] for destination in destinations] == [
+        "private-prefix/private-name.pdf",
+        f"private-prefix/private-name-{second_id[:24]}.pdf",
+        "private-prefix/document.pdf",
+    ]
     ports.repository.save.assert_called_once_with(
-        _IDENTITY, ExtractionResult(destinations), expected_status="FAILED"
+        _IDENTITY,
+        ExtractionResult(destinations, has_attachment=True),
+        expected_status="FAILED",
     )
     assert ports.repository.save.call_args.args[1].status == "COMPLETED"
 
@@ -262,7 +272,13 @@ def test_terminal_error_is_saved_with_sanitized_stage_and_outcome(
     ports.storage.put_pdf.assert_not_called()
     ports.repository.save.assert_called_once_with(
         _IDENTITY,
-        ExtractionResult((), error_code=error.code),
+        ExtractionResult(
+            (),
+            error_code=error.code,
+            has_attachment=(
+                None if stage in {"resolve_reader", "read_message"} else True
+            ),
+        ),
         expected_status=None,
     )
     diagnostic = next(
@@ -323,7 +339,11 @@ def test_incomplete_configuration_fails_before_attachment_download(
     assert ports.pdf.mock_calls == ports.storage.mock_calls == []
     ports.repository.save.assert_called_once_with(
         _IDENTITY,
-        ExtractionResult((), error_code=reason),
+        ExtractionResult(
+            (),
+            error_code=reason,
+            has_attachment=None if stage == "resolve_reader" else True,
+        ),
         expected_status=None,
     )
     diagnostic = next(
@@ -443,7 +463,9 @@ def test_invalid_pdf_filename_is_rejected_before_reading_bytes(
     ports.reader.read_attachment.assert_not_called()
     ports.repository.save.assert_called_once_with(
         _IDENTITY,
-        ExtractionResult((), "invalid_attachment_filename"),
+        ExtractionResult(
+            (), "invalid_attachment_filename", has_attachment=True
+        ),
         expected_status=None,
     )
 
@@ -482,6 +504,9 @@ def test_later_transport_failure_reuses_destinations_on_retry(
     assert uploads[:2] == uploads[2:]
     ports.repository.save.assert_called_once_with(
         _IDENTITY,
-        ExtractionResult(tuple(upload.args[1] for upload in uploads[2:])),
+        ExtractionResult(
+            tuple(upload.args[1] for upload in uploads[2:]),
+            has_attachment=True,
+        ),
         expected_status=None,
     )
