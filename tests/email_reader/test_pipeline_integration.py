@@ -1,0 +1,440 @@
+"""Exercise adapter composition with synthetic Google and AWS transports."""
+
+import importlib.util
+import json
+import logging
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, call
+
+import pytest
+from botocore.exceptions import ClientError
+from pypdf import PdfReader, PdfWriter
+
+from email_reader.core.models import EmailAttachment, EmailMessage
+from email_reader.dynamodb import EmailReaderDynamoDBApi
+from email_reader.email_discovery import EmailDiscovery
+from email_reader.gmail import GmailReader
+
+_STREAM_ARN = "arn:aws:dynamodb:ap-south-1:123456789012:table/EmailTransactions/stream/fixture"
+_LABEL = "Bank/Example/Statements"
+_BANK_PREFIX = "fixture/statements/bank/Example/"
+_PASSWORD = "fixture-password"
+_SETTINGS = {
+    "DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME": "EmailTransactions",
+    "EMAIL_TRANSACTIONS_STREAM_ARN": _STREAM_ARN,
+    "GMAIL_CONNECTION_ID": "default",
+    "STATEMENT_PASSWORDS_REFERENCE": "/fixture/statements",
+    "EMAIL_EXTRACTION_BUCKET": "fixture-bucket",
+}
+
+
+def stream_record(name="INSERT", sequence="42"):
+    return {
+        "eventSource": "aws:dynamodb",
+        "eventSourceARN": _STREAM_ARN,
+        "eventName": name,
+        "dynamodb": {
+            "Keys": {
+                "connection_id": {"S": "default"},
+                "message_id": {"S": "email-id"},
+            },
+            "SequenceNumber": sequence,
+        },
+    }
+
+
+def encrypted_pdf(password):
+    with PdfWriter() as writer, BytesIO() as output:
+        writer.add_blank_page(width=200, height=200)
+        writer.add_metadata({"/Title": "Fixture statement"})
+        writer.encrypt(password, algorithm="AES-256")
+        writer.write(output)
+        return output.getvalue()
+
+
+def email_message(filename="Bank Statement.pdf"):
+    attachment = EmailAttachment("pdf-id", filename, "application/pdf")
+    return EmailMessage("email-id", (attachment,))
+
+
+def parameter_response(settings):
+    return {"Parameter": {"Value": json.dumps(settings)}}
+
+
+@pytest.fixture(scope="module")
+def statement_pdf():
+    return encrypted_pdf(_PASSWORD)
+
+
+@pytest.fixture
+def aws_clients():
+    return SimpleNamespace(dynamodb=Mock(), s3=Mock(), ssm=Mock())
+
+
+@pytest.fixture
+def lambda_handler(aws_clients, monkeypatch):
+    session = Mock()
+    session.client.side_effect = lambda service, **kwargs: getattr(
+        aws_clients, service
+    )
+    aws_clients.dynamodb.get_item.return_value = {
+        "Item": {"selected_label": {"S": _LABEL}, "provider": {"S": "gmail"}}
+    }
+    aws_clients.dynamodb.update_item.return_value = {}
+    aws_clients.ssm.get_parameter.return_value = parameter_response(
+        {_LABEL: [_PASSWORD, _BANK_PREFIX]}
+    )
+    for key, value in _SETTINGS.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr("boto3.Session", Mock(return_value=session))
+    logger_names = (
+        "email_reader",
+        "botocore",
+        "botocore.auth",
+        "botocore.endpoint",
+        "botocore.parsers",
+    )
+    levels = {name: logging.getLogger(name).level for name in logger_names}
+    handler_path = (
+        Path(__file__).resolve().parents[2]
+        / "email_reader"
+        / "lambda_handler.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "email_reader_pipeline_test_handler", handler_path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+        yield module.lambda_handler
+    finally:
+        for name, level in levels.items():
+            logging.getLogger(name).setLevel(level)
+
+
+@pytest.fixture
+def gmail_reads(monkeypatch, statement_pdf):
+    read_message = Mock(return_value=email_message())
+    read_attachment = Mock(return_value=statement_pdf)
+    monkeypatch.setattr(GmailReader, "read_message", read_message)
+    monkeypatch.setattr(GmailReader, "read_attachment", read_attachment)
+    return SimpleNamespace(message=read_message, attachment=read_attachment)
+
+
+def update_values(aws_clients):
+    return aws_clients.dynamodb.update_item.call_args.kwargs[
+        "ExpressionAttributeValues"
+    ].values()
+
+
+def assert_upload_is_unlocked(upload):
+    pdf = PdfReader(BytesIO(upload["Body"]))
+    assert not pdf.is_encrypted
+    assert len(pdf.pages) == 1
+    assert pdf.metadata.title == "Fixture statement"
+
+
+def test_stream_replays_from_failed_sequence_and_reuses_the_same_upload(
+    lambda_handler, aws_clients, gmail_reads
+):
+    aws_clients.dynamodb.update_item.side_effect = [
+        ClientError(
+            {"Error": {"Code": "ProvisionedThroughputExceededException"}},
+            "UpdateItem",
+        ),
+        {},
+    ]
+    aws_clients.s3.put_object.side_effect = [
+        {},
+        ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject"),
+    ]
+
+    event = {
+        "Records": [
+            stream_record("MODIFY"),
+            stream_record(),
+            stream_record(sequence="43"),
+        ]
+    }
+    assert lambda_handler(event, None) == {
+        "batchItemFailures": [{"itemIdentifier": "42"}]
+    }
+    gmail_reads.message.assert_called_once_with("default", "email-id")
+
+    first_upload = aws_clients.s3.put_object.call_args.kwargs
+    aws_clients.s3.head_object.return_value = {
+        "Metadata": first_upload["Metadata"],
+        "ContentType": "application/pdf",
+    }
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": []
+    }
+
+    assert aws_clients.s3.put_object.call_count == 2
+    assert aws_clients.s3.put_object.call_args.kwargs == first_upload
+    aws_clients.s3.head_object.assert_called_once_with(
+        Bucket=first_upload["Bucket"], Key=first_upload["Key"]
+    )
+    assert first_upload["IfNoneMatch"] == "*"
+    assert first_upload["Key"].startswith(_BANK_PREFIX)
+    assert first_upload["Key"].endswith("/Bank Statement.pdf")
+    assert_upload_is_unlocked(first_upload)
+    assert {"S": "COMPLETED"} in update_values(aws_clients)
+
+
+def test_stream_retries_when_s3_cannot_verify_an_existing_upload(
+    lambda_handler, aws_clients, gmail_reads, caplog
+):
+    aws_clients.s3.put_object.side_effect = ClientError(
+        {"Error": {"Code": "PreconditionFailed"}}, "PutObject"
+    )
+    aws_clients.s3.head_object.return_value = {
+        "ContentType": "application/pdf",
+        "Metadata": None,
+        "ETag": "private-existing-etag",
+    }
+    event = {"Records": [stream_record(), stream_record(sequence="43")]}
+
+    assert lambda_handler(event, None) == {
+        "batchItemFailures": [{"itemIdentifier": "42"}]
+    }
+    gmail_reads.message.assert_called_once()
+    aws_clients.s3.put_object.assert_called_once()
+    aws_clients.s3.head_object.assert_called_once()
+    aws_clients.dynamodb.update_item.assert_not_called()
+    assert "record_index=1 records=2 stage=extract_email" in caplog.text
+    assert "s3_existing_object_check_failed" in caplog.text
+    assert "private-existing-etag" not in caplog.text
+
+
+def test_structured_statement_settings_route_an_upper_case_pdf(
+    lambda_handler, aws_clients, gmail_reads
+):
+    prefix = "custom/Fixture Cards + Co%"
+    aws_clients.ssm.get_parameter.return_value = parameter_response(
+        {_LABEL: {"password": _PASSWORD, "s3_prefix": prefix}}
+    )
+    gmail_reads.message.return_value = email_message("Card Statement.PDF")
+
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": []
+    }
+
+    aws_clients.ssm.get_parameter.assert_called_once_with(
+        Name="/fixture/statements", WithDecryption=True
+    )
+    aws_clients.s3.put_object.assert_called_once()
+    upload = aws_clients.s3.put_object.call_args.kwargs
+    assert upload["Key"].startswith(prefix + "/default/email-id/")
+    assert upload["Key"].endswith("/Card Statement.pdf")
+    assert_upload_is_unlocked(upload)
+
+
+@pytest.mark.parametrize(
+    ("label", "settings", "reason"),
+    [
+        ("Legacy/Password/Only", _PASSWORD, "statement_route_not_configured"),
+        (_LABEL, [_PASSWORD], "invalid_statement_configuration"),
+        (_LABEL, [_PASSWORD, " "], "invalid_statement_configuration"),
+        (
+            _LABEL,
+            [_PASSWORD, _BANK_PREFIX, "extra"],
+            "invalid_statement_configuration",
+        ),
+        (
+            _LABEL,
+            {"password": _PASSWORD, "s3_prefix": "statements/../Fixture/"},
+            "invalid_statement_s3_prefix",
+        ),
+    ],
+)
+def test_invalid_or_legacy_statement_settings_do_not_upload(
+    lambda_handler, aws_clients, gmail_reads, label, settings, reason
+):
+    aws_clients.dynamodb.get_item.return_value["Item"]["selected_label"] = {
+        "S": label
+    }
+    aws_clients.ssm.get_parameter.return_value = parameter_response(
+        {label: settings}
+    )
+
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": []
+    }
+
+    gmail_reads.attachment.assert_not_called()
+    aws_clients.s3.put_object.assert_not_called()
+    assert {"S": "FAILED"} in update_values(aws_clients)
+    assert {"S": reason} in update_values(aws_clients)
+
+
+def test_wrong_pdf_password_is_terminal_and_does_not_upload(
+    lambda_handler, aws_clients, gmail_reads
+):
+    aws_clients.ssm.get_parameter.return_value = parameter_response(
+        {_LABEL: {"password": "incorrect-password", "s3_prefix": _BANK_PREFIX}}
+    )
+
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": []
+    }
+
+    gmail_reads.attachment.assert_called_once()
+    aws_clients.s3.put_object.assert_not_called()
+    assert {"S": "FAILED"} in update_values(aws_clients)
+    assert {"S": "pdf_password_invalid"} in update_values(aws_clients)
+
+
+def test_second_attachment_terminal_error_records_the_first_upload(
+    lambda_handler, aws_clients, gmail_reads, statement_pdf
+):
+    second = EmailAttachment(
+        "second-pdf", "Other statement.pdf", "application/pdf"
+    )
+    gmail_reads.message.return_value = EmailMessage(
+        "email-id", (email_message().attachments[0], second)
+    )
+    gmail_reads.attachment.side_effect = [
+        statement_pdf,
+        encrypted_pdf("different-password"),
+    ]
+
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": []
+    }
+
+    aws_clients.ssm.get_parameter.assert_called_once_with(
+        Name="/fixture/statements", WithDecryption=True
+    )
+    aws_clients.s3.put_object.assert_called_once()
+    upload = aws_clients.s3.put_object.call_args.kwargs
+    assert upload["Key"].endswith("/Bank Statement.pdf")
+    aws_clients.dynamodb.update_item.assert_called_once()
+    values = update_values(aws_clients)
+    assert {"S": "FAILED"} in values
+    assert {"S": "pdf_password_invalid"} in values
+    assert {
+        "L": [
+            {
+                "M": {
+                    "bucket": {"S": upload["Bucket"]},
+                    "key": {"S": upload["Key"]},
+                }
+            }
+        ]
+    } in values
+
+
+def test_non_insert_records_never_fetch_registration(
+    lambda_handler, aws_clients, gmail_reads
+):
+    event = {"Records": [stream_record("MODIFY"), stream_record("REMOVE")]}
+
+    assert lambda_handler(event, None) == {"batchItemFailures": []}
+    aws_clients.dynamodb.get_item.assert_not_called()
+    gmail_reads.message.assert_not_called()
+
+
+def test_discovery_integrates_gmail_pagination_and_metadata_projection():
+    store = Mock(spec_set=EmailReaderDynamoDBApi)
+    store.insert_email.return_value = True
+    store.get_items.return_value = [
+        {
+            "label_id": "bank",
+            "Label_Name": "Bank",
+            "Processed": False,
+            "connection_id": "account",
+        },
+        {
+            "label_id": "foreign",
+            "Label_Name": "Bank",
+            "connection_id": "other",
+        },
+    ]
+    client = Mock()
+    messages = client.users.return_value.messages.return_value
+    messages.list.side_effect = [
+        Mock(
+            execute=Mock(
+                return_value={
+                    "messages": [{"id": "m1"}],
+                    "nextPageToken": "p2",
+                }
+            )
+        ),
+        Mock(execute=Mock(return_value={"messages": [{"id": "m2"}]})),
+    ]
+    messages.get.side_effect = [
+        Mock(
+            execute=Mock(
+                return_value={
+                    "id": identifier,
+                    "threadId": "thread",
+                    "historyId": "100",
+                    "labelIds": ["bank"],
+                    "internalDate": timestamp,
+                    "payload": {
+                        "body": {"data": "never persist payload bytes"}
+                    },
+                }
+            )
+        )
+        for identifier, timestamp in (("m1", "3000"), ("m2", "2000"))
+    ]
+    discovery = EmailDiscovery(
+        dynamodb=store,
+        reader=GmailReader(Mock(get_client=Mock(return_value=client))),
+        labels_table="Labels",
+        transactions_table="EmailTransactions",
+        connection_id="account",
+    )
+
+    result = discovery.run({})
+
+    assert result["labels"] == [
+        {
+            "label_id": "bank",
+            "registered": 2,
+            "skipped": 0,
+            "max_timestamp": 3000,
+        }
+    ]
+    list_parameters = {
+        "userId": "me",
+        "labelIds": ["bank"],
+        "maxResults": 500,
+        "includeSpamTrash": True,
+    }
+    assert messages.list.call_args_list == [
+        call(**list_parameters),
+        call(**list_parameters, pageToken="p2"),
+    ]
+    assert [read.kwargs["format"] for read in messages.get.call_args_list] == [
+        "metadata",
+        "metadata",
+    ]
+    assert [read.kwargs["id"] for read in messages.get.call_args_list] == [
+        "m1",
+        "m2",
+    ]
+    assert [
+        registration.args[0]
+        for registration in store.insert_email.call_args_list
+    ] == ["EmailTransactions", "EmailTransactions"]
+    assert all(
+        "payload" not in registration.args[1]
+        for registration in store.insert_email.call_args_list
+    )
+    store.update_fields.assert_called_once_with(
+        "Labels",
+        {"connection_id": "account", "label_id": "bank"},
+        {"Processed": True, "max_timestamp": 3000},
+        conditions={
+            "Label_Name": "Bank",
+            "Processed": False,
+            "max_timestamp": None,
+        },
+    )

@@ -1,0 +1,305 @@
+﻿"""Unit tests for reading and rewriting statement PDFs in memory."""
+
+from io import BytesIO
+from unittest.mock import Mock
+
+import pytest
+from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PdfReadError
+from pypdf.generic import DecodedStreamObject
+from pypdf.xmp import XmpInformation
+
+from email_reader.core.errors import PdfProcessingError
+from email_reader.pdf_processor import PdfProcessor
+
+_PASSWORD = "sensitive-synthetic-password"
+_TITLE = "Synthetic statement title"
+_LOCALIZED_TITLES = {"x-default": _TITLE, "en-IN": "Synthetic localized title"}
+_PAGE_CONTENT = b"q 1 0 0 1 0 0 cm Q\n"
+_PARSER_SECRET = "sensitive-synthetic-parser-detail"
+
+
+@pytest.fixture
+def processor():
+    return PdfProcessor()
+
+
+@pytest.fixture
+def make_pdf():
+    def create(*, algorithm=None, pages=2, title=True, with_content=True):
+        with PdfWriter() as writer:
+            for index in range(pages):
+                page = writer.add_blank_page(width=200 + index, height=300)
+                if with_content:
+                    stream = DecodedStreamObject()
+                    stream.set_data(_PAGE_CONTENT)
+                    page.replace_contents(stream)
+            if title:
+                writer.add_metadata({"/Title": _TITLE})
+                xmp = XmpInformation.create()
+                xmp.dc_title = _LOCALIZED_TITLES
+                writer.xmp_metadata = xmp
+            if algorithm:
+                writer.encrypt(_PASSWORD, algorithm=algorithm)
+            output = BytesIO()
+            writer.write(output)
+            return output.getvalue()
+
+    return create
+
+
+def test_unencrypted_pdf_is_validated_and_returned_byte_for_byte(
+    processor, make_pdf
+):
+    document = make_pdf()
+
+    assert processor.is_encrypted(document) is False
+    assert processor.validate_pdf(document) is None
+    assert processor.unlock_pdf(document, "unused-password") is document
+
+
+@pytest.mark.parametrize("algorithm", ["AES-256", "RC4-128"])
+def test_unlock_rewrites_real_pdf_and_preserves_pages_text_stream_and_titles(
+    processor, make_pdf, algorithm, caplog
+):
+    encrypted = make_pdf(algorithm=algorithm)
+    caplog.set_level("DEBUG", logger="email_reader.pdf_processor")
+
+    assert processor.is_encrypted(encrypted) is True
+    unlocked = processor.unlock_pdf(encrypted, _PASSWORD)
+
+    assert unlocked != encrypted
+    assert processor.is_encrypted(unlocked) is False
+    assert processor.validate_pdf(unlocked) is None
+    reader = PdfReader(BytesIO(unlocked), strict=True)
+    assert len(reader.pages) == 2
+    assert [page.mediabox.width for page in reader.pages] == [200, 201]
+    assert [page.get_contents().get_data() for page in reader.pages] == [
+        _PAGE_CONTENT,
+        _PAGE_CONTENT,
+    ]
+    assert reader.metadata.title == _TITLE
+    assert reader.xmp_metadata.dc_title == _LOCALIZED_TITLES
+    assert "Rewrote and validated decrypted PDF" in caplog.text
+    assert _PASSWORD not in caplog.text
+    assert _TITLE not in caplog.text
+
+
+def test_titleless_encrypted_pdf_rewrites_without_inventing_title(
+    processor, make_pdf
+):
+    unlocked = processor.unlock_pdf(
+        make_pdf(algorithm="AES-256", title=False), _PASSWORD
+    )
+    reader = PdfReader(BytesIO(unlocked), strict=True)
+
+    assert reader.metadata.title is None
+    assert reader.xmp_metadata is None
+    assert len(reader.pages) == 2
+
+
+@pytest.mark.parametrize(
+    ("password", "expected"),
+    [
+        (None, "pdf_password_unavailable"),
+        ("", "pdf_password_unavailable"),
+        (b"bytes-are-not-a-password", "pdf_password_unavailable"),
+        ("sensitive-wrong-password", "pdf_password_invalid"),
+    ],
+)
+def test_wrong_or_missing_password_is_classified_without_logging_it(
+    processor, make_pdf, caplog, password, expected
+):
+    encrypted = make_pdf(algorithm="AES-256")
+
+    with pytest.raises(PdfProcessingError) as caught:
+        processor.unlock_pdf(encrypted, password)
+
+    assert caught.value.code == expected
+    assert expected in caplog.text
+    assert "sensitive-wrong-password" not in str(caught.value) + caplog.text
+    assert _PASSWORD not in str(caught.value) + caplog.text
+
+
+def test_validation_rejects_encrypted_document(processor, make_pdf):
+    with pytest.raises(PdfProcessingError) as caught:
+        processor.validate_pdf(make_pdf(algorithm="AES-256"))
+
+    assert caught.value.code == "encrypted_pdf_rejected"
+
+
+@pytest.mark.parametrize(
+    "entry_point", ["is_encrypted", "validate_pdf", "unlock_pdf"]
+)
+@pytest.mark.parametrize(
+    "document",
+    [
+        b"",
+        None,
+        "string",
+        bytearray(b"bytes"),
+        b"sensitive-synthetic-parser-detail",
+    ],
+)
+def test_invalid_pdf_input_is_rejected_without_parser_details(
+    processor, caplog, entry_point, document
+):
+    with pytest.raises(PdfProcessingError) as caught:
+        getattr(processor, entry_point)(document)
+
+    assert caught.value.code == "invalid_pdf"
+    assert _PARSER_SECRET not in str(caught.value) + caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.parametrize("entry_point", ["validate_pdf", "unlock_pdf"])
+def test_pdf_with_zero_pages_fails_validation(
+    processor, make_pdf, entry_point
+):
+    with pytest.raises(PdfProcessingError) as caught:
+        getattr(processor, entry_point)(make_pdf(pages=0))
+
+    assert caught.value.code == "empty_pdf"
+
+
+def test_pdf_dependency_import_error_is_classified(
+    processor, monkeypatch, caplog
+):
+    monkeypatch.delattr("pypdf.PdfReader")
+
+    with pytest.raises(PdfProcessingError) as caught:
+        processor.validate_pdf(b"not read")
+
+    assert caught.value.code == "pdf_library_unavailable"
+    assert "pdf_library_unavailable" in caplog.text
+
+
+@pytest.mark.parametrize("failing_attribute", ["get_data", "operations"])
+def test_corrupt_lazy_page_content_has_safe_error(
+    processor, monkeypatch, caplog, failing_attribute
+):
+    if failing_attribute == "get_data":
+        contents = Mock()
+        contents.get_data.side_effect = PdfReadError(_PARSER_SECRET)
+    else:
+
+        class BrokenOperations:
+            def get_data(self):
+                return b"content"
+
+            @property
+            def operations(self):
+                raise PdfReadError(_PARSER_SECRET)
+
+        contents = BrokenOperations()
+    page = Mock()
+    page.get_contents.return_value = contents
+    monkeypatch.setattr(
+        "pypdf.PdfReader",
+        Mock(return_value=Mock(is_encrypted=False, pages=[page])),
+    )
+
+    with pytest.raises(PdfProcessingError) as caught:
+        processor.validate_pdf(b"synthetic")
+
+    assert caught.value.code == "unreadable_pdf"
+    assert "unreadable_pdf" in caplog.text
+    assert _PARSER_SECRET not in str(caught.value) + caplog.text
+
+
+def test_pdf_decrypt_exception_is_sanitized(processor, monkeypatch, caplog):
+    reader = Mock(is_encrypted=True)
+    reader.decrypt.side_effect = PdfReadError(_PARSER_SECRET)
+    monkeypatch.setattr("pypdf.PdfReader", Mock(return_value=reader))
+
+    with pytest.raises(PdfProcessingError) as caught:
+        processor.unlock_pdf(b"synthetic", _PASSWORD)
+
+    assert caught.value.code == "pdf_decryption_failed"
+    assert "pdf_decryption_failed" in caplog.text
+    assert _PASSWORD not in str(caught.value) + caplog.text
+    assert _PARSER_SECRET not in str(caught.value) + caplog.text
+
+
+def test_output_writer_failure_is_sanitized(
+    processor, make_pdf, monkeypatch, caplog
+):
+    encrypted = make_pdf(algorithm="AES-256")
+    writer = Mock()
+    writer.write.side_effect = OSError(_PARSER_SECRET)
+    monkeypatch.setattr("pypdf.PdfWriter", Mock(return_value=writer))
+
+    with pytest.raises(PdfProcessingError) as caught:
+        processor.unlock_pdf(encrypted, _PASSWORD)
+
+    assert caught.value.code == "pdf_rewrite_failed"
+    assert "pdf_rewrite_failed" in caplog.text
+    assert _PARSER_SECRET not in str(caught.value) + caplog.text
+
+
+def test_unreadable_optional_xmp_does_not_prevent_page_recovery(
+    processor, make_pdf, monkeypatch, caplog
+):
+    encrypted = make_pdf(algorithm="AES-256")
+    caplog.set_level("DEBUG", logger="email_reader.pdf_processor")
+
+    def broken_xmp(_):
+        raise PdfReadError(_PARSER_SECRET)
+
+    with monkeypatch.context() as local:
+        local.setattr(PdfReader, "xmp_metadata", property(broken_xmp))
+        unlocked = processor.unlock_pdf(encrypted, _PASSWORD)
+
+    reader = PdfReader(BytesIO(unlocked), strict=True)
+    assert len(reader.pages) == 2
+    assert reader.metadata.title == _TITLE
+    assert reader.xmp_metadata is None
+    assert "Skipped unreadable optional PDF metadata" in caplog.text
+    assert _PARSER_SECRET not in caplog.text
+
+
+def test_rewritten_bytes_are_reopened_and_validated(
+    processor, make_pdf, monkeypatch, caplog
+):
+    encrypted = make_pdf(algorithm="AES-256")
+    writer = Mock()
+    writer.write.return_value = None
+    monkeypatch.setattr("pypdf.PdfWriter", Mock(return_value=writer))
+
+    with pytest.raises(PdfProcessingError) as caught:
+        processor.unlock_pdf(encrypted, _PASSWORD)
+
+    assert caught.value.code == "invalid_pdf"
+    writer.write.assert_called_once()
+    assert "PDF input rejected" in caplog.text
+
+
+def test_blank_page_without_content_stream_is_valid(processor, make_pdf):
+    document = make_pdf(pages=1, with_content=False)
+    assert (
+        PdfReader(BytesIO(document), strict=True).pages[0].get_contents()
+        is None
+    )
+
+    assert processor.validate_pdf(document) is None
+    assert processor.unlock_pdf(document) is document
+
+
+def test_unreadable_encryption_flag_is_sanitized(
+    processor, monkeypatch, caplog
+):
+    class BrokenEncryptionFlag:
+        @property
+        def is_encrypted(self):
+            raise PdfReadError(_PARSER_SECRET)
+
+    monkeypatch.setattr(
+        "pypdf.PdfReader", Mock(return_value=BrokenEncryptionFlag())
+    )
+
+    with pytest.raises(PdfProcessingError) as caught:
+        processor.is_encrypted(b"synthetic")
+
+    assert caught.value.code == "invalid_pdf"
+    assert "PDF encryption check failed" in caplog.text
+    assert _PARSER_SECRET not in str(caught.value) + caplog.text

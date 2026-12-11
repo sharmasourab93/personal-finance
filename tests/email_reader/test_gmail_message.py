@@ -1,0 +1,494 @@
+"""Cover Gmail MIME extraction and the flat metadata response contract."""
+
+import base64
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, call
+
+import pytest
+
+from email_reader.core.errors import EmailReaderError, GmailReaderError
+from email_reader.core.models import EmailAttachment
+from email_reader.gmail import GmailReader, flat_message_response
+
+
+@pytest.fixture
+def gmail():
+    users = Mock()
+    provider = Mock()
+    provider.get_client.return_value.users.return_value = users
+    return GmailReader(provider), users
+
+
+def message_response(message_id="wanted", *, labels=None, payload=None):
+    return {
+        "id": message_id,
+        "threadId": "thread",
+        "historyId": "history",
+        "labelIds": ["label-id", "UNREAD"] if labels is None else labels,
+        "internalDate": "1234",
+        "sizeEstimate": 0,
+        "payload": (
+            {"mimeType": "text/plain", "headers": []}
+            if payload is None
+            else payload
+        ),
+    }
+
+
+def test_get_message_metadata_requests_only_the_documented_projection(gmail):
+    reader, users = gmail
+    get = users.messages.return_value.get
+    expected = message_response()
+    get.return_value.execute.return_value = expected
+
+    assert reader.get_message_metadata("account", "wanted") is expected
+    get.assert_called_once_with(
+        userId="me",
+        id="wanted",
+        format="metadata",
+        metadataHeaders=["From", "To", "Subject", "Date", "Message-ID"],
+        fields="id,threadId,labelIds,historyId,internalDate,sizeEstimate,payload/headers",
+    )
+
+
+def multipart(levels, leaf):
+    for _ in range(levels):
+        leaf = {"mimeType": "multipart/mixed", "parts": [leaf]}
+    return leaf
+
+
+def test_message_summary_deepens_metadata_only_until_attachment_is_known(
+    gmail,
+):
+    reader, users = gmail
+    users.labels.return_value.list.return_value.execute.return_value = {
+        "labels": [{"name": "Statements", "id": "label-id"}]
+    }
+    payload = multipart(5, {"mimeType": "application/pdf"})
+    payload["headers"] = [
+        {"name": "FROM", "value": "synthetic-sender"},
+        {"name": "Subject", "value": "Synthetic subject"},
+    ]
+    get = users.messages.return_value.get
+    get.return_value.execute.side_effect = [
+        message_response(payload=payload),
+        message_response(payload=payload),
+    ]
+
+    result = reader.get_message(
+        "account", "wanted", label="Statements", user_id="test-user"
+    )
+
+    assert result["message_id"] == "wanted"
+    assert result["label"] == "Statements"
+    assert result["sender"] == "synthetic-sender"
+    assert result["subject"] == "Synthetic subject"
+    assert result["has_attachments"] is True
+    assert result["is_read"] is False
+    assert [
+        entry.kwargs["fields"].count("parts(") for entry in get.call_args_list
+    ] == [4, 8]
+    assert all(
+        entry.kwargs["format"] == "full"
+        and "body" not in entry.kwargs["fields"]
+        for entry in get.call_args_list
+    )
+
+
+@pytest.mark.parametrize(
+    ("metadata", "reason"),
+    [
+        ({"id": "other"}, "message_identity_mismatch"),
+        (
+            {"id": "wanted", "labelIds": ["different"]},
+            "message_label_mismatch",
+        ),
+        ({"id": "wanted", "labelIds": [0]}, "invalid_gmail_response"),
+        (
+            {
+                "id": "wanted",
+                "labelIds": ["label-id"],
+                "payload": {"mimeType": "text/plain", "headers": None},
+            },
+            "invalid_gmail_response",
+        ),
+        (
+            {
+                "id": "wanted",
+                "labelIds": ["label-id"],
+                "payload": {"mimeType": "multipart/mixed", "parts": None},
+            },
+            "invalid_gmail_response",
+        ),
+        (
+            {
+                "id": "wanted",
+                "labelIds": ["label-id"],
+                "payload": multipart(34, {"mimeType": "text/plain"}),
+            },
+            "message_structure_too_deep",
+        ),
+    ],
+)
+def test_summary_rejects_mismatches_malformed_tree_and_excessive_depth(
+    gmail, metadata, reason
+):
+    reader, users = gmail
+    users.labels.return_value.list.return_value.execute.return_value = {
+        "labels": [{"name": "Statements", "id": "label-id"}],
+    }
+    get = users.messages.return_value.get
+    get.return_value.execute.return_value = metadata
+
+    with pytest.raises(GmailReaderError) as error:
+        reader.get_message("account", "wanted", label="Statements")
+
+    assert error.value.code == reason
+    if reason == "message_structure_too_deep":
+        assert [
+            entry.kwargs["fields"].count("parts(")
+            for entry in get.call_args_list
+        ] == [4, 8, 16, 32]
+    else:
+        assert get.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("payload", "has_attachment"),
+    [
+        ({"mimeType": "text/plain"}, False),
+        ({"mimeType": "text/plain", "filename": "named.txt"}, True),
+        (
+            {
+                "mimeType": "text/plain",
+                "headers": [
+                    {
+                        "name": "Content-Disposition",
+                        "value": "attachment; filename=text.txt",
+                    }
+                ],
+            },
+            True,
+        ),
+        ({"mimeType": "image/png"}, True),
+        (
+            {
+                "mimeType": "multipart/mixed",
+                "parts": [{"mimeType": "text/plain"}],
+            },
+            False,
+        ),
+    ],
+)
+def test_summary_detects_attachments_without_retrieving_contents(
+    gmail, payload, has_attachment
+):
+    reader, users = gmail
+    users.labels.return_value.list.return_value.execute.return_value = {
+        "labels": [{"name": "Statements", "id": "label-id"}],
+    }
+    users.messages.return_value.get.return_value.execute.return_value = (
+        message_response(payload=payload)
+    )
+    result = reader.get_message("account", "wanted", label="Statements")
+    assert result["has_attachments"] is has_attachment
+    assert "payload" not in result
+
+
+def test_get_list_deduplicates_and_rechecks_requested_conditions(gmail):
+    reader, users = gmail
+    users.labels.return_value.list.return_value.execute.return_value = {
+        "labels": [{"name": "Statements", "id": "label-id"}],
+    }
+    messages = users.messages.return_value
+    messages.list.return_value.execute.return_value = {
+        "messages": [
+            {"id": "read"},
+            {"id": "attachment-free"},
+            {"id": "wanted"},
+            {"id": "wanted"},
+            {"id": "moved"},
+        ]
+    }
+    pdf = {"mimeType": "application/pdf"}
+    messages.get.return_value.execute.side_effect = [
+        message_response("read", labels=["label-id"], payload=pdf),
+        message_response("attachment-free"),
+        message_response("wanted", payload=pdf),
+        message_response("moved", labels=["other"], payload=pdf),
+    ]
+
+    result = reader.get_list(
+        "account",
+        "Statements",
+        user_id="test-user",
+        attachments_only=True,
+        unread_only=True,
+    )
+
+    assert [item["message_id"] for item in result] == ["wanted"]
+    assert result[0]["method"] == "get_list"
+    assert [entry.kwargs["id"] for entry in messages.get.call_args_list] == [
+        "read",
+        "attachment-free",
+        "wanted",
+        "moved",
+    ]
+
+
+def test_extracts_remote_and_inline_parts_in_mime_preorder(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    raw_inline = b"\xfb\xef"
+    encoded_inline = base64.urlsafe_b64encode(raw_inline).decode().rstrip("=")
+    messages.get.return_value.execute.return_value = {
+        "payload": {
+            "mimeType": "multipart/mixed",
+            "parts": [
+                {"mimeType": "text/plain", "body": {"data": "c2tpcA"}},
+                {
+                    "mimeType": "multipart/mixed",
+                    "parts": [
+                        {
+                            "mimeType": "application/pdf",
+                            "body": {"data": encoded_inline},
+                        },
+                        {
+                            "mimeType": "image/png",
+                            "filename": "logo.png",
+                            "partId": "remote",
+                            "body": {"attachmentId": "provider-attachment"},
+                        },
+                    ],
+                },
+            ],
+        },
+    }
+    download = messages.attachments.return_value.get
+    download.return_value.execute.return_value = {"data": "cGRm"}
+
+    message = reader.read_message("account", "wanted")
+    inline, remote = message.attachments
+
+    assert message.message_id == "wanted"
+    assert (inline.attachment_id, inline.filename, inline.mime_type) == (
+        "0.1.0",
+        "document.pdf",
+        "application/pdf",
+    )
+    assert (remote.attachment_id, remote.filename, remote.mime_type) == (
+        "remote",
+        "logo.png",
+        "image/png",
+    )
+    assert "provider-attachment" not in repr(remote)
+    assert reader.read_attachment("account", "wanted", inline) == raw_inline
+    download.assert_not_called()
+    assert reader.read_attachment("account", "wanted", remote) == b"pdf"
+    download.assert_called_once_with(
+        userId="me", messageId="wanted", id="provider-attachment"
+    )
+    messages.get.assert_called_once_with(
+        userId="me", id="wanted", format="full"
+    )
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {},
+        {"payload": None},
+        {"payload": {"filename": ["not-a-filename"]}},
+        {"payload": {"body": None}},
+        {"payload": {"parts": [False]}},
+    ],
+)
+def test_malformed_mime_is_a_typed_error(gmail, malformed):
+    reader, users = gmail
+    users.messages.return_value.get.return_value.execute.return_value = (
+        malformed
+    )
+    with pytest.raises(GmailReaderError) as error:
+        reader.read_message("account", "wanted")
+    assert error.value.code == "invalid_gmail_response"
+
+
+@pytest.mark.parametrize(
+    ("reference", "reason"),
+    [
+        (None, "invalid_attachment_reference"),
+        ({"attachment_id": 4}, "invalid_attachment_reference"),
+        ({}, "invalid_attachment_encoding"),
+        ({"data": 4}, "invalid_attachment_encoding"),
+        ({"data": "a"}, "invalid_attachment_encoding"),
+        ({"data": "ab#@"}, "invalid_attachment_encoding"),
+        ({"data": "\u2603"}, "invalid_attachment_encoding"),
+    ],
+)
+def test_rejects_invalid_attachment_references_and_base64_before_network(
+    gmail, reference, reason
+):
+    reader, users = gmail
+    attachment = EmailAttachment(
+        "piece", "doc.pdf", "application/pdf", reference
+    )
+    with pytest.raises(GmailReaderError) as error:
+        reader.read_attachment("account", "wanted", attachment)
+    assert error.value.code == reason
+    assert not users.mock_calls
+
+
+@pytest.fixture
+def format_message():
+    @flat_message_response("get_message")
+    def format_one(connection_id, label, raw, *, user_id="default-user"):
+        return raw
+
+    return format_one
+
+
+def test_flat_response_normalizes_fields_and_reuses_bound_defaults(
+    format_message,
+):
+    raw = message_response()
+    raw["has_attachments"] = True
+    raw["payload"]["headers"] = [
+        {"name": "From", "value": "sender"},
+        {"name": "to", "value": "recipient"},
+        {"name": "Subject", "value": "original"},
+        {"name": "SUBJECT", "value": "last header"},
+        {"name": "Date", "value": "message date"},
+        {"name": "Message-ID", "value": "message id"},
+    ]
+    raw["payload"]["body"] = {"data": "synthetic content"}
+    before = datetime.now(timezone.utc)
+    result = format_message("account", "Statements", raw)
+    processed = datetime.fromisoformat(result.pop("processed_timestamp"))
+    assert (
+        before - timedelta(milliseconds=1)
+        <= processed
+        <= datetime.now(timezone.utc)
+    )
+    expected_date = datetime(1970, 1, 1, 0, 0, 1, 234000, tzinfo=timezone.utc)
+    assert result == {
+        "method": "get_message",
+        "user_id": "default-user",
+        "connection_id": "account",
+        "label": "Statements",
+        "message_id": "wanted",
+        "thread_id": "thread",
+        "gmail_history_id": "history",
+        "received_at_utc": "1970-01-01T00:00:01.234+00:00",
+        "received_at_local": expected_date.astimezone().isoformat(
+            timespec="milliseconds"
+        ),
+        "internal_date_ms": 1234,
+        "sender": "sender",
+        "recipient": "recipient",
+        "subject": "last header",
+        "header_date": "message date",
+        "rfc_message_id": "message id",
+        "label_ids": ["label-id", "UNREAD"],
+        "estimated_size_bytes": 0,
+        "is_read": False,
+        "has_attachments": True,
+    }
+    result["label_ids"].append("changed")
+    assert raw["labelIds"] == ["label-id", "UNREAD"]
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid", "reason"),
+    [
+        ("id", " ", "invalid_gmail_response"),
+        ("threadId", 1, "invalid_gmail_response"),
+        ("historyId", "", "invalid_gmail_response"),
+        ("labelIds", [" "], "invalid_gmail_response"),
+        ("labelIds", "label-id", "invalid_gmail_response"),
+        ("has_attachments", 1, "invalid_gmail_response"),
+        ("sizeEstimate", -1, "invalid_gmail_response"),
+        ("sizeEstimate", False, "invalid_gmail_response"),
+        ("internalDate", True, "invalid_message_timestamp"),
+        ("internalDate", "1.2", "invalid_message_timestamp"),
+        ("internalDate", 10**100, "invalid_message_timestamp"),
+        ("payload", {"headers": [None]}, "invalid_gmail_response"),
+        (
+            "payload",
+            {"headers": [{"name": "", "value": "text"}]},
+            "invalid_gmail_response",
+        ),
+    ],
+)
+def test_flat_response_rejects_malformed_provider_data(
+    format_message, field, invalid, reason
+):
+    raw = {**message_response(), "has_attachments": False, field: invalid}
+    with pytest.raises(EmailReaderError) as error:
+        format_message("account", "Statements", raw)
+    assert error.value.code == reason
+
+
+def test_flat_decorator_checks_signature_and_context_before_calling():
+    read = Mock()
+
+    @flat_message_response("get_list")
+    def format_list(connection_id, label, *, user_id="default-user"):
+        return read()
+
+    for args in [("account",), ("account", " "), (None, "Statements")]:
+        with pytest.raises(EmailReaderError) as error:
+            format_list(*args)
+        assert error.value.code == "invalid_response_context"
+    read.assert_not_called()
+
+    raw = {**message_response(), "has_attachments": False}
+    read.side_effect = [[], [raw, raw], "invalid list"]
+    assert format_list("account", "Statements") == []
+    first, second = format_list("account", "Statements")
+    assert first["method"] == second["method"] == "get_list"
+    assert first["processed_timestamp"] == second["processed_timestamp"]
+    with pytest.raises(EmailReaderError) as result_error:
+        format_list("account", "Statements")
+    assert result_error.value.code == "invalid_gmail_response"
+    assert read.call_args_list == [call(), call(), call()]
+
+
+def test_summary_requires_message_id_before_resolving_label(gmail):
+    reader, users = gmail
+    with pytest.raises(GmailReaderError) as error:
+        reader.get_message("account", " ", label="Statements")
+    assert error.value.code == "invalid_message_id"
+    assert not users.mock_calls
+
+
+def test_get_list_rejects_non_callable_deadline_before_provider_call(gmail):
+    reader, users = gmail
+    with pytest.raises(GmailReaderError) as error:
+        reader.get_list("account", "Statements", check_time=False)
+    assert error.value.code == "invalid_message_query"
+    assert not users.mock_calls
+
+
+def test_get_list_rechecks_exclusion_for_attachments_added_after_listing(
+    gmail,
+):
+    reader, users = gmail
+    users.labels.return_value.list.return_value.execute.return_value = {
+        "labels": [{"name": "Statements", "id": "label-id"}],
+    }
+    messages = users.messages.return_value
+    messages.list.return_value.execute.return_value = {
+        "messages": [{"id": "new-attachment"}, {"id": "text-only"}],
+    }
+    messages.get.return_value.execute.side_effect = [
+        message_response(
+            "new-attachment", payload={"mimeType": "application/pdf"}
+        ),
+        message_response("text-only"),
+    ]
+    assert [
+        item["message_id"]
+        for item in reader.get_list(
+            "account", "Statements", exclude_attachments=True
+        )
+    ] == ["text-only"]
