@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+from boto3.dynamodb.types import Binary
+
 from email_reader.core.errors import (
     DynamoDBConditionFailedError,
     DynamoDBError,
@@ -14,6 +16,23 @@ from email_reader.core.errors import (
 from email_reader.dynamodb.dynamodb_api import DynamoDBApi
 
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _scan_cursor_identity(
+    key: Mapping[str, Any],
+) -> frozenset[tuple[str, Any]]:
+    """Compare decoded key values independently of attribute order."""
+    components = []
+    for name, value in key.items():
+        if isinstance(value, Binary):
+            value = value.value
+        if isinstance(value, bytearray):
+            value = bytes(value)
+        components.append((name, value))
+    try:
+        return frozenset(components)
+    except TypeError:
+        raise DynamoDBError("dynamodb_invalid_response") from None
 
 
 class EmailReaderDynamoDBApi:
@@ -201,6 +220,7 @@ class EmailReaderDynamoDBApi:
     ) -> Iterator[dict[str, Any]]:
         """Yield items from all pages, optionally projecting one field."""
         start_key = None
+        seen_keys: set[frozenset[tuple[str, Any]]] = set()
         projection = None if field_name is None else "#timestamp"
         names = None if field_name is None else {"#timestamp": field_name}
         while True:
@@ -215,6 +235,10 @@ class EmailReaderDynamoDBApi:
             start_key = page["last_evaluated_key"]
             if start_key is None:
                 return
+            cursor = _scan_cursor_identity(start_key)
+            if cursor in seen_keys:
+                raise DynamoDBError("dynamodb_invalid_pagination")
+            seen_keys.add(cursor)
 
     def _label_key(self, connection_id: str, label_id: str) -> dict[str, str]:
         """Build the composite key shared by label operations."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
 from typing import Any
 
@@ -13,6 +14,8 @@ from email_reader.core.models import (
     SecretReference,
     StatementSettings,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SsmParameterSecretResolver:
@@ -57,6 +60,7 @@ class SsmParameterSecretResolver:
             name = self._environment.get(name)
             if not isinstance(name, str) or not name:
                 raise EmailReaderError("ssm_reference_not_configured")
+        logger.debug("Resolving SSM secret [reference_type=%s]", kind)
         return retrieve(name)
 
     def _resolve_parameter(self, name: str) -> Mapping[str, Any]:
@@ -66,7 +70,11 @@ class SsmParameterSecretResolver:
             response = self._client.get_parameter(
                 Name=name, WithDecryption=True
             )
-        except Exception:
+        except Exception as error:
+            logger.warning(
+                "SSM get_parameter failed [error_type=%s]",
+                type(error).__name__,
+            )
             raise EmailReaderError("ssm_parameter_unavailable") from None
         parameter = (
             response.get("Parameter")
@@ -115,7 +123,11 @@ class SsmParameterSecretResolver:
                 request["NextToken"] = token
             try:
                 response = self._client.get_parameters_by_path(**request)
-            except Exception:
+            except Exception as error:
+                logger.warning(
+                    "SSM get_parameters_by_path failed [error_type=%s]",
+                    type(error).__name__,
+                )
                 raise EmailReaderError("ssm_parameters_unavailable") from None
             if not isinstance(response, Mapping):
                 raise EmailReaderError("invalid_ssm_response")

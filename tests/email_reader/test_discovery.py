@@ -1,0 +1,587 @@
+"""Unit tests for metadata projection and per-label discovery checkpoints."""
+
+from datetime import datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import Mock, call
+
+import pytest
+
+from email_reader.core.errors import (
+    DiscoveryError,
+    DynamoDBConditionFailedError,
+    DynamoDBError,
+    EmailReaderError,
+    GmailReaderError,
+)
+from email_reader.dynamodb import EmailReaderDynamoDBApi
+from email_reader.email_discovery import EmailDiscovery
+from email_reader.gmail import GmailReader
+
+_CONNECTION = "fixture-account"
+_LABELS_TABLE = "fixture-labels"
+_TRANSACTIONS_TABLE = "fixture-transactions"
+
+
+def label(label_id="bank", **extra):
+    row = {
+        "connection_id": _CONNECTION,
+        "label_id": label_id,
+        "Label_Name": label_id,
+    }
+    return row | extra
+
+
+def message(message_id="message-1", timestamp="3000", *label_ids):
+    return {
+        "id": message_id,
+        "threadId": "fixture-thread",
+        "historyId": "100",
+        "labelIds": list(label_ids) or ["bank"],
+        "internalDate": timestamp,
+        "sizeEstimate": 128,
+        "payload": {
+            "headers": [
+                {"name": "fRoM", "value": "sender@example.invalid"},
+                {"name": "tO", "value": "recipient@example.invalid"},
+                {"name": "Subject", "value": "Fixture statement"},
+                {"name": "DATE", "value": "fixture date"},
+                {"name": "Message-ID", "value": "<fixture@example.invalid>"},
+            ],
+            "body": {"data": "fixture bytes that must not be stored"},
+        },
+    }
+
+
+@pytest.fixture
+def store():
+    store = Mock(spec_set=EmailReaderDynamoDBApi)
+    store.get_items.return_value = [label()]
+    store.insert_email.return_value = True
+    return store
+
+
+@pytest.fixture
+def reader():
+    reader = Mock(spec_set=GmailReader)
+    reader.iter_messages.return_value = iter([{"id": "message-1"}])
+    reader.get_message_metadata.return_value = message()
+    return reader
+
+
+@pytest.fixture
+def discovery(store, reader):
+    return build_discovery(store, reader)
+
+
+def build_discovery(store, reader, **overrides):
+    settings = {
+        "labels_table": _LABELS_TABLE,
+        "transactions_table": _TRANSACTIONS_TABLE,
+        "connection_id": _CONNECTION,
+    }
+    return EmailDiscovery(
+        dynamodb=store, reader=reader, **(settings | overrides)
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"labels_table": ""},
+        {"labels_table": _TRANSACTIONS_TABLE},
+        {"transactions_table": None},
+        {"connection_id": " "},
+    ],
+)
+def test_rejects_invalid_configuration_before_io(store, reader, invalid):
+    with pytest.raises(EmailReaderError) as raised:
+        build_discovery(store, reader, **invalid)
+
+    assert raised.value.code == "invalid_discovery_configuration"
+    assert store.mock_calls == reader.mock_calls == []
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"connection_id": "other"},
+        {"connection_ids": [_CONNECTION]},
+        {"labels": ["bank"]},
+        {"label": None},
+        {"label": []},
+        {"label": " "},
+    ],
+)
+def test_rejects_unsupported_selection_before_io(
+    discovery, store, reader, event
+):
+    with pytest.raises(EmailReaderError) as raised:
+        discovery.run(event)
+
+    assert raised.value.code == "invalid_discovery_selection"
+    assert store.mock_calls == reader.mock_calls == []
+
+
+def test_exact_label_name_and_connection_scope(discovery, store, reader):
+    store.get_items.return_value = [
+        label("foreign", connection_id="other", Label_Name="Bank"),
+        label("lower", Label_Name="bank"),
+        label("bank", Label_Name="Bank"),
+    ]
+
+    result = discovery.run({"connection_id": _CONNECTION, "label": "Bank"})
+
+    assert result == {
+        "status": "COMPLETED",
+        "connection_id": _CONNECTION,
+        "labels": [
+            {
+                "label_id": "bank",
+                "registered": 1,
+                "skipped": 0,
+                "max_timestamp": 3000,
+            }
+        ],
+    }
+    reader.iter_messages.assert_called_once()
+    assert reader.iter_messages.call_args.args == (_CONNECTION, "bank")
+    assert store.insert_email.call_args.args[1]["selected_label"] == "Bank"
+    assert (
+        store.update_fields.call_args.kwargs["conditions"]["Label_Name"]
+        == "Bank"
+    )
+
+
+def test_missing_requested_label_and_unconfigured_connection(
+    discovery, store, reader
+):
+    store.get_items.return_value = [label(connection_id="another-account")]
+
+    with pytest.raises(EmailReaderError) as raised:
+        discovery.run({"label": "bank"})
+    assert raised.value.code == "label_not_configured"
+    assert discovery.run({}) == {
+        "status": "COMPLETED",
+        "connection_id": _CONNECTION,
+        "labels": [],
+    }
+    assert reader.mock_calls == []
+    store.update_fields.assert_not_called()
+
+
+def test_projection_is_metadata_only_and_checkpoint_is_last(
+    discovery, store, reader
+):
+    reader.get_message_metadata.return_value = message(
+        "message-1", 3000, "bank", "UNREAD"
+    )
+    result = discovery.run({})
+
+    assert result["labels"][0]["max_timestamp"] == 3000
+    reader.get_message_metadata.assert_called_once_with(
+        _CONNECTION, "message-1"
+    )
+    table, stored = store.insert_email.call_args.args
+    assert table == _TRANSACTIONS_TABLE
+    instant = "1970-01-01T00:00:03.000+00:00"
+    local_time = datetime.fromisoformat(instant).astimezone()
+    processed = datetime.fromisoformat(stored["processed_timestamp"])
+    assert processed.utcoffset() == timedelta(0)
+    assert processed > datetime.fromisoformat(instant)
+    assert stored == {
+        "connection_id": _CONNECTION,
+        "message_id": "message-1",
+        "provider": "gmail",
+        "label_id": "bank",
+        "selected_label": "bank",
+        "label_ids": ["bank", "UNREAD"],
+        "thread_id": "fixture-thread",
+        "gmail_history_id": "100",
+        "internal_date_ms": 3000,
+        "received_at": instant,
+        "received_at_utc": instant,
+        "received_at_local": local_time.isoformat(timespec="milliseconds"),
+        "estimated_size_bytes": 128,
+        "is_read": False,
+        "sender": "sender@example.invalid",
+        "recipient": "recipient@example.invalid",
+        "subject": "Fixture statement",
+        "header_date": "fixture date",
+        "rfc_message_id": "<fixture@example.invalid>",
+        "processed_timestamp": stored["processed_timestamp"],
+    }
+    assert store.method_calls == [
+        call.get_items(_LABELS_TABLE),
+        call.insert_email(_TRANSACTIONS_TABLE, stored),
+        call.update_fields(
+            _LABELS_TABLE,
+            {"connection_id": _CONNECTION, "label_id": "bank"},
+            {"Processed": True, "max_timestamp": 3000},
+            conditions={
+                "Label_Name": "bank",
+                "Processed": None,
+                "max_timestamp": None,
+            },
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "cutoff", [2001, Decimal("2001"), "2001", "1970-01-01T01:00:02.001+01:00"]
+)
+def test_incremental_boundary_retains_duplicates_but_ignores_old_missing_and_moved(
+    discovery, store, reader, cutoff
+):
+    store.get_items.return_value = [
+        label(Processed=True, max_timestamp=cutoff)
+    ]
+    reader.iter_messages.return_value = iter(
+        {"id": identifier}
+        for identifier in ("old", "boundary", "new", "moved", "deleted")
+    )
+    reader.get_message_metadata.side_effect = [
+        message("old", 2000),
+        message("boundary", 2001),
+        message("new", 2500),
+        message("moved", 3000, "another-label"),
+        GmailReaderError("message_not_found"),
+    ]
+    store.insert_email.side_effect = [True, False]
+
+    result = discovery.run({})
+
+    assert reader.iter_messages.call_args.kwargs["query"] == "after:1"
+    assert [
+        item.args[1]["message_id"]
+        for item in store.insert_email.call_args_list
+    ] == [
+        "boundary",
+        "new",
+    ]
+    assert result["labels"] == [
+        {
+            "label_id": "bank",
+            "registered": 1,
+            "skipped": 4,
+            "max_timestamp": 2500,
+        },
+    ]
+    assert store.update_fields.call_args.args[2]["max_timestamp"] == 2500
+    assert (
+        store.update_fields.call_args.kwargs["conditions"]["max_timestamp"]
+        == cutoff
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "expected_query", "returned_checkpoint", "expected_fields"),
+    [
+        (label(), None, None, {"Processed": True}),
+        (
+            label(Processed=False, max_timestamp=9999),
+            None,
+            None,
+            {"Processed": True, "max_timestamp": 0},
+        ),
+        (label(Processed=True, max_timestamp=9999), "after:8", 9999, None),
+        (label(Processed=True, max_timestamp=1), None, 1, None),
+        (label(Processed=True, max_timestamp=0), None, None, None),
+    ],
+    ids=[
+        "new-label",
+        "reset-backfill",
+        "unchanged",
+        "subsecond",
+        "zero-sentinel",
+    ],
+)
+def test_empty_scan_preserves_or_clears_checkpoint(
+    discovery,
+    store,
+    reader,
+    record,
+    expected_query,
+    returned_checkpoint,
+    expected_fields,
+):
+    store.get_items.return_value = [record]
+    reader.iter_messages.return_value = iter(())
+
+    result = discovery.run({})
+
+    assert reader.iter_messages.call_args.kwargs["query"] == expected_query
+    assert result["labels"][0]["max_timestamp"] == returned_checkpoint
+    store.insert_email.assert_not_called()
+    if expected_fields is None:
+        store.update_fields.assert_not_called()
+    else:
+        store.update_fields.assert_called_once_with(
+            _LABELS_TABLE,
+            {"connection_id": _CONNECTION, "label_id": "bank"},
+            expected_fields,
+            conditions={
+                "Label_Name": "bank",
+                "Processed": record.get("Processed"),
+                "max_timestamp": record.get("max_timestamp"),
+            },
+        )
+
+
+@pytest.mark.parametrize(
+    ("invalid", "reason"),
+    [
+        ({"label_id": None}, "invalid_label_configuration"),
+        ({"Label_Name": " "}, "invalid_label_configuration"),
+        ({"Processed": 1}, "invalid_label_configuration"),
+        ({"max_timestamp": None}, "invalid_label_configuration"),
+        ({"max_timestamp": Decimal("3.5")}, "invalid_message_timestamp"),
+    ],
+)
+def test_invalid_label_never_queries_provider(
+    discovery, store, reader, invalid, reason
+):
+    store.get_items.return_value = [label() | invalid]
+
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run({})
+
+    assert raised.value.failures == [
+        {
+            "connection_id": _CONNECTION,
+            "label_id": invalid.get("label_id", "bank") or "",
+            "code": reason,
+        }
+    ]
+    assert reader.mock_calls == []
+    store.update_fields.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("invalid", "reason"),
+    [
+        ({"id": "another-message"}, "message_identity_mismatch"),
+        ({"labelIds": "bank"}, "invalid_gmail_response"),
+        ({"labelIds": ["bank", ""]}, "invalid_gmail_response"),
+        ({"threadId": ""}, "invalid_gmail_response"),
+        ({"historyId": None}, "invalid_gmail_response"),
+        ({"sizeEstimate": -1}, "invalid_gmail_response"),
+        ({"sizeEstimate": True}, "invalid_gmail_response"),
+        ({"payload": "body"}, "invalid_gmail_response"),
+        ({"payload": {"headers": {}}}, "invalid_gmail_response"),
+        (
+            {"payload": {"headers": [{"name": "From", "value": 1}]}},
+            "invalid_gmail_response",
+        ),
+        ({"internalDate": True}, "invalid_message_timestamp"),
+        ({"internalDate": Decimal("NaN")}, "invalid_message_timestamp"),
+        ({"internalDate": "2026-01-01T00:00:00"}, "invalid_message_timestamp"),
+        ({"internalDate": "invalid"}, "invalid_message_timestamp"),
+        ({"internalDate": 10**30}, "invalid_message_timestamp"),
+    ],
+)
+def test_bad_metadata_is_not_registered_or_checkpointed(
+    discovery, store, reader, invalid, reason
+):
+    reader.get_message_metadata.return_value = message() | invalid
+
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run({})
+
+    assert raised.value.failures[0]["code"] == reason
+    store.insert_email.assert_not_called()
+    store.update_fields.assert_not_called()
+
+
+def test_stale_label_checkpoint_reports_conflict(discovery, store, reader):
+    reader.iter_messages.return_value = iter(())
+    store.update_fields.side_effect = DynamoDBConditionFailedError()
+
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run({})
+
+    assert raised.value.failures[0]["code"] == "dynamodb_condition_failed"
+    store.insert_email.assert_not_called()
+
+
+def test_throttled_insert_leaves_its_checkpoint_uncommitted_and_continues(
+    discovery, store, reader
+):
+    store.get_items.return_value = [label("bank"), label("cards")]
+    reader.iter_messages.side_effect = [
+        iter([{"id": "bank"}]),
+        iter([{"id": "cards"}]),
+    ]
+    reader.get_message_metadata.side_effect = [
+        message("bank", 2000, "bank"),
+        message("cards", 3000, "cards"),
+    ]
+    store.insert_email.side_effect = [
+        DynamoDBError("dynamodb_throttled"),
+        True,
+    ]
+
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run({})
+
+    assert raised.value.failures == [
+        {
+            "connection_id": _CONNECTION,
+            "label_id": "bank",
+            "code": "dynamodb_throttled",
+        }
+    ]
+    store.update_fields.assert_called_once()
+    assert store.update_fields.call_args.args[1]["label_id"] == "cards"
+
+
+@pytest.mark.parametrize(
+    ("remaining", "expected_reads", "expected_writes", "stage"),
+    [
+        ([9999], 0, 0, "load_labels"),
+        ([10000, 9999], 0, 0, "prepare_label"),
+        ([10000, 10000, 9999], 0, 0, "read_message_metadata"),
+        ([10000, 10000, 10000, 9999], 1, 0, "register_email"),
+        ([10000, 10000, 10000, 10000, 9999], 1, 1, "update_checkpoint"),
+    ],
+)
+def test_deadline_reserves_time_before_reads_writes_and_checkpoints(
+    discovery,
+    store,
+    reader,
+    caplog,
+    remaining,
+    expected_reads,
+    expected_writes,
+    stage,
+):
+    context = SimpleNamespace(
+        get_remaining_time_in_millis=Mock(side_effect=remaining)
+    )
+
+    with pytest.raises(EmailReaderError) as raised:
+        discovery.run({}, context)
+
+    actual_code = (
+        raised.value.failures[0]["code"]
+        if isinstance(raised.value, DiscoveryError)
+        else raised.value.code
+    )
+    assert actual_code == "insufficient_execution_time"
+    assert reader.get_message_metadata.call_count == expected_reads
+    assert store.insert_email.call_count == expected_writes
+    store.update_fields.assert_not_called()
+    error_record = next(
+        row for row in caplog.records if row.event == "stage_failed"
+    )
+    assert error_record.stage == stage
+
+
+def test_provider_errors_are_attributed_without_private_log_data(
+    discovery, store, reader, caplog
+):
+    reason = "gmail_access_denied_or_rate_limited"
+    store.get_items.return_value = [
+        label(f"private-{value}") for value in ("empty", "page", "metadata")
+    ]
+
+    def fail_on_consumption():
+        yield from ()
+        raise GmailReaderError(reason)
+
+    reader.iter_messages.side_effect = [
+        iter(()),
+        fail_on_consumption(),
+        iter([{"id": "private-message"}]),
+    ]
+    reader.get_message_metadata.side_effect = GmailReaderError(reason)
+
+    with caplog.at_level("INFO", logger="email_reader.email_discovery"):
+        with pytest.raises(DiscoveryError) as raised:
+            discovery.run({"event_type": "EMAIL_DISCOVERY"})
+
+    assert [failure["label_id"] for failure in raised.value.failures] == [
+        "private-page",
+        "private-metadata",
+    ]
+    store.update_fields.assert_called_once()
+    assert [
+        (record.stage, record.label_index, record.reason)
+        for record in caplog.records
+        if record.event == "stage_failed"
+    ] == [("list_messages", 2, reason), ("read_message_metadata", 3, reason)]
+    summary = caplog.records[-1]
+    assert (summary.completed_labels, summary.failed_labels) == (1, 2)
+    assert "private-" not in repr([vars(record) for record in caplog.records])
+
+
+def test_unexpected_store_error_keeps_exception_identity_and_sanitizes_logs(
+    discovery, store, reader, caplog
+):
+    error = RuntimeError("private-credential")
+    store.get_items.side_effect = error
+
+    with pytest.raises(RuntimeError) as raised:
+        discovery.run({})
+
+    assert raised.value is error
+    assert reader.mock_calls == []
+    assert caplog.records[-1].stage == "load_labels"
+    assert caplog.records[-1].reason == "RuntimeError"
+    assert "private-credential" not in repr(vars(caplog.records[-1]))
+
+
+def test_late_page_failure_retries_from_the_previous_checkpoint(
+    discovery, store, reader
+):
+    store.get_items.return_value = [label(Processed=True, max_timestamp=1000)]
+
+    def failing_page_sequence():
+        yield {"id": "first"}
+        raise GmailReaderError("gmail_temporarily_unavailable")
+
+    reader.iter_messages.side_effect = [
+        failing_page_sequence(),
+        iter([{"id": "first"}, {"id": "second"}]),
+    ]
+    reader.get_message_metadata.side_effect = [
+        message("first", 2000),
+        message("first", 2000),
+        message("second", 3000),
+    ]
+    store.insert_email.side_effect = [True, False, True]
+
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run({})
+
+    assert raised.value.failures[0]["code"] == "gmail_temporarily_unavailable"
+    store.insert_email.assert_called_once()
+    store.update_fields.assert_not_called()
+
+    result = discovery.run({})
+
+    assert [
+        operation.kwargs["query"]
+        for operation in reader.iter_messages.call_args_list
+    ] == [
+        "after:0",
+        "after:0",
+    ]
+    assert result["labels"] == [
+        {
+            "label_id": "bank",
+            "registered": 1,
+            "skipped": 1,
+            "max_timestamp": 3000,
+        }
+    ]
+    store.update_fields.assert_called_once_with(
+        _LABELS_TABLE,
+        {"connection_id": _CONNECTION, "label_id": "bank"},
+        {"Processed": True, "max_timestamp": 3000},
+        conditions={
+            "Label_Name": "bank",
+            "Processed": True,
+            "max_timestamp": 1000,
+        },
+    )

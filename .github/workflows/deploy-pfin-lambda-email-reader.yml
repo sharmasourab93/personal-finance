@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Build Linux Lambda ZIP
+      - name: Build Linux Lambda and dependency layer ZIPs
         shell: bash
         run: bash .github/scripts/build-email-reader-lambda.sh
 
@@ -53,7 +53,7 @@ jobs:
         run: |
           aws cloudformation validate-template --template-body "file://${TEMPLATE_FILE}"
 
-      - name: Upload ZIP and deploy stack
+      - name: Upload ZIPs and deploy stack
         shell: bash
         run: |
           set -euo pipefail
@@ -64,14 +64,18 @@ jobs:
             exit 1
           fi
           echo "::add-mask::$bucket"
-          code_key="lambda-artifacts/email-reader/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.zip"
+          artifact_key="lambda-artifacts/email-reader/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          code_key="$artifact_key.zip"
+          dependencies_key="$artifact_key-dependencies.zip"
           aws s3 cp "$RUNNER_TEMP/email-reader-lambda.zip" "s3://$bucket/$code_key" --only-show-errors
+          aws s3 cp "$RUNNER_TEMP/email-reader-dependencies.zip" "s3://$bucket/$dependencies_key" --only-show-errors
 
           aws cloudformation deploy \
             --stack-name "$STACK_NAME" \
             --template-file "$TEMPLATE_FILE" \
             --capabilities CAPABILITY_IAM \
             --parameter-overrides EnvironmentName=dev "CodeBucket=$bucket" "CodeKey=$code_key" \
+              "DependenciesKey=$dependencies_key" ReservedConcurrentExecutions=0 \
             --tags Project=personal-finance Environment=dev \
             --no-fail-on-empty-changeset
 

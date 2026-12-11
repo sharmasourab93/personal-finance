@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Any, TypedDict
 
@@ -18,6 +19,8 @@ from email_reader.core.errors import (
     DynamoDBError,
 )
 from email_reader.dynamodb.attribute_codec import DynamoDBAttributeCodec
+
+_LOGGER = logging.getLogger(__name__)
 
 # Map known service codes to fixed diagnostics without retaining AWS messages.
 _SERVICE_ERROR_CODES = {
@@ -333,6 +336,9 @@ class DynamoDBApi:
                 details.get("Code") if isinstance(details, Mapping) else None
             )
             if service_code == "ConditionalCheckFailedException":
+                _LOGGER.debug(
+                    "DynamoDB write condition failed [operation=%s]", operation
+                )
                 raise DynamoDBConditionFailedError() from None
             code = (
                 _SERVICE_ERROR_CODES.get(
@@ -341,18 +347,25 @@ class DynamoDBApi:
                 if isinstance(service_code, str)
                 else "dynamodb_request_failed"
             )
-            raise DynamoDBError(code) from None
         except ParamValidationError:
-            raise DynamoDBError("dynamodb_invalid_request") from None
+            code = "dynamodb_invalid_request"
         except NoCredentialsError, PartialCredentialsError:
-            raise DynamoDBError("dynamodb_credentials_unavailable") from None
+            code = "dynamodb_credentials_unavailable"
         except BotoCoreError:
-            raise DynamoDBError("dynamodb_transport_failed") from None
+            code = "dynamodb_transport_failed"
         except Exception:
-            raise DynamoDBError("dynamodb_request_failed") from None
-        if not isinstance(response, Mapping):
-            raise DynamoDBError("dynamodb_invalid_response")
-        return response
+            code = "dynamodb_request_failed"
+        else:
+            if isinstance(response, Mapping):
+                _LOGGER.debug(
+                    "DynamoDB request completed [operation=%s]", operation
+                )
+                return response
+            code = "dynamodb_invalid_response"
+        _LOGGER.warning(
+            "DynamoDB request failed [operation=%s reason=%s]", operation, code
+        )
+        raise DynamoDBError(code) from None
 
 
 __all__ = [

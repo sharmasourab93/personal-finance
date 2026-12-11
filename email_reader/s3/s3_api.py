@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -12,6 +13,7 @@ from email_reader.core.contracts import PdfValidator
 from email_reader.core.errors import StorageError
 from email_reader.core.models import Destination, StorageResult
 
+_LOGGER = logging.getLogger(__name__)
 _MAX_PUT_ATTEMPTS = 3
 _CONFLICT_RETRY_DELAY_SECONDS = 0.1
 
@@ -61,6 +63,7 @@ class S3Api:
         except Exception as error:
             if self._error_code(error) in {"404", "NoSuchKey", "NotFound"}:
                 return False
+            _LOGGER.warning("S3 object check failed [reason=s3_head_failed]")
             raise StorageError("s3_head_failed") from None
         return True
 
@@ -88,12 +91,19 @@ class S3Api:
                     Metadata=metadata,
                     IfNoneMatch="*",
                 )
+                _LOGGER.debug(
+                    "S3 object created [content_type=%s]", content_type
+                )
                 return {"bucket": bucket, "key": key, "created": True}
             except Exception as error:
                 code = self._error_code(error)
                 if code in {"412", "PreconditionFailed"}:
                     self._verify_existing_object(
                         bucket, key, content_type, metadata
+                    )
+                    _LOGGER.debug(
+                        "S3 matching object reused [content_type=%s]",
+                        content_type,
                     )
                     return {"bucket": bucket, "key": key, "created": False}
 
@@ -102,8 +112,21 @@ class S3Api:
                     code in {"409", "ConditionalRequestConflict"}
                     and attempt < _MAX_PUT_ATTEMPTS - 1
                 ):
+                    _LOGGER.warning(
+                        "Retrying S3 write conflict [content_type=%s "
+                        "attempt=%d max_attempts=%d]",
+                        content_type,
+                        attempt + 1,
+                        _MAX_PUT_ATTEMPTS,
+                    )
                     time.sleep(_CONFLICT_RETRY_DELAY_SECONDS * 2**attempt)
                     continue
+                _LOGGER.warning(
+                    "S3 upload failed [content_type=%s attempt=%d "
+                    "reason=s3_upload_failed]",
+                    content_type,
+                    attempt + 1,
+                )
                 raise StorageError("s3_upload_failed") from None
         raise StorageError("s3_upload_failed")
 
@@ -118,12 +141,30 @@ class S3Api:
         try:
             existing = self._client.head_object(Bucket=bucket, Key=key)
         except Exception:
+            existing = None
+
+        existing_type, existing_metadata = (
+            (existing.get("ContentType"), existing.get("Metadata", {}))
+            if isinstance(existing, Mapping)
+            else (None, None)
+        )
+        if not isinstance(existing_metadata, Mapping):
+            _LOGGER.warning(
+                "S3 existing object check failed [content_type=%s "
+                "reason=s3_existing_object_check_failed]",
+                content_type,
+            )
             raise StorageError("s3_existing_object_check_failed") from None
 
-        if existing.get("ContentType") != content_type or any(
-            existing.get("Metadata", {}).get(field) != value
+        if existing_type != content_type or any(
+            existing_metadata.get(field) != value
             for field, value in metadata.items()
         ):
+            _LOGGER.warning(
+                "S3 existing object did not match [content_type=%s "
+                "reason=s3_object_conflict]",
+                content_type,
+            )
             raise StorageError("s3_object_conflict") from None
 
     def put_metadata(
