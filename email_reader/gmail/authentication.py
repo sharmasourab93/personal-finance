@@ -11,9 +11,12 @@ import logging
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Protocol
 
 from email_reader.core.errors import AuthenticationError, EmailReaderError
+
+_LOGGER = logging.getLogger(__name__)
 
 GMAIL_SCOPES = ("https://www.googleapis.com/auth/gmail.readonly",)
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -302,6 +305,10 @@ class GmailAuthenticator:
             from google.oauth2.credentials import Credentials
             from googleapiclient.discovery import build
         except ImportError:
+            _LOGGER.error(
+                "Gmail client initialization failed "
+                "[reason=gmail_dependencies_unavailable]"
+            )
             raise AuthenticationError(
                 "gmail_dependencies_unavailable"
             ) from None
@@ -315,6 +322,10 @@ class GmailAuthenticator:
                 client_id=credentials.client_id,
                 client_secret=credentials.client_secret,
                 scopes=GMAIL_SCOPES,
+            )
+            # The same credential instance handles refreshes during reads.
+            oauth_credentials.refresh = partial(
+                _refresh_with_logging, oauth_credentials.refresh
             )
             oauth_credentials.refresh(Request())
         except RefreshError as error:
@@ -333,9 +344,33 @@ class GmailAuthenticator:
                 cache_discovery=False,
             )
         except Exception:
+            _LOGGER.error(
+                "Gmail client initialization failed "
+                "[reason=gmail_client_initialization_failed]"
+            )
             raise AuthenticationError(
                 "gmail_client_initialization_failed"
             ) from None
+
+
+def _refresh_with_logging(refresh: Callable[[Any], Any], request: Any) -> Any:
+    """Log direct and transport-driven refreshes while preserving SDK errors."""
+    from google.auth.exceptions import RefreshError, TransportError
+
+    _LOGGER.debug("Gmail token refresh started")
+    try:
+        result = refresh(request)
+    except Exception as error:
+        if isinstance(error, RefreshError):
+            reason = _refresh_failure_code(error)
+        elif isinstance(error, TransportError):
+            reason = "oauth_transport_failed"
+        else:
+            reason = "oauth_refresh_failed"
+        _LOGGER.warning("Gmail token refresh failed [reason=%s]", reason)
+        raise
+    _LOGGER.info("Gmail token refresh completed")
+    return result
 
 
 def _refresh_failure_code(error: Exception) -> str:

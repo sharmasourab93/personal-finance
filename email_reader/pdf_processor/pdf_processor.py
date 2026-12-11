@@ -11,6 +11,8 @@ from email_reader.core.errors import PdfProcessingError
 if TYPE_CHECKING:
     from pypdf import PdfReader, PdfWriter
 
+_LOGGER = logging.getLogger(__name__)
+
 # Malformed parser objects may contain document snippets. Application callers
 # report our fixed failure codes instead of third-party diagnostics.
 _library_logger = logging.getLogger("pypdf")
@@ -25,14 +27,21 @@ class PdfProcessor:
     def _reader(pdf_bytes: bytes) -> PdfReader:
         """Open nonempty bytes in the strict parser and guard its errors."""
         if not isinstance(pdf_bytes, bytes) or not pdf_bytes:
+            _LOGGER.warning("PDF input rejected [reason=invalid_pdf]")
             raise PdfProcessingError("invalid_pdf")
         try:
             from pypdf import PdfReader
         except ImportError:
+            _LOGGER.error(
+                "PDF parser unavailable [reason=pdf_library_unavailable]"
+            )
             raise PdfProcessingError("pdf_library_unavailable") from None
         try:
             return PdfReader(BytesIO(pdf_bytes), strict=True)
         except Exception:
+            _LOGGER.warning(
+                "PDF parser could not open document [reason=invalid_pdf]"
+            )
             raise PdfProcessingError("invalid_pdf") from None
 
     @staticmethod
@@ -49,9 +58,15 @@ class PdfProcessor:
                 if contents is not None:
                     contents.get_data()
                     _ = contents.operations
-        except PdfProcessingError:
+        except PdfProcessingError as error:
+            _LOGGER.warning(
+                "PDF page validation failed [reason=%s]", error.code
+            )
             raise
         except Exception:
+            _LOGGER.warning(
+                "PDF page validation failed [reason=unreadable_pdf]"
+            )
             raise PdfProcessingError("unreadable_pdf") from None
 
     def is_encrypted(self, pdf_bytes: bytes) -> bool:
@@ -61,12 +76,16 @@ class PdfProcessor:
         try:
             return bool(reader.is_encrypted)
         except Exception:
+            _LOGGER.warning("PDF encryption check failed [reason=invalid_pdf]")
             raise PdfProcessingError("invalid_pdf") from None
 
     def validate_pdf(self, pdf_bytes: bytes) -> None:
         """Require an unencrypted PDF with readable pages."""
         reader = self._reader(pdf_bytes)
         if reader.is_encrypted:
+            _LOGGER.warning(
+                "PDF validation failed [reason=encrypted_pdf_rejected]"
+            )
             raise PdfProcessingError("encrypted_pdf_rejected")
         self._validate_pages(reader)
 
@@ -88,6 +107,7 @@ class PdfProcessor:
                 source_xmp.dc_title if source_xmp is not None else None
             )
         except LimitReachedError, PdfReadError:
+            _LOGGER.debug("Skipped unreadable optional PDF metadata")
             return
         if localized_titles:
             output_xmp = XmpInformation.create()
@@ -103,18 +123,24 @@ class PdfProcessor:
             self._validate_pages(reader)
             return pdf_bytes
         if not isinstance(password, str) or not password:
+            _LOGGER.warning(
+                "PDF unlock failed [reason=pdf_password_unavailable]"
+            )
             raise PdfProcessingError("pdf_password_unavailable")
         try:
             unlocked = reader.decrypt(password)
         except Exception:
+            _LOGGER.warning("PDF unlock failed [reason=pdf_decryption_failed]")
             raise PdfProcessingError("pdf_decryption_failed") from None
         if not unlocked:
+            _LOGGER.warning("PDF unlock failed [reason=pdf_password_invalid]")
             raise PdfProcessingError("pdf_password_invalid")
 
         self._validate_pages(reader)
         readable_pdf = self._rewrite_unencrypted(reader)
         # Reopen the rewritten bytes to confirm the output is usable.
         self.validate_pdf(readable_pdf)
+        _LOGGER.debug("Rewrote and validated decrypted PDF")
         return readable_pdf
 
     def _rewrite_unencrypted(self, reader: PdfReader) -> bytes:
@@ -132,5 +158,6 @@ class PdfProcessor:
             readable_pdf = output.getvalue()
             writer.close()
         except Exception:
+            _LOGGER.warning("PDF rewrite failed [reason=pdf_rewrite_failed]")
             raise PdfProcessingError("pdf_rewrite_failed") from None
         return readable_pdf

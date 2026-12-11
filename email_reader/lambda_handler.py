@@ -15,6 +15,7 @@ import boto3
 from botocore.config import Config
 
 from email_reader.core.errors import EmailReaderError
+from email_reader.core.logging import configure_logging
 from email_reader.dynamodb import DynamoDBApi, EmailReaderDynamoDBApi
 from email_reader.dynamodb.stream import transaction_insert
 from email_reader.email_extraction import EmailExtraction
@@ -25,6 +26,7 @@ from email_reader.execution_context import (
 )
 
 logger = logging.getLogger(__name__)
+configure_logging()
 
 # Apply the floor to the namespace and to loggers that can trace payloads.
 for _logger_name in (
@@ -51,7 +53,11 @@ def _initialize_dynamodb() -> tuple[Any, Any]:
             ),
         )
         return session, client
-    except Exception:
+    except Exception as error:
+        logger.error(
+            "DynamoDB client initialization failed [error_type=%s]",
+            type(error).__name__,
+        )
         raise EmailReaderError("dynamodb_initialization_failed") from None
 
 
@@ -68,20 +74,24 @@ def _run_stream(
     stream_arn: str,
 ) -> dict[str, list[dict[str, str]]]:
     """Process inserts in stream order and return the first failed sequence."""
-    for record in records:
+    skipped = 0
+    for record_index, record in enumerate(records, start=1):
         if not isinstance(record, Mapping):
+            logger.warning(
+                "Invalid stream record [record_index=%d]", record_index
+            )
             raise EmailReaderError("invalid_stream_record")
+        stage = "decode_record"
         try:
             identity = transaction_insert(record, stream_arn)
-            if identity is not None:
-                extraction.run(
-                    identity["connection_id"], identity["message_id"], context
-                )
-        except EmailReaderError as error:
-            # Sequence numbers belong to Lambda's retry response only.
-            logger.warning(
-                "Email extraction record failed [reason=%s]", error.code
+            if identity is None:
+                skipped += 1
+                continue
+            stage = "extract_email"
+            extraction.run(
+                identity["connection_id"], identity["message_id"], context
             )
+        except EmailReaderError as error:
             data = record.get("dynamodb")
             sequence = (
                 data.get("SequenceNumber")
@@ -89,11 +99,32 @@ def _run_stream(
                 else None
             )
             if not isinstance(sequence, str) or not sequence:
+                logger.warning(
+                    "Failed stream record missing sequence number "
+                    "[record_index=%d stage=%s reason=%s]",
+                    record_index,
+                    stage,
+                    error.code,
+                )
                 raise EmailReaderError(
                     "invalid_stream_sequence_number"
                 ) from None
             # Lambda retries from this record onward in the batch.
+            logger.warning(
+                "Email stream retry requested "
+                "[record_index=%d records=%d stage=%s reason=%s]",
+                record_index,
+                len(records),
+                stage,
+                error.code,
+            )
             return {"batchItemFailures": [{"itemIdentifier": sequence}]}
+    logger.info(
+        "Email stream batch completed [records=%d inserts_processed=%d skipped=%d]",
+        len(records),
+        len(records) - skipped,
+        skipped,
+    )
     return {"batchItemFailures": []}
 
 
@@ -104,47 +135,68 @@ def lambda_handler(
     execution: ExecutionContext | None = None,
 ) -> dict[str, Any]:
     """Dispatch discovery requests and DynamoDB Streams batches."""
-    if not isinstance(event, dict):
-        raise ValueError("Unsupported event type")
+    stage = "validate_event"
+    try:
+        if not isinstance(event, dict):
+            raise ValueError("Unsupported event type")
 
-    # Discovery has no dependency on stream, PDF, or S3 configuration.
-    if event.get("event_type") == "EMAIL_DISCOVERY":
-        discovery = (
-            execution.discovery
+        # Discovery has no dependency on stream, PDF, or S3 configuration.
+        if event.get("event_type") == "EMAIL_DISCOVERY":
+            stage = "configure_discovery"
+            discovery = (
+                execution.discovery
+                if execution is not None
+                else build_email_discovery(
+                    dynamodb=_EMAIL_DYNAMODB, aws_session=_AWS_SESSION
+                )
+            )
+            if discovery is None:
+                raise EmailReaderError("discovery_not_configured")
+            stage = "run_discovery"
+            return discovery.run(event, context)
+
+        # Validate the stream envelope before building the extraction adapters.
+        records = event.get("Records")
+        if not isinstance(records, list):
+            raise ValueError("Unsupported event type")
+        stage = "validate_stream"
+        if not records:
+            logger.info("Email stream batch is empty")
+            return {"batchItemFailures": []}
+        first = records[0]
+        if not isinstance(first, Mapping) or not isinstance(
+            first.get("dynamodb"), Mapping
+        ):
+            raise ValueError("Unsupported event type")
+        logger.info("Email stream batch started [records=%d]", len(records))
+        stage = "configure_extraction"
+        stream_arn = (
+            execution.stream_arn
             if execution is not None
-            else build_email_discovery(
+            else os.environ.get("EMAIL_TRANSACTIONS_STREAM_ARN")
+        )
+        if not stream_arn:
+            raise EmailReaderError("transaction_stream_not_configured")
+        extraction = (
+            execution.extraction
+            if execution is not None
+            else build_email_extraction(
                 dynamodb=_EMAIL_DYNAMODB, aws_session=_AWS_SESSION
             )
         )
-        if discovery is None:
-            raise EmailReaderError("discovery_not_configured")
-        return discovery.run(event, context)
-
-    # Validate the stream envelope before building the extraction adapters.
-    records = event.get("Records")
-    if not isinstance(records, list):
-        raise ValueError("Unsupported event type")
-    if not records:
-        return {"batchItemFailures": []}
-    first = records[0]
-    if not isinstance(first, Mapping) or not isinstance(
-        first.get("dynamodb"), Mapping
-    ):
-        raise ValueError("Unsupported event type")
-    stream_arn = (
-        execution.stream_arn
-        if execution is not None
-        else os.environ.get("EMAIL_TRANSACTIONS_STREAM_ARN")
-    )
-    if not stream_arn:
-        raise EmailReaderError("transaction_stream_not_configured")
-    extraction = (
-        execution.extraction
-        if execution is not None
-        else build_email_extraction(
-            dynamodb=_EMAIL_DYNAMODB, aws_session=_AWS_SESSION
+        if extraction is None:
+            raise EmailReaderError("extraction_not_configured")
+        stage = "run_stream_batch"
+        return _run_stream(records, context, extraction, stream_arn)
+    except Exception as error:
+        reason = (
+            error.code
+            if isinstance(error, EmailReaderError)
+            else type(error).__name__
         )
-    )
-    if extraction is None:
-        raise EmailReaderError("extraction_not_configured")
-    return _run_stream(records, context, extraction, stream_arn)
+        logger.error(
+            "Email reader invocation failed [stage=%s reason=%s]",
+            stage,
+            reason,
+        )
+        raise

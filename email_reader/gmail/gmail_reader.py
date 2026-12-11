@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
@@ -25,9 +26,13 @@ from email_reader.gmail.authentication import (
     GmailAuthenticator,
     GmailClientProvider,
     GmailCredentials,
+    silence_oauth_logs,
 )
 from email_reader.gmail.response import flat_message_response
 
+logger = logging.getLogger(__name__)
+
+_MAX_API_RETRIES = 3
 _SUMMARY_DEPTHS = (4, 8, 16, 32)
 _UNAVAILABLE_MESSAGE_CODES = frozenset(
     {"message_not_found", "message_label_mismatch"}
@@ -40,12 +45,51 @@ _REQUEST_ERROR_BY_STATUS = {
 }
 
 
+class _RetryLoggingTransport:
+    """Forward SDK attempts to the original authenticated HTTP transport."""
+
+    def __init__(self, transport: Any, operation: str) -> None:
+        self._transport = transport
+        self._operation = operation
+        self._attempts = 0
+
+    def request(self, *args: Any, **kwargs: Any) -> Any:
+        """Log an actual retry without inspecting the request or response."""
+        self._attempts += 1
+        if self._attempts > 1:
+            logger.warning(
+                "Retrying Gmail API request [operation=%s retry=%d max_retries=%d]",
+                self._operation,
+                self._attempts - 1,
+                _MAX_API_RETRIES,
+            )
+        return self._transport.request(*args, **kwargs)
+
+
+def _execute_request(request: Any, operation: str) -> Any:
+    """Observe SDK retries while leaving the SDK in charge of backoff."""
+    try:
+        from googleapiclient.http import HttpRequest
+    except ImportError:
+        # Injected clients can be used without the Google SDK installed.
+        pass
+    else:
+        if type(request) is HttpRequest and request.http is not None:
+            return request.execute(
+                http=_RetryLoggingTransport(request.http, operation),
+                num_retries=_MAX_API_RETRIES,
+            )
+    return request.execute(num_retries=_MAX_API_RETRIES)
+
+
 class GmailReader(EmailReader):
     """Read Gmail through an injected provider of authenticated clients."""
 
     def __init__(self, authenticator: GmailClientProvider) -> None:
         """Use the supplied client provider for all Gmail reads."""
         self._authenticator = authenticator
+        # Injected clients need the same protection from SDK diagnostics.
+        silence_oauth_logs()
 
     @classmethod
     def from_credentials(
@@ -88,10 +132,11 @@ class GmailReader(EmailReader):
         """Return the mailbox's unpaginated label catalog."""
 
         response = self._execute(
+            "list_labels",
             lambda: self.get_client(connection_id)
             .users()
             .labels()
-            .list(userId="me")
+            .list(userId="me"),
         )
         labels = response.get("labels", [])
         if not isinstance(labels, list):
@@ -173,10 +218,11 @@ class GmailReader(EmailReader):
         if search:
             parameters["q"] = search
         return self._execute(
+            "list_messages",
             lambda: self.get_client(connection_id)
             .users()
             .messages()
-            .list(**parameters)
+            .list(**parameters),
         )
 
     def iter_messages(
@@ -210,9 +256,11 @@ class GmailReader(EmailReader):
         seen_tokens: set[str] = set()
         if page_token is not None:
             seen_tokens.add(self._required_string(page_token))
+        page_number = 0
         while True:
             if check_time is not None:
                 check_time()
+            page_number += 1
             page = self.list_messages(
                 connection_id,
                 label_id,
@@ -231,7 +279,12 @@ class GmailReader(EmailReader):
                     raise GmailReaderError("invalid_gmail_response")
                 self._required_string(message.get("id"))
                 yield message
-            page_token = self._next_page_token(page, seen_tokens)
+            page_token = self._next_page_token(
+                page,
+                seen_tokens,
+                operation="list_messages",
+                page_number=page_number,
+            )
             if page_token is None:
                 return
 
@@ -254,6 +307,7 @@ class GmailReader(EmailReader):
         if page_token is not None:
             parameters["pageToken"] = page_token
         return self._execute(
+            "list_history",
             lambda: self.get_client(connection_id)
             .users()
             .history()
@@ -265,9 +319,10 @@ class GmailReader(EmailReader):
         """Read the mailbox checkpoint before a full scan."""
 
         response = self._execute(
+            "get_profile",
             lambda: self.get_client(connection_id)
             .users()
-            .getProfile(userId="me", fields="historyId")
+            .getProfile(userId="me", fields="historyId"),
         )
         return self._required_string(response.get("historyId"))
 
@@ -277,6 +332,7 @@ class GmailReader(EmailReader):
         """Read identifiers, labels, timestamps, and selected headers."""
 
         return self._execute(
+            "get_message_metadata",
             lambda: self.get_client(connection_id)
             .users()
             .messages()
@@ -404,6 +460,7 @@ class GmailReader(EmailReader):
                 f"payload({self._summary_part_fields(depth)})"
             )
             metadata = self._execute(
+                "get_message_structure",
                 lambda: self.get_client(connection_id)
                 .users()
                 .messages()
@@ -490,6 +547,7 @@ class GmailReader(EmailReader):
         """Read the full MIME payload only during extraction."""
 
         return self._execute(
+            "get_message_payload",
             lambda: self.get_client(connection_id)
             .users()
             .messages()
@@ -503,6 +561,7 @@ class GmailReader(EmailReader):
         """Download and strictly decode one Gmail attachment into memory."""
 
         response = self._execute(
+            "get_attachment",
             lambda: self.get_client(connection_id)
             .users()
             .messages()
@@ -593,8 +652,10 @@ class GmailReader(EmailReader):
         ids: set[str] = set()
         page_token = None
         seen_tokens: set[str] = set()
+        page_number = 0
         while True:
             check_time()
+            page_number += 1
             page = self.list_history(
                 connection_id, checkpoint, page_token, label_id=label_id
             )
@@ -611,7 +672,12 @@ class GmailReader(EmailReader):
                         ids.add(
                             self._required_string(item["message"].get("id"))
                         )
-            page_token = self._next_page_token(page, seen_tokens)
+            page_token = self._next_page_token(
+                page,
+                seen_tokens,
+                operation="list_history",
+                page_number=page_number,
+            )
             if page_token is None:
                 return ids, self._required_string(page.get("historyId"))
 
@@ -786,35 +852,74 @@ class GmailReader(EmailReader):
 
     @classmethod
     def _next_page_token(
-        cls, page: Mapping[str, Any], seen: set[str]
+        cls,
+        page: Mapping[str, Any],
+        seen: set[str],
+        *,
+        operation: str,
+        page_number: int,
     ) -> str | None:
-        """Return a new page token and reject pagination cycles."""
+        """Trace pagination progress and reject invalid or repeated tokens."""
         token = page.get("nextPageToken")
         if token is None:
+            logger.debug(
+                "Gmail pagination completed [operation=%s pages=%d]",
+                operation,
+                page_number,
+            )
             return None
-        token = cls._required_string(token)
-        if token in seen:
-            raise GmailReaderError("invalid_gmail_pagination")
+        try:
+            token = cls._required_string(token)
+            if token in seen:
+                raise GmailReaderError("invalid_gmail_pagination")
+        except GmailReaderError as error:
+            logger.warning(
+                "Gmail pagination failed [operation=%s page=%d reason=%s]",
+                operation,
+                page_number,
+                error.code,
+            )
+            raise
         seen.add(token)
+        logger.debug(
+            "Gmail pagination continuing [operation=%s next_page=%d]",
+            operation,
+            page_number + 1,
+        )
         return token
 
     @staticmethod
     def _execute(
+        operation: str,
         request_factory: Callable[[], Any],
         *,
         missing_code: str = "gmail_resource_not_found",
     ) -> dict[str, Any]:
         """Use bounded SDK backoff while suppressing provider diagnostics."""
 
+        logger.debug("Gmail API request started [operation=%s]", operation)
         try:
-            response = request_factory().execute(num_retries=3)
+            response = _execute_request(request_factory(), operation)
         except EmailReaderError:
+            logger.warning(
+                "Gmail API request failed [operation=%s]", operation
+            )
             raise
         except Exception as error:
             code = GmailReader._request_failure_code(error, missing_code)
+            logger.warning(
+                "Gmail API request failed [operation=%s reason=%s]",
+                operation,
+                code,
+            )
             raise GmailReaderError(code) from None
         if not isinstance(response, dict):
+            logger.warning(
+                "Gmail API response rejected [operation=%s reason=invalid_gmail_response]",
+                operation,
+            )
             raise GmailReaderError("invalid_gmail_response")
+        logger.debug("Gmail API request completed [operation=%s]", operation)
         return response
 
     @staticmethod

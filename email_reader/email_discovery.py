@@ -15,6 +15,29 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _MIN_REMAINING_TIME_MS = 10_000
 
 
+def _log_discovery_failure(
+    stage: str, error: Exception, *, label_index: int | None = None
+) -> None:
+    """Log the failing step without logging mailbox data or exception text."""
+    reason = (
+        error.code
+        if isinstance(error, EmailReaderError)
+        else type(error).__name__
+    )
+    logger.error(
+        "Email discovery failed [stage=%s, label_index=%s, reason=%s]",
+        stage,
+        label_index,
+        reason,
+        extra={
+            "event": "stage_failed",
+            "stage": stage,
+            "label_index": label_index,
+            "reason": reason,
+        },
+    )
+
+
 class _DiscoveryReader(Protocol):
     """Supply message references and metadata for one watched label."""
 
@@ -217,89 +240,122 @@ class EmailDiscovery:
         }
 
     def _discover_label(
-        self, row: Mapping[str, Any], context: object
+        self, row: Mapping[str, Any], context: object, label_index: int
     ) -> dict[str, Any]:
         """Register all eligible messages before committing a label scan."""
-        label_id = row.get("label_id")
-        label_name = row.get("Label_Name")
-        processed = row.get("Processed", False)
-        saved_timestamp = row.get("max_timestamp")
-        if (
-            not isinstance(label_id, str)
-            or not label_id.strip()
-            or not isinstance(label_name, str)
-            or not label_name.strip()
-            or not isinstance(processed, bool)
-            or ("max_timestamp" in row and saved_timestamp is None)
-        ):
-            raise EmailReaderError("invalid_label_configuration")
-
-        saved_ms = (
-            _timestamp_ms(saved_timestamp)
-            if saved_timestamp is not None
-            else None
-        )
-        cutoff = saved_ms if processed and saved_ms != 0 else None
-        # Include the boundary second in Gmail search, then compare exact
-        # milliseconds below. The same timestamp can contain new messages.
-        query = (
-            f"after:{cutoff // 1000 - 1}"
-            if cutoff is not None and cutoff >= 1000
-            else None
-        )
-
-        # Duplicate inserts still count toward the timestamp checkpoint.
-        latest = cutoff
-        registered = skipped = 0
-        for reference in self._reader.iter_messages(
-            self._connection_id,
-            label_id,
-            query=query,
-            check_time=lambda: self._check_time(context),
-        ):
+        stage = "prepare_label"
+        try:
             self._check_time(context)
-            record = self._message_record(
-                reference["id"], label_id, label_name
-            )
-            if record is None or (
-                cutoff is not None and record["internal_date_ms"] < cutoff
+            label_id = row.get("label_id")
+            label_name = row.get("Label_Name")
+            processed = row.get("Processed", False)
+            saved_timestamp = row.get("max_timestamp")
+            if (
+                not isinstance(label_id, str)
+                or not label_id.strip()
+                or not isinstance(label_name, str)
+                or not label_name.strip()
+                or not isinstance(processed, bool)
+                or ("max_timestamp" in row and saved_timestamp is None)
             ):
-                skipped += 1
-                continue
-            self._check_time(context)
-            record["processed_timestamp"] = datetime.now(
-                timezone.utc
-            ).isoformat(timespec="milliseconds")
-            created = self._dynamodb.insert_email(
-                self._transactions_table, record
-            )
-            if created:
-                registered += 1
-            else:
-                skipped += 1
-            timestamp = record["internal_date_ms"]
-            latest = timestamp if latest is None else max(latest, timestamp)
+                raise EmailReaderError("invalid_label_configuration")
 
-        # A concurrent label change invalidates the checkpoint write.
-        self._check_time(context)
-        fields: dict[str, Any] = {"Processed": True}
-        if latest is not None:
-            fields["max_timestamp"] = latest
-        elif saved_ms is not None:
-            fields["max_timestamp"] = (
-                0  # Clear the cutoff after an empty backfill.
+            saved_ms = (
+                _timestamp_ms(saved_timestamp)
+                if saved_timestamp is not None
+                else None
             )
-        if not processed or latest != cutoff:
-            self._dynamodb.update_fields(
-                self._labels_table,
-                {"connection_id": self._connection_id, "label_id": label_id},
-                fields,
-                conditions={
-                    "Label_Name": label_name,
-                    "Processed": row.get("Processed"),
-                    "max_timestamp": saved_timestamp,
-                },
+            cutoff = saved_ms if processed and saved_ms != 0 else None
+            # Include the boundary second in Gmail search, then compare exact
+            # milliseconds below. The same timestamp can contain new messages.
+            query = (
+                f"after:{cutoff // 1000 - 1}"
+                if cutoff is not None and cutoff >= 1000
+                else None
             )
+
+            # Duplicate inserts still count toward the timestamp checkpoint.
+            latest = cutoff
+            registered = skipped = 0
+            stage = "list_messages"
+            for reference in self._reader.iter_messages(
+                self._connection_id,
+                label_id,
+                query=query,
+                check_time=lambda: self._check_time(context),
+            ):
+                stage = "read_message_metadata"
+                self._check_time(context)
+                record = self._message_record(
+                    reference["id"], label_id, label_name
+                )
+                if record is None or (
+                    cutoff is not None and record["internal_date_ms"] < cutoff
+                ):
+                    skipped += 1
+                else:
+                    stage = "register_email"
+                    self._check_time(context)
+                    record["processed_timestamp"] = datetime.now(
+                        timezone.utc
+                    ).isoformat(timespec="milliseconds")
+                    created = self._dynamodb.insert_email(
+                        self._transactions_table, record
+                    )
+                    if created:
+                        registered += 1
+                    else:
+                        skipped += 1
+                    timestamp = record["internal_date_ms"]
+                    latest = (
+                        timestamp if latest is None else max(latest, timestamp)
+                    )
+                stage = "list_messages"
+
+            # A concurrent label change invalidates the checkpoint write.
+            stage = "update_checkpoint"
+            self._check_time(context)
+            fields: dict[str, Any] = {"Processed": True}
+            if latest is not None:
+                fields["max_timestamp"] = latest
+            elif saved_ms is not None:
+                fields["max_timestamp"] = (
+                    0  # Clear the cutoff after an empty backfill.
+                )
+            checkpoint_updated = not processed or latest != cutoff
+            if checkpoint_updated:
+                self._dynamodb.update_fields(
+                    self._labels_table,
+                    {
+                        "connection_id": self._connection_id,
+                        "label_id": label_id,
+                    },
+                    fields,
+                    conditions={
+                        "Label_Name": label_name,
+                        "Processed": row.get("Processed"),
+                        "max_timestamp": saved_timestamp,
+                    },
+                )
+        except Exception as error:
+            _log_discovery_failure(stage, error, label_index=label_index)
+            raise
+
+        logger.info(
+            "Email discovery label completed [label_index=%s, registered=%s, "
+            "skipped=%s, checkpoint_updated=%s]",
+            label_index,
+            registered,
+            skipped,
+            checkpoint_updated,
+            extra={
+                "event": "discovery_label_completed",
+                "label_index": label_index,
+                "registered": registered,
+                "skipped": skipped,
+                "checkpoint_updated": checkpoint_updated,
+            },
+        )
         return {
             "label_id": label_id,
             "registered": registered,
@@ -311,36 +367,47 @@ class EmailDiscovery:
         self, event: Mapping[str, Any], context: object = None
     ) -> dict[str, Any]:
         """Scan the connection's watched labels or one requested label."""
+        selected = event.get("label")
         if (
             event.get("connection_id", self._connection_id)
             != self._connection_id
             or "connection_ids" in event
             or "labels" in event
+            or (
+                "label" in event
+                and (not isinstance(selected, str) or not selected.strip())
+            )
         ):
-            raise EmailReaderError("invalid_discovery_selection")
-        selected = event.get("label")
-        if "label" in event and (
-            not isinstance(selected, str) or not selected.strip()
-        ):
-            raise EmailReaderError("invalid_discovery_selection")
+            error = EmailReaderError("invalid_discovery_selection")
+            _log_discovery_failure("validate_selection", error)
+            raise error
 
-        self._check_time(context)
-        rows = [
-            row
-            for row in self._dynamodb.get_items(self._labels_table)
-            if row.get("connection_id") == self._connection_id
-            and (selected is None or row.get("Label_Name") == selected)
-        ]
-        if selected is not None and not rows:
-            raise EmailReaderError("label_not_configured")
+        try:
+            self._check_time(context)
+            rows = [
+                row
+                for row in self._dynamodb.get_items(self._labels_table)
+                if row.get("connection_id") == self._connection_id
+                and (selected is None or row.get("Label_Name") == selected)
+            ]
+            if selected is not None and not rows:
+                raise EmailReaderError("label_not_configured")
+        except Exception as error:
+            _log_discovery_failure("load_labels", error)
+            raise
+
+        logger.info(
+            "Email discovery started [labels=%s]",
+            len(rows),
+            extra={"event": "discovery_started", "labels": len(rows)},
+        )
 
         # Keep each label's failure local so the other scans can complete.
         results: list[dict[str, Any]] = []
         failures: list[dict[str, str]] = []
-        for row in rows:
+        for label_index, row in enumerate(rows, start=1):
             try:
-                self._check_time(context)
-                results.append(self._discover_label(row, context))
+                results.append(self._discover_label(row, context, label_index))
             except EmailReaderError as error:
                 label_id = row.get("label_id")
                 failures.append(
@@ -352,7 +419,17 @@ class EmailDiscovery:
                         "code": error.code,
                     }
                 )
-                logger.error("Email discovery failed [reason=%s]", error.code)
+        logger.log(
+            logging.WARNING if failures else logging.INFO,
+            "Email discovery finished [completed_labels=%s, failed_labels=%s]",
+            len(results),
+            len(failures),
+            extra={
+                "event": "discovery_finished",
+                "completed_labels": len(results),
+                "failed_labels": len(failures),
+            },
+        )
         if failures:
             raise DiscoveryError(failures)
         return {

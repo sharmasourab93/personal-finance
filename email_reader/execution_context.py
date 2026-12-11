@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from email_reader.dynamodb import EmailReaderDynamoDBApi
     from email_reader.gmail import GmailReader
 
+logger = logging.getLogger(__name__)
 _STATEMENT_PASSWORDS_REFERENCE = "STATEMENT_PASSWORDS_REFERENCE"
 
 
@@ -69,11 +71,19 @@ def _secret_resolver(
     aws_session: Any, settings: Mapping[str, str]
 ) -> SsmParameterSecretResolver:
     """Construct a resolver with the invocation's session and configuration."""
-    if aws_session is None:
-        import boto3
+    try:
+        if aws_session is None:
+            import boto3
 
-        aws_session = boto3.Session()
-    return SsmParameterSecretResolver(aws_session.client("ssm"), settings)
+            aws_session = boto3.Session()
+        client = aws_session.client("ssm")
+    except Exception as error:
+        logger.warning(
+            "SSM client initialization failed [error_type=%s]",
+            type(error).__name__,
+        )
+        raise
+    return SsmParameterSecretResolver(client, settings)
 
 
 def build_email_discovery(
@@ -141,9 +151,17 @@ def build_email_extraction(
         secrets=secrets,
     )
     pdf = PdfProcessor()
+    try:
+        storage_client = aws_session.client("s3")
+    except Exception as error:
+        logger.warning(
+            "S3 client initialization failed [error_type=%s]",
+            type(error).__name__,
+        )
+        raise
     exporter = PdfAttachmentExporter(
         pdf=pdf,
-        storage=S3Api(aws_session.client("s3"), pdf),
+        storage=S3Api(storage_client, pdf),
         bucket=settings.get("EMAIL_EXTRACTION_BUCKET", ""),
     )
 

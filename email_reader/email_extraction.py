@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
     )
 
 
+logger = logging.getLogger(__name__)
+
 # Document and configuration failures normally require a corrected input or a
 # password change. Persist these outcomes so the stream can advance. Transport,
 # timeout, and persistence failures propagate to the caller for redelivery.
@@ -51,6 +54,26 @@ _TERMINAL_DOCUMENT_ERRORS = frozenset(
     }
 )
 _MIN_REMAINING_TIME_MS = 10_000
+
+
+def _log_extraction_failure(stage: str, error: Exception) -> None:
+    """Use sanitized error codes or exception class names in diagnostics."""
+    reason = (
+        error.code
+        if isinstance(error, EmailReaderError)
+        else type(error).__name__
+    )
+    logger.log(
+        (
+            logging.WARNING
+            if reason in _TERMINAL_DOCUMENT_ERRORS
+            else logging.ERROR
+        ),
+        "Email extraction failed [stage=%s, reason=%s]",
+        stage,
+        reason,
+        extra={"event": "stage_failed", "stage": stage, "reason": reason},
+    )
 
 
 class EmailExtraction:
@@ -81,7 +104,9 @@ class EmailExtraction:
         extraction remains eligible for an explicit replay after correction.
         """
         if connection_id != self._connection["connection_id"]:
-            raise EmailReaderError("invalid_extraction_connection")
+            error = EmailReaderError("invalid_extraction_connection")
+            _log_extraction_failure("validate_connection", error)
+            raise error
         identity: EmailIdentity = {
             "connection_id": connection_id,
             "message_id": message_id,
@@ -89,20 +114,56 @@ class EmailExtraction:
         check_time = partial(self._check_time, context)
 
         # A prior success or no-PDF result requires no provider I/O.
-        check_time()
-        registration = self._repository.load(identity)
+        try:
+            check_time()
+            registration = self._repository.load(identity)
+        except Exception as error:
+            _log_extraction_failure("load_registration", error)
+            raise
+
         if registration is None or registration.status in {
             "COMPLETED",
             "NO_PDF",
         }:
+            reason = (
+                "registration_missing"
+                if registration is None
+                else registration.status
+            )
+            logger.info(
+                "Email extraction skipped [reason=%s]",
+                reason,
+                extra={"event": "extraction_skipped", "reason": reason},
+            )
             return
 
+        logger.info(
+            "Email extraction started", extra={"event": "extraction_started"}
+        )
         result = self._extract_attachments(identity, registration, check_time)
 
         # Compare with the status observed before reading the attachments.
-        check_time()
-        self._repository.save(
-            identity, result, expected_status=registration.status
+        try:
+            check_time()
+            self._repository.save(
+                identity, result, expected_status=registration.status
+            )
+        except Exception as error:
+            _log_extraction_failure("save_extraction_outcome", error)
+            raise
+
+        logger.log(
+            logging.WARNING if result.error_code else logging.INFO,
+            "Email extraction outcome saved [outcome=%s, stored_pdfs=%s, reason=%s]",
+            result.status,
+            len(result.documents),
+            result.error_code,
+            extra={
+                "event": "extraction_outcome_saved",
+                "outcome": result.status,
+                "stored_pdfs": len(result.documents),
+                "reason": result.error_code,
+            },
         )
 
     def _extract_attachments(
@@ -114,11 +175,14 @@ class EmailExtraction:
         """Record successful uploads even when a later PDF fails terminally."""
         documents: list[Destination] = []
 
+        stage = "resolve_reader"
         try:
             # Resolve the provider stored at discovery and verify the message.
             if registration.provider is None:
                 raise EmailReaderError("invalid_email_provider")
             reader = self._readers.resolve(registration.provider)
+
+            stage = "read_message"
             message = reader.read_message(
                 identity["connection_id"], identity["message_id"]
             )
@@ -135,6 +199,7 @@ class EmailExtraction:
 
             # Fetch the label's settings once. Every PDF shares the same route,
             # and a message without PDFs requires no statement secret lookup.
+            stage = "load_statement_settings"
             label = registration.password_alias
             if label is None:
                 raise EmailReaderError("statement_route_not_configured")
@@ -144,6 +209,7 @@ class EmailExtraction:
             )
 
             # Collect successful uploads for the final or partial outcome.
+            stage = "export_attachment"
             for attachment in pdfs:
                 destination = self._exporter.export(
                     reader,
@@ -153,8 +219,15 @@ class EmailExtraction:
                     check_time=check_time,
                 )
                 documents.append(destination)
-        except EmailReaderError as error:
-            if error.code not in _TERMINAL_DOCUMENT_ERRORS:
+        except Exception as error:
+            # The PDF exporter logs the exact I/O step and the outcome records
+            # terminal failures after persistence. Log earlier stages here.
+            if stage != "export_attachment":
+                _log_extraction_failure(stage, error)
+            if (
+                not isinstance(error, EmailReaderError)
+                or error.code not in _TERMINAL_DOCUMENT_ERRORS
+            ):
                 raise
             return ExtractionResult(tuple(documents), error_code=error.code)
 
@@ -195,23 +268,33 @@ class PdfAttachmentExporter:
         check_time: Callable[[], None],
     ) -> Destination:
         """Unlock one attachment and write it to its retry-stable key."""
-        check_time()
-        connection_id = identity["connection_id"]
-        message_id = identity["message_id"]
+        stage = "resolve_pdf_destination"
+        try:
+            check_time()
+            connection_id = identity["connection_id"]
+            message_id = identity["message_id"]
 
-        # Check the configured destination before reading attachment content.
-        destination = email_pdf_destination(
-            self._bucket,
-            settings.s3_prefix,
-            connection_id,
-            message_id,
-            attachment,
-        )
-        content = reader.read_attachment(connection_id, message_id, attachment)
-        unlocked = self._pdf.unlock_pdf(content, settings.password)
+            # Check the configured destination before reading attachment content.
+            destination = email_pdf_destination(
+                self._bucket,
+                settings.s3_prefix,
+                connection_id,
+                message_id,
+                attachment,
+            )
+            stage = "read_attachment"
+            content = reader.read_attachment(
+                connection_id, message_id, attachment
+            )
+            stage = "unlock_pdf"
+            unlocked = self._pdf.unlock_pdf(content, settings.password)
 
-        # Storage validates the PDF and creates the object conditionally.
-        # A retry after a failed status write can reuse matching content.
-        check_time()
-        self._storage.put_pdf(unlocked, destination)
+            # Storage validates the PDF and creates the object conditionally.
+            # A retry after a failed status write can reuse matching content.
+            stage = "store_pdf"
+            check_time()
+            self._storage.put_pdf(unlocked, destination)
+        except Exception as error:
+            _log_extraction_failure(stage, error)
+            raise
         return destination
