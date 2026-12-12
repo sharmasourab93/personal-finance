@@ -29,8 +29,10 @@ from email_reader.core.models import (
 )
 from email_reader.email_extraction import (
     EmailExtraction,
+    MailTextExporter,
     PdfAttachmentExporter,
 )
+from email_reader.file_processor import MailTextProcessor
 
 _CONNECTION = {
     "connection_id": "private-account",
@@ -83,6 +85,11 @@ def extraction(ports):
         exporter=PdfAttachmentExporter(
             pdf=ports.pdf, storage=ports.storage, bucket="private-bucket"
         ),
+        mail_exporter=MailTextExporter(
+            processor=MailTextProcessor(),
+            storage=ports.storage,
+            bucket="private-bucket",
+        ),
         connection=_CONNECTION,
     )
 
@@ -119,19 +126,18 @@ def test_missing_or_final_registration_does_no_provider_io(
     assert caplog.records[-1].reason == reason
 
 
-@pytest.mark.parametrize("attachments", [(), (_NON_PDF,)])
-def test_without_pdf_saves_final_no_pdf_and_skips_secret_lookup(
-    extraction, ports, attachments
+def test_non_pdf_attachment_keeps_no_pdf_and_skips_secret_lookup(
+    extraction, ports
 ):
     ports.reader.read_message.return_value = EmailMessage(
-        _IDENTITY["message_id"], attachments
+        _IDENTITY["message_id"], (_NON_PDF,)
     )
 
     extraction.run(**_IDENTITY)
 
     ports.repository.save.assert_called_once_with(
         _IDENTITY,
-        ExtractionResult((), has_attachment=bool(attachments)),
+        ExtractionResult((), has_attachment=True),
         expected_status=None,
     )
     assert ports.repository.save.call_args.args[1].status == "NO_PDF"
@@ -142,6 +148,25 @@ def test_without_pdf_saves_final_no_pdf_and_skips_secret_lookup(
         == []
     )
     ports.reader.read_attachment.assert_not_called()
+
+
+def test_missing_body_has_a_sanitized_failure_and_uploads_nothing(
+    extraction, ports
+):
+    ports.reader.read_message.return_value = EmailMessage(
+        _IDENTITY["message_id"], ()
+    )
+
+    extraction.run(**_IDENTITY)
+
+    ports.storage.put_metadata.assert_not_called()
+    ports.repository.save.assert_called_once_with(
+        _IDENTITY,
+        ExtractionResult(
+            (), error_code="message_body_unavailable", has_attachment=False
+        ),
+        expected_status=None,
+    )
 
 
 def test_replays_failed_registration_and_uses_one_settings_lookup(

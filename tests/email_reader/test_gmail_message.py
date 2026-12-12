@@ -7,7 +7,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from email_reader.core.errors import EmailReaderError, GmailReaderError
-from email_reader.core.models import EmailAttachment
+from email_reader.core.models import EmailAttachment, EmailBodyPart
 from email_reader.gmail import GmailReader, flat_message_response
 
 
@@ -358,6 +358,98 @@ def test_extracts_remote_and_inline_parts_in_mime_preorder(gmail):
     messages.get.assert_called_once_with(
         userId="me", id="wanted", format="full"
     )
+
+
+def test_reads_plain_alternative_and_ignores_embedded_logo(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "multipart/related",
+            "headers": [{"name": "From", "value": "alerts@example.net"}],
+            "parts": [
+                {
+                    "mimeType": "multipart/alternative",
+                    "parts": [
+                        {
+                            "mimeType": "text/html",
+                            "body": {"attachmentId": "unused"},
+                        },
+                        {
+                            "mimeType": "text/plain",
+                            "body": {"data": "UGxhaW4"},
+                        },
+                    ],
+                },
+                {
+                    "mimeType": "image/png",
+                    "filename": "logo.png",
+                    "body": {"attachmentId": "logo"},
+                    "headers": [{"name": "Content-ID", "value": "<logo>"}],
+                },
+            ],
+        },
+    )
+
+    message = reader.read_message("account", "wanted")
+
+    assert len(message.attachments) == 1
+    assert message.attachments[0].is_inline
+    assert message.content.sender == "alerts@example.net"
+    assert message.content.received_at == "1970-01-01T00:00:01.234+00:00"
+    assert message.content.parts == (EmailBodyPart("text/plain", "Plain"),)
+    messages.attachments.assert_not_called()
+
+
+def test_reads_externally_stored_html_body_using_declared_charset(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "text/html",
+            "headers": [
+                {
+                    "name": "Content-Type",
+                    "value": "text/html; charset=iso-8859-1",
+                }
+            ],
+            "body": {"attachmentId": "remote-body"},
+        },
+    )
+    download = messages.attachments.return_value.get
+    download.return_value.execute.return_value = {
+        "data": base64.urlsafe_b64encode(b"<p>Caf\xe9</p>").decode(),
+    }
+
+    message = reader.read_message("account", "wanted")
+
+    assert message.attachments == ()
+    assert message.content.parts == (
+        EmailBodyPart("text/html", "<p>Café</p>"),
+    )
+    download.assert_called_once_with(
+        userId="me", messageId="wanted", id="remote-body"
+    )
+
+
+def test_attached_text_without_a_filename_is_still_an_attachment(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "text/plain",
+            "headers": [
+                {"name": "Content-Disposition", "value": "attachment"}
+            ],
+            "body": {"data": "YXR0YWNobWVudA"},
+        },
+    )
+
+    message = reader.read_message("account", "wanted")
+
+    assert len(message.attachments) == 1
+    assert not message.attachments[0].is_inline
+    assert message.content is None
 
 
 @pytest.mark.parametrize(

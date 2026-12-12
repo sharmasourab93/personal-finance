@@ -1,4 +1,4 @@
-"""Standalone, in-memory PDF validation and password removal."""
+"""Validate and unlock PDFs in memory."""
 
 from __future__ import annotations
 

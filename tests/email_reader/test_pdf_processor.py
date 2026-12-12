@@ -10,7 +10,7 @@ from pypdf.generic import DecodedStreamObject
 from pypdf.xmp import XmpInformation
 
 from email_reader.core.errors import PdfProcessingError
-from email_reader.pdf_processor import PdfProcessor
+from email_reader.file_processor import PdfProcessor
 
 _PASSWORD = "sensitive-synthetic-password"
 _TITLE = "Synthetic statement title"
@@ -63,7 +63,7 @@ def test_unlock_rewrites_real_pdf_and_preserves_pages_text_stream_and_titles(
     processor, make_pdf, algorithm, caplog
 ):
     encrypted = make_pdf(algorithm=algorithm)
-    caplog.set_level("DEBUG", logger="email_reader.pdf_processor")
+    caplog.set_level("DEBUG", logger="email_reader.file_processor")
 
     assert processor.is_encrypted(encrypted) is True
     unlocked = processor.unlock_pdf(encrypted, _PASSWORD)
@@ -242,7 +242,7 @@ def test_unreadable_optional_xmp_does_not_prevent_page_recovery(
     processor, make_pdf, monkeypatch, caplog
 ):
     encrypted = make_pdf(algorithm="AES-256")
-    caplog.set_level("DEBUG", logger="email_reader.pdf_processor")
+    caplog.set_level("DEBUG", logger="email_reader.file_processor")
 
     def broken_xmp(_):
         raise PdfReadError(_PARSER_SECRET)
@@ -263,7 +263,7 @@ def test_unreadable_document_info_does_not_hide_the_xmp_title(
     processor, make_pdf, monkeypatch, caplog
 ):
     encrypted = make_pdf(algorithm="AES-256")
-    caplog.set_level("DEBUG", logger="email_reader.pdf_processor")
+    caplog.set_level("DEBUG", logger="email_reader.file_processor")
 
     def broken_info(_):
         raise ValueError(_PARSER_SECRET)

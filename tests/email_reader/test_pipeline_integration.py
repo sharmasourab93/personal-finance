@@ -1,8 +1,10 @@
 """Exercise adapter composition with synthetic Google and AWS transports."""
 
+import base64
 import importlib.util
 import json
 import logging
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,6 +142,147 @@ def assert_upload_is_unlocked(upload):
     assert not pdf.is_encrypted
     assert len(pdf.pages) == 1
     assert pdf.metadata.title == "Fixture statement"
+
+
+@pytest.fixture
+def transaction_mail(monkeypatch):
+    payload = {
+        "id": "email-id",
+        "internalDate": "1796083200000",
+        "payload": {
+            "mimeType": "text/html",
+            "headers": [
+                {"name": "From", "value": "Bank <alerts@example.com>"},
+                {"name": "To", "value": "account@example.net"},
+                {"name": "Subject", "value": "Synthetic alert"},
+            ],
+            "body": {
+                "data": base64.urlsafe_b64encode(
+                    b"<p>Example debit: 42</p>"
+                ).decode(),
+            },
+        },
+    }
+    read = Mock(return_value=payload)
+    monkeypatch.setattr(GmailReader, "_get_message_payload", read)
+    monkeypatch.setattr(
+        GmailReader, "read_attachment", Mock(side_effect=AssertionError)
+    )
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = datetime(
+        2026, 12, 31, 23, 59, tzinfo=timezone.utc
+    )
+    monkeypatch.setattr("email_reader.email_extraction.datetime", clock)
+    return clock
+
+
+def test_transaction_retry_keeps_json_key_and_bytes_across_month_boundary(
+    lambda_handler, aws_clients, transaction_mail, caplog
+):
+    row = aws_clients.dynamodb.get_item.return_value["Item"]
+    row["has_attachment"] = {"BOOL": False}
+    fail_status = True
+
+    def update(**request):
+        nonlocal fail_status
+        names = request["ExpressionAttributeNames"]
+        values = request["ExpressionAttributeValues"]
+        if names["#field0"] == "mail_export":
+            assert (
+                "attribute_not_exists(#check1)"
+                in request["ConditionExpression"]
+            )
+            assert names["#check1"] == "mail_export"
+            row["mail_export"] = values[":value0"]
+        elif fail_status:
+            fail_status = False
+            raise ClientError(
+                {"Error": {"Code": "ProvisionedThroughputExceededException"}},
+                "UpdateItem",
+            )
+        else:
+            row["extraction_status"] = values[":value0"]
+        return {}
+
+    aws_clients.dynamodb.update_item.side_effect = update
+    aws_clients.s3.put_object.side_effect = [
+        {},
+        ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject"),
+    ]
+    event = {"Records": [stream_record()]}
+
+    assert lambda_handler(event, None) == {
+        "batchItemFailures": [{"itemIdentifier": "42"}]
+    }
+    assert "extraction_status" not in row
+    first_upload = aws_clients.s3.put_object.call_args.kwargs
+    aws_clients.s3.head_object.return_value = {
+        "Metadata": first_upload["Metadata"],
+        "ContentType": "application/json",
+    }
+    transaction_mail.now.return_value = datetime(
+        2027, 1, 1, tzinfo=timezone.utc
+    )
+    aws_clients.ssm.get_parameter.return_value = parameter_response(
+        {_LABEL: {"s3_prefix": "different-prefix"}}
+    )
+
+    assert lambda_handler(event, None) == {"batchItemFailures": []}
+
+    transaction_mail.now.assert_called_once_with(timezone.utc)
+    aws_clients.ssm.get_parameter.assert_called_once()
+    assert aws_clients.s3.put_object.call_count == 2
+    assert aws_clients.s3.put_object.call_args.kwargs == first_upload
+    assert first_upload["Key"].startswith(
+        _BANK_PREFIX + "transactions/2026/Dec/"
+    )
+    assert first_upload["Key"].endswith(".json")
+    assert first_upload["ContentType"] == "application/json"
+    assert first_upload["IfNoneMatch"] == "*"
+    assert json.loads(first_upload["Body"]) == {
+        "schema_version": 1,
+        "message_id": "email-id",
+        "from": "alerts@example.com",
+        "to": ["account@example.net"],
+        "subject": "Synthetic alert",
+        "received_at": "2026-12-01T00:00:00.000+00:00",
+        "processed_at": "2026-12-31T23:59:00.000+00:00",
+        "body": "Example debit: 42",
+    }
+    assert row["extraction_status"] == {"S": "COMPLETED"}
+    assert {"BOOL": False} in update_values(aws_clients)
+    assert {
+        "L": [
+            {
+                "M": {
+                    "bucket": {"S": first_upload["Bucket"]},
+                    "key": {"S": first_upload["Key"]},
+                }
+            }
+        ]
+    } in update_values(aws_clients)
+    assert "Example debit" not in caplog.text
+    assert "alerts@example.com" not in caplog.text
+
+
+def test_transaction_upload_failure_retries_without_saving_completion(
+    lambda_handler, aws_clients, transaction_mail
+):
+    aws_clients.s3.put_object.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied"}}, "PutObject"
+    )
+
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": [{"itemIdentifier": "42"}]
+    }
+
+    aws_clients.dynamodb.update_item.assert_called_once()
+    assert (
+        aws_clients.dynamodb.update_item.call_args.kwargs[
+            "ExpressionAttributeNames"
+        ]["#field0"]
+        == "mail_export"
+    )
 
 
 def test_stream_stores_readable_pdf_with_unsupported_xmp_filter(

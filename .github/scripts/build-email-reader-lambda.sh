@@ -19,7 +19,7 @@ python -m pip install --disable-pip-version-check --quiet --no-compile --only-bi
 (
   cd email_reader
   find __init__.py lambda_handler.py execution_context.py email_discovery.py email_extraction.py \
-    core dynamodb gmail pdf_processor s3 \
+    core dynamodb file_processor gmail s3 \
     -type d \( -name __pycache__ -o -name tests \) -prune \
     -o -type f -name '*.py' ! -path gmail/local.py ! -path gmail/authorize.py \
        -exec cp --parents -t "$CODE_DIR/email_reader/" -- {} +

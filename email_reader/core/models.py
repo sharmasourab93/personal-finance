@@ -47,6 +47,13 @@ class Destination(TypedDict):
     key: str
 
 
+class MailExport(TypedDict):
+    """Keep the first processing time and JSON destination across retries."""
+
+    processed_at: str
+    destination: Destination
+
+
 @dataclass(frozen=True)
 class ExtractionRegistration:
     """The registered metadata and prior status needed to extract one email."""
@@ -54,6 +61,7 @@ class ExtractionRegistration:
     provider: str | None
     password_alias: str | None = field(repr=False)
     status: str | None
+    mail_export: MailExport | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -66,7 +74,7 @@ class StatementSettings:
 
 @dataclass(frozen=True)
 class ExtractionResult:
-    """Store PDF outcomes and any attachment presence observed by extraction."""
+    """Store document outcomes and attachment presence observed by extraction."""
 
     documents: tuple[Destination, ...] = field(repr=False)
     error_code: str | None = None
@@ -148,6 +156,7 @@ class EmailAttachment:
     filename: str = field(repr=False)
     mime_type: str = field(repr=False)
     reference: Any = field(default=None, repr=False)
+    is_inline: bool = False
 
     @property
     def is_pdf(self) -> bool:
@@ -156,8 +165,36 @@ class EmailAttachment:
 
 
 @dataclass(frozen=True)
+class EmailBodyPart:
+    """A decoded plain-text or HTML part of the message body."""
+
+    mime_type: Literal["text/plain", "text/html"]
+    content: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class EmailContent:
+    """Headers and body parts used to export an attachment-free message."""
+
+    sender: str = field(repr=False)
+    recipient: str = field(repr=False)
+    subject: str = field(repr=False)
+    received_at: str = field(repr=False)
+    parts: tuple[EmailBodyPart, ...] = field(repr=False)
+
+
+@dataclass(frozen=True)
 class EmailMessage:
-    """Describe a message and the attachments available for download."""
+    """Describe available attachments and optional message content."""
 
     message_id: str = field(repr=False)
     attachments: tuple[EmailAttachment, ...] = field(repr=False)
+    content: EmailContent | None = field(default=None, repr=False)
+
+    @property
+    def has_attachment(self) -> bool:
+        """Count downloadable files while ignoring embedded body assets."""
+        return any(
+            not attachment.is_inline or attachment.is_pdf
+            for attachment in self.attachments
+        )

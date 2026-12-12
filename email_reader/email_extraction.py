@@ -1,16 +1,20 @@
-"""Coordinate extraction for a registered email and export its PDFs."""
+"""Coordinate PDF and transaction email exports for registered messages."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+from datetime import datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING
 
 from email_reader.core.errors import EmailReaderError, StorageError
 from email_reader.core.models import EmailIdentity, ExtractionResult
-from email_reader.core.routing import email_pdf_destination
+from email_reader.core.routing import (
+    email_json_destination,
+    email_pdf_destination,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -28,9 +32,12 @@ if TYPE_CHECKING:
         Connection,
         Destination,
         EmailAttachment,
+        EmailMessage,
         ExtractionRegistration,
+        MailExport,
         StatementSettings,
     )
+    from email_reader.file_processor import MailTextProcessor
 
 
 logger = logging.getLogger(__name__)
@@ -44,10 +51,13 @@ _TERMINAL_DOCUMENT_ERRORS = frozenset(
         "empty_pdf",
         "invalid_attachment_filename",
         "invalid_email_provider",
+        "invalid_message_body",
+        "invalid_message_timestamp",
         "invalid_pdf",
         "invalid_statement_configuration",
         "invalid_statement_s3_prefix",
         "message_not_found",
+        "message_body_unavailable",
         "pdf_password_invalid",
         "pdf_password_unavailable",
         "statement_route_not_configured",
@@ -88,6 +98,7 @@ class EmailExtraction:
         readers: ReaderResolver,
         statement_settings: StatementSettingsProvider,
         exporter: AttachmentExporter,
+        mail_exporter: MailTextExporter,
         connection: Connection,
     ) -> None:
         """Bind the extraction use case to one configured connection."""
@@ -95,12 +106,13 @@ class EmailExtraction:
         self._readers = readers
         self._statement_settings = statement_settings
         self._exporter = exporter
+        self._mail_exporter = mail_exporter
         self._connection = connection
 
     def run(
         self, connection_id: str, message_id: str, context: object = None
     ) -> None:
-        """Load a registered email, export its PDFs, and commit the outcome.
+        """Load a registered email, export its documents, and commit the outcome.
 
         A completed extraction or a previous no-PDF result is final. A failed
         extraction remains eligible for an explicit replay after correction.
@@ -142,7 +154,7 @@ class EmailExtraction:
         logger.info(
             "Email extraction started", extra={"event": "extraction_started"}
         )
-        result = self._extract_attachments(identity, registration, check_time)
+        result = self._extract_documents(identity, registration, check_time)
 
         # Compare with the status observed before reading the attachments.
         try:
@@ -154,27 +166,32 @@ class EmailExtraction:
             _log_extraction_failure("save_extraction_outcome", error)
             raise
 
+        stored_pdfs = len(result.documents) if result.has_attachment else 0
+        stored_json = (
+            len(result.documents) if result.has_attachment is False else 0
+        )
         logger.log(
             logging.WARNING if result.error_code else logging.INFO,
             "Email extraction outcome saved [outcome=%s, stored_pdfs=%s, reason=%s]",
             result.status,
-            len(result.documents),
+            stored_pdfs,
             result.error_code,
             extra={
                 "event": "extraction_outcome_saved",
                 "outcome": result.status,
-                "stored_pdfs": len(result.documents),
+                "stored_pdfs": stored_pdfs,
+                "stored_json": stored_json,
                 "reason": result.error_code,
             },
         )
 
-    def _extract_attachments(
+    def _extract_documents(
         self,
         identity: EmailIdentity,
         registration: ExtractionRegistration,
         check_time: Callable[[], None],
     ) -> ExtractionResult:
-        """Record successful uploads even when a later PDF fails terminally."""
+        """Export the message body or PDFs and retain partial PDF outcomes."""
         documents: list[Destination] = []
         has_attachment: bool | None = None
 
@@ -192,37 +209,31 @@ class EmailExtraction:
             if message.message_id != identity["message_id"]:
                 raise EmailReaderError("message_identity_mismatch")
 
-            has_attachment = bool(message.attachments)
-            pdfs = [
-                attachment
-                for attachment in message.attachments
-                if attachment.is_pdf
-            ]
-            if not pdfs:
-                return ExtractionResult((), has_attachment=has_attachment)
-
-            # Fetch the label's settings once. Every PDF shares the same route,
-            # and a message without PDFs requires no statement secret lookup.
-            stage = "load_statement_settings"
-            label = registration.password_alias
-            if label is None:
-                raise EmailReaderError("statement_route_not_configured")
-            check_time()
-            settings = self._statement_settings.get_settings(
-                self._connection, label
-            )
-
-            # Collect successful uploads for the final or partial outcome.
-            stage = "export_attachment"
-            for attachment in pdfs:
-                destination = self._exporter.export(
-                    reader,
-                    identity,
-                    attachment,
-                    settings=settings,
-                    check_time=check_time,
+            has_attachment = message.has_attachment
+            if not has_attachment:
+                stage = "export_mail"
+                documents.append(
+                    self._export_mail(
+                        identity, registration, message, check_time
+                    )
                 )
-                documents.append(destination)
+            else:
+                pdfs = [part for part in message.attachments if part.is_pdf]
+                if pdfs:
+                    stage = "load_statement_settings"
+                    check_time()
+                    settings = self._settings_for(registration)
+                    stage = "export_attachment"
+                    for attachment in pdfs:
+                        documents.append(
+                            self._exporter.export(
+                                reader,
+                                identity,
+                                attachment,
+                                settings=settings,
+                                check_time=check_time,
+                            )
+                        )
         except Exception as error:
             # The PDF exporter logs the exact I/O step and the outcome records
             # terminal failures after persistence. Log earlier stages here.
@@ -243,12 +254,82 @@ class EmailExtraction:
             tuple(documents), has_attachment=has_attachment
         )
 
+    def _settings_for(
+        self, registration: ExtractionRegistration
+    ) -> StatementSettings:
+        label = registration.password_alias
+        if label is None:
+            raise EmailReaderError("statement_route_not_configured")
+        return self._statement_settings.get_settings(self._connection, label)
+
+    def _export_mail(
+        self,
+        identity: EmailIdentity,
+        registration: ExtractionRegistration,
+        message: EmailMessage,
+        check_time: Callable[[], None],
+    ) -> Destination:
+        """Reserve the first JSON key before S3 can receive any bytes."""
+        export = registration.mail_export
+        if export is None:
+            check_time()
+            settings = self._settings_for(registration)
+            export = self._mail_exporter.prepare(
+                identity, settings.s3_prefix, datetime.now(timezone.utc)
+            )
+            check_time()
+            self._repository.reserve_mail_export(
+                identity, export, expected_status=registration.status
+            )
+        check_time()
+        return self._mail_exporter.export(message, export)
+
     @staticmethod
     def _check_time(context: object) -> None:
         """Reserve time to attempt I/O and the final status write."""
         remaining = getattr(context, "get_remaining_time_in_millis", None)
         if callable(remaining) and remaining() < _MIN_REMAINING_TIME_MS:
             raise EmailReaderError("insufficient_execution_time")
+
+
+class MailTextExporter:
+    """Route a mail document and upload it through the shared storage port."""
+
+    def __init__(
+        self,
+        *,
+        processor: MailTextProcessor,
+        storage: DocumentStorage,
+        bucket: str,
+    ) -> None:
+        """Inject the JSON processor and the shared storage adapter."""
+        self._processor = processor
+        self._storage = storage
+        self._bucket = bucket
+
+    def prepare(
+        self,
+        identity: EmailIdentity,
+        prefix: str | None,
+        processed_at: datetime,
+    ) -> MailExport:
+        """Build a single timestamp and destination for the reservation."""
+        return {
+            "processed_at": processed_at.isoformat(timespec="milliseconds"),
+            "destination": email_json_destination(
+                self._bucket, prefix, identity, processed_at
+            ),
+        }
+
+    def export(self, message: EmailMessage, export: MailExport) -> Destination:
+        """Store the JSON at the reserved destination before saving the outcome."""
+        document = self._processor.process(
+            message, processed_at=export["processed_at"]
+        )
+        destination = export["destination"]
+        self._storage.put_metadata(document, destination)
+        logger.debug("Transaction email JSON stored")
+        return destination
 
 
 class PdfAttachmentExporter:

@@ -1,4 +1,4 @@
-"""Assemble adapters for email discovery and attachment extraction."""
+"""Assemble adapters for email discovery and document extraction."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from email_reader.core.secrets import SsmParameterSecretResolver
 from email_reader.email_discovery import EmailDiscovery
 from email_reader.email_extraction import (
     EmailExtraction,
+    MailTextExporter,
     PdfAttachmentExporter,
 )
 
@@ -127,7 +128,7 @@ def build_email_extraction(
     from email_reader.dynamodb.extraction_repository import (
         DynamoDBExtractionRepository,
     )
-    from email_reader.pdf_processor import PdfProcessor
+    from email_reader.file_processor import MailTextProcessor, PdfProcessor
     from email_reader.s3 import S3Api
 
     settings = os.environ if environment is None else environment
@@ -159,11 +160,8 @@ def build_email_extraction(
             type(error).__name__,
         )
         raise
-    exporter = PdfAttachmentExporter(
-        pdf=pdf,
-        storage=S3Api(storage_client, pdf),
-        bucket=settings.get("EMAIL_EXTRACTION_BUCKET", ""),
-    )
+    storage = S3Api(storage_client, pdf)
+    bucket = settings.get("EMAIL_EXTRACTION_BUCKET", "")
 
     return EmailExtraction(
         repository=DynamoDBExtractionRepository(
@@ -175,6 +173,11 @@ def build_email_extraction(
         ),
         readers=EmailReaderRegistry({"gmail": reader}),
         statement_settings=ReferencedStatementSettingsProvider(secrets),
-        exporter=exporter,
+        exporter=PdfAttachmentExporter(
+            pdf=pdf, storage=storage, bucket=bucket
+        ),
+        mail_exporter=MailTextExporter(
+            processor=MailTextProcessor(), storage=storage, bucket=bucket
+        ),
         connection=connection,
     )

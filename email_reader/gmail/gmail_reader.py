@@ -11,7 +11,9 @@ import base64
 import binascii
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 
 from email_reader.core.contracts import EmailReader
@@ -28,6 +30,12 @@ from email_reader.gmail.authentication import (
     GmailClientProvider,
     GmailCredentials,
     silence_oauth_logs,
+)
+from email_reader.gmail.message_content import (
+    BODY_TYPES,
+    disposition,
+    message_content,
+    part_headers,
 )
 from email_reader.gmail.response import flat_message_response
 
@@ -758,16 +766,27 @@ class GmailReader(EmailReader):
     def read_message(
         self, connection_id: str, message_id: str
     ) -> EmailMessage:
-        """Normalize Gmail's MIME tree into opaque attachment descriptors."""
+        """Read attachment descriptors and exportable content from one payload."""
 
-        message = self._get_message_payload(connection_id, message_id)
+        payload = self._get_message_payload(connection_id, message_id)
         try:
-            attachments = tuple(self._mime_attachments(message["payload"]))
+            attachments = tuple(self._mime_attachments(payload["payload"]))
+            message = EmailMessage(
+                message_id=message_id, attachments=attachments
+            )
+            if message.has_attachment:
+                return message
+            content = message_content(
+                payload,
+                partial(self._read_body_part, connection_id, message_id),
+            )
+            return replace(message, content=content)
         except GmailReaderError:
             raise
+        except EmailReaderError as error:
+            raise GmailReaderError(error.code) from None
         except Exception:
             raise GmailReaderError("invalid_gmail_response") from None
-        return EmailMessage(message_id=message_id, attachments=attachments)
 
     def _mime_attachments(
         self, payload: Mapping[str, Any], path: str = "0"
@@ -779,10 +798,26 @@ class GmailReader(EmailReader):
             raise GmailReaderError("invalid_gmail_response")
         body = payload.get("body", {})
         attachment_id = body.get("attachmentId")
-        is_pdf = (
-            mime_type.split(";", 1)[0].strip().lower() == "application/pdf"
-        )
-        if attachment_id or filename or is_pdf:
+        media_type = mime_type.split(";", 1)[0].strip().lower()
+        headers = part_headers(payload)
+        part_disposition = disposition(headers)
+        explicit_attachment = part_disposition == "attachment"
+        is_pdf = media_type == "application/pdf"
+        if (
+            filename
+            or is_pdf
+            or explicit_attachment
+            or (attachment_id and media_type not in BODY_TYPES)
+        ):
+            is_inline = (
+                not explicit_attachment
+                and media_type.startswith("image/")
+                and not is_pdf_attachment(filename, mime_type)
+                and (
+                    part_disposition == "inline"
+                    or bool(headers.get("content-id"))
+                )
+            )
             # Use the tree path when Gmail omits the part identifier.
             stable_identity = str(payload.get("partId") or path)
             yield EmailAttachment(
@@ -794,9 +829,26 @@ class GmailReader(EmailReader):
                     "attachment_id": attachment_id,
                     "data": body.get("data"),
                 },
+                is_inline=is_inline,
             )
         for index, part in enumerate(payload.get("parts", [])):
             yield from self._mime_attachments(part, f"{path}.{index}")
+
+    def _read_body_part(
+        self, connection_id: str, message_id: str, body: Mapping[str, Any]
+    ) -> bytes:
+        """Read inline text bytes or a body stored separately by Gmail."""
+        attachment_id = body.get("attachmentId")
+        if attachment_id:
+            if not isinstance(attachment_id, str):
+                raise GmailReaderError("invalid_message_body")
+            return self.get_attachment(
+                connection_id, message_id, attachment_id
+            )
+        try:
+            return self._decode_attachment(body.get("data", ""))
+        except GmailReaderError:
+            raise GmailReaderError("invalid_message_body") from None
 
     def read_attachment(
         self, connection_id: str, message_id: str, attachment: EmailAttachment

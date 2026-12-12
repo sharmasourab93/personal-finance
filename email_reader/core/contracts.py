@@ -16,6 +16,7 @@ from email_reader.core.models import (
     EmailMessage,
     ExtractionRegistration,
     ExtractionResult,
+    MailExport,
     ProcessingClaim,
     SecretReference,
     StatementSettings,
@@ -96,6 +97,16 @@ class ExtractionRepository(Protocol):
         """Read the routing label and prior status for a registered email."""
         ...
 
+    def reserve_mail_export(
+        self,
+        identity: EmailIdentity,
+        export: MailExport,
+        *,
+        expected_status: str | None,
+    ) -> None:
+        """Save the JSON destination and timestamp before the first upload."""
+        ...
+
     def save(
         self,
         identity: EmailIdentity,
@@ -142,7 +153,7 @@ class EmailReader(Protocol):
     def read_message(
         self, connection_id: str, message_id: str
     ) -> EmailMessage:
-        """Read the message and its normalized attachment references."""
+        """Read normalized attachments and any available message content."""
         ...
 
     def read_attachment(
