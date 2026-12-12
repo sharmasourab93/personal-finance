@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Personal Finance email discovery and PDF extraction Lambda in the existing VPC.
+Description: Personal Finance email discovery and queued document extraction in the existing VPC.
 
 Parameters:
   ProjectName:
@@ -53,6 +53,39 @@ Resources:
         - Key: Environment
           Value: !Ref EnvironmentName
 
+  ExtractionDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-extraction-dlq"
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+      RedriveAllowPolicy:
+        redrivePermission: byQueue
+        sourceQueueArns:
+          - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-email-reader-extraction"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  ExtractionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-extraction"
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 345600
+      # Allow six times the Lambda timeout for throttling and retries.
+      VisibilityTimeout: 5400
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ExtractionDeadLetterQueue.Arn
+        maxReceiveCount: 5
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
   LambdaExecutionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -100,6 +133,13 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt ExtractionQueue.Arn
               - Effect: Allow
                 Action:
                   - dynamodb:DescribeStream
@@ -183,6 +223,8 @@ Resources:
             Fn::GetStackOutput:
               StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-tables"
               OutputName: EmailTransactionsStreamArn
+          EMAIL_EXTRACTION_QUEUE_URL: !Ref ExtractionQueue
+          EMAIL_EXTRACTION_QUEUE_ARN: !GetAtt ExtractionQueue.Arn
           EMAIL_EXTRACTION_BUCKET:
             Fn::GetStackOutput:
               StackName: !Sub "${ProjectName}-${EnvironmentName}-attachments"
@@ -216,6 +258,14 @@ Resources:
         OnFailure:
           Destination: !GetAtt DeadLetterQueue.Arn
 
+  ExtractionQueueMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      FunctionName: !Ref LambdaFunction
+      EventSourceArn: !GetAtt ExtractionQueue.Arn
+      BatchSize: 1
+      FunctionResponseTypes: [ReportBatchItemFailures]
+
 Outputs:
   LambdaFunctionName:
     Value: !Ref LambdaFunction
@@ -227,3 +277,7 @@ Outputs:
     Value: !GetAtt DeadLetterQueue.Arn
   DeadLetterQueueUrl:
     Value: !Ref DeadLetterQueue
+  ExtractionQueueUrl:
+    Value: !Ref ExtractionQueue
+  ExtractionDeadLetterQueueUrl:
+    Value: !Ref ExtractionDeadLetterQueue

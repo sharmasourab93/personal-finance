@@ -196,6 +196,44 @@ def test_preexisting_identical_pdf_is_reused_without_overwrite(adapter, code):
 
 
 @pytest.mark.parametrize(
+    ("existing_source", "existing_digest", "expected"),
+    [
+        (
+            "other-source",
+            hashlib.sha256(_BODY).hexdigest(),
+            "s3_object_name_conflict",
+        ),
+        (None, hashlib.sha256(_BODY).hexdigest(), "s3_object_name_conflict"),
+        ("same-source", "different-bytes", "s3_object_conflict"),
+    ],
+)
+def test_pdf_reuse_requires_matching_source_and_content(
+    adapter, existing_source, existing_digest, expected
+):
+    api, client, _, _ = adapter
+    client.put_object.side_effect = error("PreconditionFailed")
+    stored_metadata = {
+        "sha256": existing_digest,
+        "pdf-validation": "readable-unencrypted-v1",
+    }
+    if existing_source is not None:
+        stored_metadata["attachment-source"] = existing_source
+    client.head_object.return_value = {
+        "ContentType": "application/pdf",
+        "Metadata": stored_metadata,
+    }
+
+    with pytest.raises(StorageError) as failure:
+        api.put_pdf(_BODY, _DESTINATION, source_id="same-source")
+
+    assert failure.value.code == expected
+    request = client.put_object.call_args.kwargs
+    assert request["Metadata"]["attachment-source"] == "same-source"
+    assert request["IfNoneMatch"] == "*"
+    client.put_object.assert_called_once()
+
+
+@pytest.mark.parametrize(
     ("changes", "expected"),
     [
         ({"ContentType": "application/json"}, "s3_object_conflict"),

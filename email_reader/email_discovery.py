@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import partial
 from typing import Any, Protocol
 
 from email_reader.core.errors import DiscoveryError, EmailReaderError
@@ -48,6 +49,7 @@ class _DiscoveryReader(Protocol):
         *,
         query: str | None,
         check_time: Callable[[], None],
+        attachments_only: bool = False,
     ) -> Iterable[Mapping[str, Any]]:
         """Yield matching references across all pages."""
         ...
@@ -56,6 +58,17 @@ class _DiscoveryReader(Protocol):
         self, connection_id: str, message_id: str
     ) -> Mapping[str, Any]:
         """Fetch the fields used by the discovery record projection."""
+        ...
+
+    def get_pdf_message_metadata(
+        self,
+        connection_id: str,
+        message_id: str,
+        label_id: str,
+        *,
+        check_time: Callable[[], None],
+    ) -> Mapping[str, Any] | None:
+        """Fetch discovery metadata if the message has a PDF."""
         ...
 
 
@@ -179,15 +192,33 @@ class EmailDiscovery:
             raise EmailReaderError("insufficient_execution_time")
 
     def _message_record(
-        self, message_id: str, label_id: str, label_name: str
+        self,
+        message_id: str,
+        label_id: str,
+        label_name: str,
+        *,
+        has_attachment: bool,
+        check_time: Callable[[], None],
     ) -> dict[str, Any] | None:
         """Translate one matching message into its metadata-only record."""
         try:
-            message = self._reader.get_message_metadata(
-                self._connection_id, message_id
-            )
+            if has_attachment:
+                message = self._reader.get_pdf_message_metadata(
+                    self._connection_id,
+                    message_id,
+                    label_id,
+                    check_time=check_time,
+                )
+                if message is None:
+                    return None
+            else:
+                message = self._reader.get_message_metadata(
+                    self._connection_id, message_id
+                )
         except EmailReaderError as error:
-            if error.code == "message_not_found":
+            if error.code == "message_not_found" or (
+                has_attachment and error.code == "message_label_mismatch"
+            ):
                 return None
             raise
 
@@ -232,6 +263,7 @@ class EmailDiscovery:
             "received_at_local": received_at_local,
             "estimated_size_bytes": size,
             "is_read": "UNREAD" not in label_ids,
+            "has_attachment": False,
             "sender": headers.get("from", ""),
             "recipient": headers.get("to", ""),
             "subject": headers.get("subject", ""),
@@ -240,23 +272,33 @@ class EmailDiscovery:
         }
 
     def _discover_label(
-        self, row: Mapping[str, Any], context: object, label_index: int
+        self,
+        row: Mapping[str, Any],
+        context: object,
+        label_index: int,
+        *,
+        has_attachment: bool,
     ) -> dict[str, Any]:
         """Register all eligible messages before committing a label scan."""
+        # A filtered scan cannot establish progress for messages it excluded.
+        processed_field = "PdfProcessed" if has_attachment else "Processed"
+        timestamp_field = (
+            "pdf_max_timestamp" if has_attachment else "max_timestamp"
+        )
         stage = "prepare_label"
         try:
             self._check_time(context)
             label_id = row.get("label_id")
             label_name = row.get("Label_Name")
-            processed = row.get("Processed", False)
-            saved_timestamp = row.get("max_timestamp")
+            processed = row.get(processed_field, False)
+            saved_timestamp = row.get(timestamp_field)
             if (
                 not isinstance(label_id, str)
                 or not label_id.strip()
                 or not isinstance(label_name, str)
                 or not label_name.strip()
                 or not isinstance(processed, bool)
-                or ("max_timestamp" in row and saved_timestamp is None)
+                or (timestamp_field in row and saved_timestamp is None)
             ):
                 raise EmailReaderError("invalid_label_configuration")
 
@@ -278,16 +320,23 @@ class EmailDiscovery:
             latest = cutoff
             registered = skipped = 0
             stage = "list_messages"
+            check_time = partial(self._check_time, context)
+            filters = {"attachments_only": True} if has_attachment else {}
             for reference in self._reader.iter_messages(
                 self._connection_id,
                 label_id,
                 query=query,
-                check_time=lambda: self._check_time(context),
+                check_time=check_time,
+                **filters,
             ):
                 stage = "read_message_metadata"
                 self._check_time(context)
                 record = self._message_record(
-                    reference["id"], label_id, label_name
+                    reference["id"],
+                    label_id,
+                    label_name,
+                    has_attachment=has_attachment,
+                    check_time=check_time,
                 )
                 if record is None or (
                     cutoff is not None and record["internal_date_ms"] < cutoff
@@ -315,11 +364,11 @@ class EmailDiscovery:
             # A concurrent label change invalidates the checkpoint write.
             stage = "update_checkpoint"
             self._check_time(context)
-            fields: dict[str, Any] = {"Processed": True}
+            fields: dict[str, Any] = {processed_field: True}
             if latest is not None:
-                fields["max_timestamp"] = latest
+                fields[timestamp_field] = latest
             elif saved_ms is not None:
-                fields["max_timestamp"] = (
+                fields[timestamp_field] = (
                     0  # Clear the cutoff after an empty backfill.
                 )
             checkpoint_updated = not processed or latest != cutoff
@@ -333,8 +382,8 @@ class EmailDiscovery:
                     fields,
                     conditions={
                         "Label_Name": label_name,
-                        "Processed": row.get("Processed"),
-                        "max_timestamp": saved_timestamp,
+                        processed_field: row.get(processed_field),
+                        timestamp_field: saved_timestamp,
                     },
                 )
         except Exception as error:
@@ -368,11 +417,13 @@ class EmailDiscovery:
     ) -> dict[str, Any]:
         """Scan the connection's watched labels or one requested label."""
         selected = event.get("label")
+        has_attachment = event.get("has_attachment", False)
         if (
             event.get("connection_id", self._connection_id)
             != self._connection_id
             or "connection_ids" in event
             or "labels" in event
+            or not isinstance(has_attachment, bool)
             or (
                 "label" in event
                 and (not isinstance(selected, str) or not selected.strip())
@@ -407,7 +458,14 @@ class EmailDiscovery:
         failures: list[dict[str, str]] = []
         for label_index, row in enumerate(rows, start=1):
             try:
-                results.append(self._discover_label(row, context, label_index))
+                results.append(
+                    self._discover_label(
+                        row,
+                        context,
+                        label_index,
+                        has_attachment=has_attachment,
+                    )
+                )
             except EmailReaderError as error:
                 label_id = row.get("label_id")
                 failures.append(

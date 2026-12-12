@@ -7,7 +7,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from email_reader.core.errors import EmailReaderError, GmailReaderError
-from email_reader.core.models import EmailAttachment
+from email_reader.core.models import EmailAttachment, EmailBodyPart
 from email_reader.gmail import GmailReader, flat_message_response
 
 
@@ -55,6 +55,73 @@ def multipart(levels, leaf):
     for _ in range(levels):
         leaf = {"mimeType": "multipart/mixed", "parts": [leaf]}
     return leaf
+
+
+@pytest.mark.parametrize(
+    ("parts", "has_pdf"),
+    [
+        ([{"mimeType": "text/plain"}], False),
+        ([{"mimeType": "image/png", "filename": "logo.png"}], False),
+        ([{"mimeType": "text/plain", "filename": "pdf-notes.txt"}], False),
+        ([{"mimeType": "application/pdf; version=1.7"}], True),
+        (
+            [{"mimeType": "application/octet-stream", "filename": "Bank.PDF"}],
+            True,
+        ),
+    ],
+)
+def test_pdf_metadata_matches_the_attachment_rule_without_downloading(
+    gmail, parts, has_pdf
+):
+    reader, users = gmail
+    messages = users.messages.return_value
+    expected = message_response(
+        payload={"mimeType": "multipart/mixed", "parts": parts}
+    )
+    messages.get.return_value.execute.return_value = expected
+
+    result = reader.get_pdf_message_metadata("account", "wanted", "label-id")
+
+    assert result is (expected if has_pdf else None)
+    messages.get.assert_called_once()
+    request = messages.get.call_args.kwargs
+    assert request["format"] == "full"
+    assert "mimeType,filename" in request["fields"]
+    assert "body" not in request["fields"]
+    assert "data" not in request["fields"]
+    assert "raw" not in request["fields"]
+    messages.attachments.assert_not_called()
+
+
+def test_pdf_scan_looks_past_visible_non_pdf_and_respects_deadline(gmail):
+    reader, users = gmail
+    first_part = {"mimeType": "image/png", "filename": "inline.png"}
+    pdf = {"mimeType": "application/pdf"}
+    shallow = {
+        "mimeType": "multipart/mixed",
+        "parts": [first_part, multipart(3, {"mimeType": "multipart/mixed"})],
+    }
+    deep = {
+        "mimeType": "multipart/mixed",
+        "parts": [first_part, multipart(4, pdf)],
+    }
+    get = users.messages.return_value.get
+    get.return_value.execute.side_effect = [
+        message_response(payload=shallow),
+        message_response(payload=deep),
+    ]
+    check_time = Mock()
+
+    result = reader.get_pdf_message_metadata(
+        "account", "wanted", "label-id", check_time=check_time
+    )
+
+    assert result["has_attachments"] is True
+    assert [
+        invocation.kwargs["fields"].count("parts(")
+        for invocation in get.call_args_list
+    ] == [4, 8]
+    assert check_time.call_count == 2
 
 
 def test_message_summary_deepens_metadata_only_until_attachment_is_known(
@@ -291,6 +358,170 @@ def test_extracts_remote_and_inline_parts_in_mime_preorder(gmail):
     messages.get.assert_called_once_with(
         userId="me", id="wanted", format="full"
     )
+
+
+def test_reads_plain_alternative_and_ignores_embedded_logo(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "multipart/related",
+            "headers": [{"name": "From", "value": "alerts@example.net"}],
+            "parts": [
+                {
+                    "mimeType": "multipart/alternative",
+                    "parts": [
+                        {
+                            "mimeType": "text/html",
+                            "body": {"attachmentId": "unused"},
+                        },
+                        {
+                            "mimeType": "text/plain",
+                            "body": {"data": "UGxhaW4"},
+                        },
+                    ],
+                },
+                {
+                    "mimeType": "image/png",
+                    "filename": "logo.png",
+                    "body": {"attachmentId": "logo"},
+                    "headers": [{"name": "Content-ID", "value": "<logo>"}],
+                },
+            ],
+        },
+    )
+
+    message = reader.read_message("account", "wanted")
+
+    assert len(message.attachments) == 1
+    assert message.attachments[0].is_inline
+    assert message.content.sender == "alerts@example.net"
+    assert message.content.received_at == "1970-01-01T00:00:01.234+00:00"
+    assert message.content.parts == (EmailBodyPart("text/plain", "Plain"),)
+    messages.attachments.assert_not_called()
+
+
+def test_reads_externally_stored_html_body_using_declared_charset(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "text/html",
+            "headers": [
+                {
+                    "name": "Content-Type",
+                    "value": "text/html; charset=iso-8859-1",
+                }
+            ],
+            "body": {"attachmentId": "remote-body"},
+        },
+    )
+    download = messages.attachments.return_value.get
+    download.return_value.execute.return_value = {
+        "data": base64.urlsafe_b64encode(b"<p>Caf\xe9</p>").decode(),
+    }
+
+    message = reader.read_message("account", "wanted")
+
+    assert message.attachments == ()
+    assert message.content.parts == (
+        EmailBodyPart("text/html", "<p>Café</p>"),
+    )
+    download.assert_called_once_with(
+        userId="me", messageId="wanted", id="remote-body"
+    )
+
+
+@pytest.mark.parametrize("plain_data", ["*", "_w"])
+def test_unreadable_plain_alternative_uses_readable_html(gmail, plain_data):
+    reader, users = gmail
+    users.messages.return_value.get.return_value.execute.return_value = (
+        message_response(
+            payload={
+                "mimeType": "multipart/alternative",
+                "parts": [
+                    {"mimeType": "text/plain", "body": {"data": plain_data}},
+                    {
+                        "mimeType": "text/html",
+                        "body": {"data": "PHA-cGFpZDwvcD4"},
+                    },
+                ],
+            }
+        )
+    )
+
+    message = reader.read_message("account", "wanted")
+
+    assert message.content.parts == (
+        EmailBodyPart("text/html", "<p>paid</p>"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("read_failure", "expected"),
+    [
+        (None, "invalid_message_body"),
+        ("gmail_temporarily_unavailable", "gmail_temporarily_unavailable"),
+    ],
+)
+def test_alternative_rejects_corrupt_message_and_propagates_transport_failure(
+    gmail, monkeypatch, read_failure, expected
+):
+    reader, users = gmail
+    parts = [{"mimeType": "text/plain", "body": {"data": "*"}}]
+    if read_failure:
+        parts[0]["body"] = {"attachmentId": "external-part"}
+        parts.append(
+            {"mimeType": "text/html", "body": {"data": "PHA-cGFpZDwvcD4"}}
+        )
+        monkeypatch.setattr(
+            reader,
+            "get_attachment",
+            Mock(side_effect=GmailReaderError(read_failure)),
+        )
+    users.messages.return_value.get.return_value.execute.return_value = (
+        message_response(
+            payload={"mimeType": "multipart/alternative", "parts": parts}
+        )
+    )
+
+    with pytest.raises(GmailReaderError) as error:
+        reader.read_message("account", "wanted")
+
+    assert error.value.code == expected
+
+
+def test_attached_text_without_a_filename_is_still_an_attachment(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "text/plain",
+            "headers": [
+                {"name": "Content-Disposition", "value": "attachment"}
+            ],
+            "body": {"data": "YXR0YWNobWVudA"},
+        },
+    )
+
+    message = reader.read_message("account", "wanted")
+
+    assert len(message.attachments) == 1
+    assert not message.attachments[0].is_inline
+    assert message.content is None
+
+
+@pytest.mark.parametrize("body", [{}, {"data": "ICAg"}])
+def test_empty_mime_body_stays_unavailable(gmail, body):
+    reader, users = gmail
+    users.messages.return_value.get.return_value.execute.return_value = (
+        message_response(payload={"mimeType": "text/plain", "body": body})
+    )
+
+    message = reader.read_message("account", "wanted")
+
+    assert message.attachments == ()
+    assert message.content is None
 
 
 @pytest.mark.parametrize(

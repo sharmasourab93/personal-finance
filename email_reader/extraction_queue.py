@@ -1,0 +1,57 @@
+"""Send and decode SQS extraction tasks containing registered email keys."""
+
+import json
+from collections.abc import Mapping
+from typing import Any
+
+from email_reader.core.errors import EmailReaderError
+from email_reader.core.models import EmailIdentity
+
+_IDENTITY_KEYS = ("connection_id", "message_id")
+
+
+class ExtractionQueue:
+    """Publish one extraction task to the configured SQS work queue."""
+
+    def __init__(self, client: Any, url: str) -> None:
+        """Bind the publisher to the work queue URL."""
+        self._client = client
+        self._url = url
+
+    def send(self, identity: EmailIdentity) -> None:
+        """Leave the stream record retryable if SQS does not accept the task."""
+        try:
+            self._client.send_message(
+                QueueUrl=self._url,
+                MessageBody=json.dumps(identity, separators=(",", ":")),
+            )
+        except Exception:
+            raise EmailReaderError("extraction_task_enqueue_failed") from None
+
+
+def read_extraction_task(
+    record: Mapping[str, Any], queue_arn: str
+) -> EmailIdentity:
+    """Accept work only from the extraction queue and validate its keys."""
+    if (
+        record.get("eventSource") != "aws:sqs"
+        or record.get("eventSourceARN") != queue_arn
+    ):
+        raise EmailReaderError("unexpected_extraction_queue_source")
+
+    body = record.get("body")
+    if not isinstance(body, str):
+        raise EmailReaderError("invalid_extraction_task")
+    try:
+        identity = json.loads(body)
+    except ValueError, RecursionError:
+        raise EmailReaderError("invalid_extraction_task") from None
+    if not isinstance(identity, dict) or any(
+        not isinstance(identity.get(key), str) or not identity[key].strip()
+        for key in _IDENTITY_KEYS
+    ):
+        raise EmailReaderError("invalid_extraction_task")
+    return {
+        "connection_id": identity["connection_id"],
+        "message_id": identity["message_id"],
+    }

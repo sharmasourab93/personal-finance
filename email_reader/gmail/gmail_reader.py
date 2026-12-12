@@ -11,7 +11,9 @@ import base64
 import binascii
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 
 from email_reader.core.contracts import EmailReader
@@ -21,12 +23,19 @@ from email_reader.core.models import (
     DiscoveryBatch,
     EmailAttachment,
     EmailMessage,
+    is_pdf_attachment,
 )
 from email_reader.gmail.authentication import (
     GmailAuthenticator,
     GmailClientProvider,
     GmailCredentials,
     silence_oauth_logs,
+)
+from email_reader.gmail.message_content import (
+    BODY_TYPES,
+    disposition,
+    message_content,
+    part_headers,
 )
 from email_reader.gmail.response import flat_message_response
 
@@ -355,6 +364,24 @@ class GmailReader(EmailReader):
             missing_code="message_not_found",
         )
 
+    def get_pdf_message_metadata(
+        self,
+        connection_id: str,
+        message_id: str,
+        label_id: str,
+        *,
+        check_time: Callable[[], None] | None = None,
+    ) -> dict[str, Any] | None:
+        """Return body-free metadata when the message has a PDF attachment."""
+        metadata = self._response_metadata(
+            connection_id,
+            message_id,
+            label_id,
+            check_time=check_time,
+            pdf_only=True,
+        )
+        return metadata if metadata["has_attachments"] else None
+
     @flat_message_response("get_message")
     def get_message(
         self,
@@ -448,6 +475,7 @@ class GmailReader(EmailReader):
         label_id: str,
         *,
         check_time: Callable[[], None] | None = None,
+        pdf_only: bool = False,
     ) -> dict[str, Any]:
         """Read bounded MIME structure and omit body data at every depth."""
         if not isinstance(message_id, str) or not message_id.strip():
@@ -477,7 +505,7 @@ class GmailReader(EmailReader):
             if label_id not in label_ids:
                 raise GmailReaderError("message_label_mismatch")
             has_attachments = self._mime_attachment_presence(
-                metadata.get("payload"), depth
+                metadata.get("payload"), depth, pdf_only=pdf_only
             )
             if has_attachments is not None:
                 metadata["payload"].setdefault("headers", [])
@@ -495,7 +523,9 @@ class GmailReader(EmailReader):
         return fields
 
     @classmethod
-    def _mime_attachment_presence(cls, part: Any, depth: int) -> bool | None:
+    def _mime_attachment_presence(
+        cls, part: Any, depth: int, *, pdf_only: bool = False
+    ) -> bool | None:
         """Return None only when the projection needs a deeper read."""
         if not isinstance(part, dict):
             raise GmailReaderError("invalid_gmail_response")
@@ -522,7 +552,10 @@ class GmailReader(EmailReader):
         # File MIME types also cover unnamed binary attachments such as PDFs.
         media_type = mime_type.split(";", 1)[0].strip().lower()
         multipart = media_type.startswith("multipart/")
-        if (
+        if pdf_only:
+            if is_pdf_attachment(filename, mime_type):
+                return True
+        elif (
             filename
             or disposition == "attachment"
             or not (multipart or media_type.startswith("text/"))
@@ -535,7 +568,9 @@ class GmailReader(EmailReader):
             return None
         incomplete = False
         for child in children:
-            presence = cls._mime_attachment_presence(child, depth - 1)
+            presence = cls._mime_attachment_presence(
+                child, depth - 1, pdf_only=pdf_only
+            )
             if presence:
                 return True
             incomplete |= presence is None
@@ -731,16 +766,27 @@ class GmailReader(EmailReader):
     def read_message(
         self, connection_id: str, message_id: str
     ) -> EmailMessage:
-        """Normalize Gmail's MIME tree into opaque attachment descriptors."""
+        """Read attachment descriptors and exportable content from one payload."""
 
-        message = self._get_message_payload(connection_id, message_id)
+        payload = self._get_message_payload(connection_id, message_id)
         try:
-            attachments = tuple(self._mime_attachments(message["payload"]))
+            attachments = tuple(self._mime_attachments(payload["payload"]))
+            message = EmailMessage(
+                message_id=message_id, attachments=attachments
+            )
+            if message.has_attachment:
+                return message
+            content = message_content(
+                payload,
+                partial(self._read_body_part, connection_id, message_id),
+            )
+            return replace(message, content=content)
         except GmailReaderError:
             raise
+        except EmailReaderError as error:
+            raise GmailReaderError(error.code) from None
         except Exception:
             raise GmailReaderError("invalid_gmail_response") from None
-        return EmailMessage(message_id=message_id, attachments=attachments)
 
     def _mime_attachments(
         self, payload: Mapping[str, Any], path: str = "0"
@@ -752,10 +798,26 @@ class GmailReader(EmailReader):
             raise GmailReaderError("invalid_gmail_response")
         body = payload.get("body", {})
         attachment_id = body.get("attachmentId")
-        is_pdf = (
-            mime_type.split(";", 1)[0].strip().lower() == "application/pdf"
-        )
-        if attachment_id or filename or is_pdf:
+        media_type = mime_type.split(";", 1)[0].strip().lower()
+        headers = part_headers(payload)
+        part_disposition = disposition(headers)
+        explicit_attachment = part_disposition == "attachment"
+        is_pdf = media_type == "application/pdf"
+        if (
+            filename
+            or is_pdf
+            or explicit_attachment
+            or (attachment_id and media_type not in BODY_TYPES)
+        ):
+            is_inline = (
+                not explicit_attachment
+                and media_type.startswith("image/")
+                and not is_pdf_attachment(filename, mime_type)
+                and (
+                    part_disposition == "inline"
+                    or bool(headers.get("content-id"))
+                )
+            )
             # Use the tree path when Gmail omits the part identifier.
             stable_identity = str(payload.get("partId") or path)
             yield EmailAttachment(
@@ -767,9 +829,26 @@ class GmailReader(EmailReader):
                     "attachment_id": attachment_id,
                     "data": body.get("data"),
                 },
+                is_inline=is_inline,
             )
         for index, part in enumerate(payload.get("parts", [])):
             yield from self._mime_attachments(part, f"{path}.{index}")
+
+    def _read_body_part(
+        self, connection_id: str, message_id: str, body: Mapping[str, Any]
+    ) -> bytes:
+        """Read inline text bytes or a body stored separately by Gmail."""
+        attachment_id = body.get("attachmentId")
+        if attachment_id:
+            if not isinstance(attachment_id, str):
+                raise GmailReaderError("invalid_message_body")
+            return self.get_attachment(
+                connection_id, message_id, attachment_id
+            )
+        try:
+            return self._decode_attachment(body.get("data", ""))
+        except GmailReaderError:
+            raise GmailReaderError("invalid_message_body") from None
 
     def read_attachment(
         self, connection_id: str, message_id: str, attachment: EmailAttachment

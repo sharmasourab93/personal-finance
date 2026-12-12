@@ -169,7 +169,7 @@ def test_extraction_uses_one_ssm_client_and_skips_password_secret_for_no_pdf(
     messages = mock_gmail.return_value.users.return_value.messages.return_value
     messages.get.return_value.execute.return_value = {
         "id": "message",
-        "payload": {"mimeType": "text/plain", "body": {}},
+        "payload": {"mimeType": "image/png", "filename": "attachment.png"},
     }
     extraction = build_email_extraction(
         dynamodb=dynamodb, environment=settings, aws_session=session
@@ -193,6 +193,7 @@ def test_extraction_uses_one_ssm_client_and_skips_password_secret_for_no_pdf(
             "extraction_status": "NO_PDF",
             "extraction_objects": [],
             "extraction_error": None,
+            "has_attachment": True,
         },
         conditions={"extraction_status": None},
     )

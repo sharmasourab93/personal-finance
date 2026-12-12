@@ -10,7 +10,7 @@ from pypdf.generic import DecodedStreamObject
 from pypdf.xmp import XmpInformation
 
 from email_reader.core.errors import PdfProcessingError
-from email_reader.pdf_processor import PdfProcessor
+from email_reader.file_processor import PdfProcessor
 
 _PASSWORD = "sensitive-synthetic-password"
 _TITLE = "Synthetic statement title"
@@ -63,7 +63,7 @@ def test_unlock_rewrites_real_pdf_and_preserves_pages_text_stream_and_titles(
     processor, make_pdf, algorithm, caplog
 ):
     encrypted = make_pdf(algorithm=algorithm)
-    caplog.set_level("DEBUG", logger="email_reader.pdf_processor")
+    caplog.set_level("DEBUG", logger="email_reader.file_processor")
 
     assert processor.is_encrypted(encrypted) is True
     unlocked = processor.unlock_pdf(encrypted, _PASSWORD)
@@ -234,6 +234,7 @@ def test_output_writer_failure_is_sanitized(
 
     assert caught.value.code == "pdf_rewrite_failed"
     assert "pdf_rewrite_failed" in caplog.text
+    assert "stage=write_output error_type=OSError" in caplog.text
     assert _PARSER_SECRET not in str(caught.value) + caplog.text
 
 
@@ -241,7 +242,7 @@ def test_unreadable_optional_xmp_does_not_prevent_page_recovery(
     processor, make_pdf, monkeypatch, caplog
 ):
     encrypted = make_pdf(algorithm="AES-256")
-    caplog.set_level("DEBUG", logger="email_reader.pdf_processor")
+    caplog.set_level("DEBUG", logger="email_reader.file_processor")
 
     def broken_xmp(_):
         raise PdfReadError(_PARSER_SECRET)
@@ -255,6 +256,27 @@ def test_unreadable_optional_xmp_does_not_prevent_page_recovery(
     assert reader.metadata.title == _TITLE
     assert reader.xmp_metadata is None
     assert "Skipped unreadable optional PDF metadata" in caplog.text
+    assert _PARSER_SECRET not in caplog.text
+
+
+def test_unreadable_document_info_does_not_hide_the_xmp_title(
+    processor, make_pdf, monkeypatch, caplog
+):
+    encrypted = make_pdf(algorithm="AES-256")
+    caplog.set_level("DEBUG", logger="email_reader.file_processor")
+
+    def broken_info(_):
+        raise ValueError(_PARSER_SECRET)
+
+    with monkeypatch.context() as local:
+        local.setattr(PdfReader, "metadata", property(broken_info))
+        unlocked = processor.unlock_pdf(encrypted, _PASSWORD)
+
+    reader = PdfReader(BytesIO(unlocked), strict=True)
+    assert len(reader.pages) == 2
+    assert reader.metadata.title is None
+    assert reader.xmp_metadata.dc_title == _LOCALIZED_TITLES
+    assert "Skipped unreadable optional PDF document info" in caplog.text
     assert _PARSER_SECRET not in caplog.text
 
 

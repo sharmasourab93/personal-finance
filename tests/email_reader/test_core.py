@@ -124,22 +124,28 @@ def test_logging_preserves_existing_root_handlers(monkeypatch):
     assert root.handlers == handlers
 
 
+@pytest.mark.parametrize("level", [None, logging.INFO])
 def test_configure_logging_prints_to_console_when_no_host_handler(
-    monkeypatch, capsys
+    monkeypatch, capsys, level
 ):
     root = logging.getLogger()
     package_logger = logging.getLogger("email_reader")
     monkeypatch.setattr(root, "handlers", [])
     monkeypatch.setattr(package_logger, "level", package_logger.level)
 
-    configure_logging()
-    package_logger.debug("ignore-debug-by-default")
+    if level is None:
+        configure_logging()
+    else:
+        configure_logging(level)
+    package_logger.debug("capture-console-debug")
     package_logger.info("capture-console-info")
 
     assert len(root.handlers) == 1
     output = capsys.readouterr().err
     assert "INFO email_reader capture-console-info" in output
-    assert "ignore-debug-by-default" not in output
+    assert ("DEBUG email_reader capture-console-debug" in output) == (
+        level is None
+    )
 
 
 @pytest.mark.parametrize(

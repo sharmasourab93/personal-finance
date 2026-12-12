@@ -16,6 +16,7 @@ from email_reader.core.models import Destination, StorageResult
 _LOGGER = logging.getLogger(__name__)
 _MAX_PUT_ATTEMPTS = 3
 _CONFLICT_RETRY_DELAY_SECONDS = 0.1
+_ATTACHMENT_SOURCE = "attachment-source"
 
 
 class S3Api:
@@ -73,12 +74,15 @@ class S3Api:
         destination: Destination,
         content_type: str,
         pdf: bool = False,
+        source_id: str | None = None,
     ) -> StorageResult:
         """Create the object or accept a matching prior write."""
         bucket, key = self._validate_destination(destination)
         metadata = {"sha256": hashlib.sha256(content).hexdigest()}
         if pdf:
             metadata["pdf-validation"] = "readable-unencrypted-v1"
+        if source_id is not None:
+            metadata[_ATTACHMENT_SOURCE] = source_id
 
         for attempt in range(_MAX_PUT_ATTEMPTS):
             try:
@@ -156,6 +160,13 @@ class S3Api:
             )
             raise StorageError("s3_existing_object_check_failed") from None
 
+        source_id = metadata.get(_ATTACHMENT_SOURCE)
+        if (
+            source_id is not None
+            and existing_metadata.get(_ATTACHMENT_SOURCE) != source_id
+        ):
+            raise StorageError("s3_object_name_conflict") from None
+
         if existing_type != content_type or any(
             existing_metadata.get(field) != value
             for field, value in metadata.items()
@@ -187,9 +198,19 @@ class S3Api:
         return self._put(content, destination, "application/json")
 
     def put_pdf(
-        self, pdf_bytes: bytes, destination: Destination
+        self,
+        pdf_bytes: bytes,
+        destination: Destination,
+        *,
+        source_id: str | None = None,
     ) -> StorageResult:
         """Validate PDF bytes before attempting the conditional write."""
 
         self._pdf_validator.validate_pdf(pdf_bytes)
-        return self._put(pdf_bytes, destination, "application/pdf", pdf=True)
+        return self._put(
+            pdf_bytes,
+            destination,
+            "application/pdf",
+            pdf=True,
+            source_id=source_id,
+        )

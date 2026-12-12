@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -15,11 +16,26 @@ from email_reader.core.models import (
     DestinationSnapshot,
     DocumentRoute,
     EmailAttachment,
+    EmailIdentity,
 )
 
 _PDF_EXTENSION = ".pdf"
 _DEFAULT_PDF_FILENAME = "document.pdf"
 _MAX_S3_KEY_BYTES = 1024
+_MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
 _FILENAME_ESCAPE = str.maketrans(
     {"%": "%25", "/": "%2F", "\\": "%5C", "?": "%3F", "#": "%23"}
 )
@@ -54,15 +70,8 @@ def _pdf_stem(filename: str) -> str:
     return filename
 
 
-def email_pdf_destination(
-    bucket: str,
-    prefix: str | None,
-    connection_id: str,
-    message_id: str,
-    attachment: EmailAttachment,
-) -> Destination:
-    """Append a stable attachment path to the configured S3 key prefix."""
-    # Validate the configured prefix without changing its bytes in the key.
+def _statement_prefix(prefix: str | None) -> str:
+    """Validate the configured prefix without changing its bytes."""
     if prefix is None:
         raise EmailReaderError("statement_route_not_configured")
     parts = prefix.rstrip("/").split("/")
@@ -70,6 +79,18 @@ def email_pdf_destination(
         character in "\\?#" or ord(character) < 32 for character in prefix
     ):
         raise EmailReaderError("invalid_statement_s3_prefix")
+    return prefix if prefix.endswith("/") else prefix + "/"
+
+
+def email_pdf_destination(
+    bucket: str,
+    prefix: str | None,
+    attachment: EmailAttachment,
+    *,
+    collision_suffix: str | None = None,
+) -> Destination:
+    """Place a PDF directly under its configured statement prefix."""
+    parent = _statement_prefix(prefix)
 
     # Keep the filename readable and match the case-sensitive PDF filter.
     filename = attachment.filename or _DEFAULT_PDF_FILENAME
@@ -77,19 +98,31 @@ def email_pdf_destination(
         ord(character) < 32 for character in filename
     ):
         raise EmailReaderError("invalid_attachment_filename")
-    filename = _pdf_stem(filename.translate(_FILENAME_ESCAPE)) + _PDF_EXTENSION
-
-    # Separate same-name attachments and reuse their keys on retries.
-    identity = hashlib.sha256(
-        attachment.attachment_id.encode("utf-8")
-    ).hexdigest()
-    suffix = "/".join(
-        (_component(connection_id), _component(message_id), identity, filename)
-    )
-    separator = "" if prefix.endswith("/") else "/"
-    key = prefix + separator + suffix
+    stem = _pdf_stem(filename.translate(_FILENAME_ESCAPE))
+    suffix = f"-{collision_suffix}" if collision_suffix else ""
+    key = f"{parent}{stem}{suffix}{_PDF_EXTENSION}"
     if len(key.encode("utf-8")) > _MAX_S3_KEY_BYTES:
         raise EmailReaderError("invalid_attachment_filename")
+    return {"bucket": bucket, "key": key}
+
+
+def email_json_destination(
+    bucket: str,
+    prefix: str | None,
+    identity: EmailIdentity,
+    processed_at: datetime,
+) -> Destination:
+    """Address one transaction email by its processing month and identity."""
+    parent = _statement_prefix(prefix)
+    source = json.dumps(
+        (identity["connection_id"], identity["message_id"]),
+        separators=(",", ":"),
+    )
+    message_key = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    month = _MONTHS[processed_at.month - 1]
+    key = f"{parent}transactions/{processed_at.year:04d}/{month}/{message_key}.json"
+    if len(key.encode("utf-8")) > _MAX_S3_KEY_BYTES:
+        raise EmailReaderError("invalid_statement_s3_prefix")
     return {"bucket": bucket, "key": key}
 
 

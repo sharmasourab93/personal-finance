@@ -52,6 +52,9 @@ Resources:
         processed_timestamp: { Type: S, Description: UTC ISO 8601 time when discovery prepares the insert }
         estimated_size_bytes: { Type: N, Nullable: true, Description: Gmail estimated message size in bytes }
         is_read: { Type: BOOL, Description: Whether the message lacks the Gmail UNREAD label }
+        has_attachment:
+          Type: BOOL
+          Description: Defaults to false at registration and records attachment presence after extraction reads the message.
         sender: { Type: S, Description: From header }
         recipient: { Type: S, Description: To header }
         subject: { Type: S, Description: Subject header }

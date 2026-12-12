@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -9,6 +10,7 @@ from email_reader.core.errors import EmailReaderError
 from email_reader.core.models import DocumentRoute, EmailAttachment
 from email_reader.core.routing import (
     DocumentRouter,
+    email_json_destination,
     email_pdf_destination,
     load_label_rules,
 )
@@ -262,27 +264,22 @@ def test_snapshot_preserves_bucket_and_escapes_filename(router):
     }
 
 
-def test_statement_key_is_idempotent_and_separates_same_name_uploads():
-    first = EmailAttachment("first", "file%/?# name.PDF", "application/pdf")
-    second = EmailAttachment("second", first.filename, first.mime_type)
-    key = email_pdf_destination("bucket", "prefix/", "conn/id", "..", first)[
-        "key"
-    ]
+@pytest.mark.parametrize("prefix", ["statements/SBICC", "statements/SBICC/"])
+def test_statement_filename_stays_directly_under_its_configured_prefix(prefix):
+    attachment = EmailAttachment(
+        "attachment", "file%/?# name.PDF", "application/pdf"
+    )
 
-    assert (
-        email_pdf_destination("bucket", "prefix", "conn/id", "..", first)[
-            "key"
-        ]
-        == key
-    )
-    assert (
-        email_pdf_destination("bucket", "prefix", "conn/id", "..", second)[
-            "key"
-        ]
-        != key
-    )
-    assert key.startswith("prefix/conn%2Fid/%2E%2E/")
-    assert key.endswith("/file%25%2F%3F%23 name.pdf")
+    assert email_pdf_destination("bucket", prefix, attachment) == {
+        "bucket": "bucket",
+        "key": "statements/SBICC/file%25%2F%3F%23 name.pdf",
+    }
+    assert email_pdf_destination(
+        "bucket", prefix, attachment, collision_suffix="abc123"
+    ) == {
+        "bucket": "bucket",
+        "key": "statements/SBICC/file%25%2F%3F%23 name-abc123.pdf",
+    }
 
 
 @pytest.mark.parametrize(
@@ -308,26 +305,27 @@ def test_statement_key_rejects_invalid_prefix_or_filename(
         email_pdf_destination(
             "bucket",
             prefix,
-            "conn",
-            "message",
             EmailAttachment("id", filename, "application/pdf"),
         )
 
     assert failure.value.code == reason
 
 
-def test_statement_key_uses_default_name_and_enforces_utf8_byte_limit():
+@pytest.mark.parametrize("collision_suffix", [None, "abc123"])
+def test_statement_key_uses_default_name_and_enforces_utf8_byte_limit(
+    collision_suffix,
+):
     def key(filename):
         return email_pdf_destination(
             "bucket",
             "prefix",
-            "conn",
-            "message",
             EmailAttachment("id", filename, "application/pdf"),
+            collision_suffix=collision_suffix,
         )["key"]
 
-    assert key(None).endswith("/document.pdf")
-    assert key("statement").endswith("/statement.pdf")
+    suffix = f"-{collision_suffix}" if collision_suffix else ""
+    assert key(None) == f"prefix/document{suffix}.pdf"
+    assert key("statement") == f"prefix/statement{suffix}.pdf"
     fixed_size = len(key("a.pdf").encode("utf-8")) - 1
     stem = "a" * (1024 - fixed_size - 2) + "\u00e9"
     assert len(key(stem + ".pdf").encode("utf-8")) == 1024
@@ -336,3 +334,29 @@ def test_statement_key_uses_default_name_and_enforces_utf8_byte_limit():
         key(stem + "a.pdf")
 
     assert failure.value.code == "invalid_attachment_filename"
+
+
+def test_json_key_uses_processing_month_and_checks_the_utf8_byte_boundary():
+    when = datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc)
+    identity = {"connection_id": "account", "message_id": "synthetic/message"}
+
+    short_key = email_json_destination("bucket", "x", identity, when)["key"]
+    prefix = "x" * (1024 - len(short_key) - 1) + "\u00e9"
+    key = email_json_destination("bucket", prefix, identity, when)["key"]
+    assert len(key.encode("utf-8")) == 1024
+    assert key.startswith(prefix + "/transactions/2026/Dec/")
+    assert key.endswith(".json")
+    assert "synthetic/message" not in key
+    assert (
+        email_json_destination("bucket", prefix + "/", identity, when)["key"]
+        == key
+    )
+    assert (
+        email_json_destination(
+            "bucket", prefix, identity | {"connection_id": "other"}, when
+        )["key"]
+        != key
+    )
+
+    with pytest.raises(EmailReaderError, match="invalid_statement_s3_prefix"):
+        email_json_destination("bucket", prefix + "x", identity, when)
