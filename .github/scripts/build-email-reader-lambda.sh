@@ -18,7 +18,7 @@ python -m pip install --disable-pip-version-check --quiet --no-compile --only-bi
 # Keep the package at the ZIP root and copy discovery and extraction runtime files.
 (
   cd email_reader
-  find __init__.py lambda_handler.py execution_context.py email_discovery.py email_extraction.py \
+  find __init__.py lambda_handler.py execution_context.py email_discovery.py email_extraction.py extraction_queue.py \
     core dynamodb file_processor gmail s3 \
     -type d \( -name __pycache__ -o -name tests \) -prune \
     -o -type f -name '*.py' ! -path gmail/local.py ! -path gmail/authorize.py \

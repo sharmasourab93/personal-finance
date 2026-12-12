@@ -1,6 +1,7 @@
 """Exercise Lambda cold starts, event dispatch, and batch failure reporting."""
 
 import importlib.util
+import json
 import logging
 from pathlib import Path
 from unittest.mock import Mock, call
@@ -9,11 +10,25 @@ import boto3
 import pytest
 
 from email_reader.core.errors import EmailReaderError
+from email_reader.core.models import ExtractionResult
 from email_reader.execution_context import ExecutionContext
 
 _HANDLER = (
     Path(__file__).resolve().parents[2] / "email_reader" / "lambda_handler.py"
 )
+_QUEUE_ARN = "arn:aws:sqs:us-east-1:123456789012:extraction"
+_QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/123456789012/extraction"
+
+
+def sqs_record(sqs_id="task-1", email_id="synthetic-email"):
+    return {
+        "eventSource": "aws:sqs",
+        "eventSourceARN": _QUEUE_ARN,
+        "messageId": sqs_id,
+        "body": json.dumps(
+            {"connection_id": "synthetic-connection", "message_id": email_id}
+        ),
+    }
 
 
 @pytest.fixture
@@ -188,16 +203,20 @@ def test_explicit_discovery_is_used_without_runtime_factory(
         (
             "stream_arn",
             "transaction_stream_not_configured",
-            "configure_extraction",
+            "configure_stream_dispatch",
         ),
-        ("extraction", "extraction_not_configured", "configure_extraction"),
+        (
+            "queue",
+            "extraction_queue_not_configured",
+            "configure_stream_dispatch",
+        ),
     ],
 )
 def test_missing_explicit_dependencies_report_reason(
     lambda_module, stream_arn, stream_record, caplog, route, reason, stage
 ):
     context = ExecutionContext(
-        stream_arn=stream_arn if route == "extraction" else "",
+        stream_arn=stream_arn if route == "queue" else "",
     )
     event = (
         {"event_type": "EMAIL_DISCOVERY"}
@@ -212,12 +231,12 @@ def test_missing_explicit_dependencies_report_reason(
     assert f"stage={stage} reason={reason}" in caplog.text
 
 
-def test_stream_uses_configured_arn_and_only_delivers_inserts(
+def test_stream_queues_only_inserts_without_building_extraction(
     lambda_module, stream_arn, stream_record, monkeypatch, caplog
 ):
     monkeypatch.setenv("EMAIL_TRANSACTIONS_STREAM_ARN", stream_arn)
-    extraction = Mock()
-    build = Mock(return_value=extraction)
+    monkeypatch.setenv("EMAIL_EXTRACTION_QUEUE_URL", _QUEUE_URL)
+    build = Mock()
     monkeypatch.setattr(lambda_module, "build_email_extraction", build)
     caplog.set_level(logging.INFO, logger="email_reader")
     context = object()
@@ -234,35 +253,73 @@ def test_stream_uses_configured_arn_and_only_delivers_inserts(
         "batchItemFailures": []
     }
 
-    build.assert_called_once_with(
-        dynamodb=lambda_module._EMAIL_DYNAMODB,
-        aws_session=lambda_module._AWS_SESSION,
-    )
-    assert extraction.run.call_args_list == [
-        call("synthetic-connection", "first", context),
-        call("synthetic-connection", "second", context),
+    build.assert_not_called()
+    send = lambda_module._AWS_SESSION.client.return_value.send_message
+    assert [request.kwargs["QueueUrl"] for request in send.call_args_list] == [
+        _QUEUE_URL
+    ] * 2
+    assert [
+        json.loads(request.kwargs["MessageBody"])
+        for request in send.call_args_list
+    ] == [
+        {"connection_id": "synthetic-connection", "message_id": "first"},
+        {"connection_id": "synthetic-connection", "message_id": "second"},
     ]
-    assert "records=4 inserts_processed=2 skipped=2" in caplog.text
+    assert "records=4 tasks_queued=2 skipped=2" in caplog.text
+
+
+def test_warm_stream_invocations_reuse_sqs_client(
+    lambda_module, stream_arn, stream_record, monkeypatch
+):
+    monkeypatch.setenv("EMAIL_TRANSACTIONS_STREAM_ARN", stream_arn)
+    monkeypatch.setenv("EMAIL_EXTRACTION_QUEUE_URL", _QUEUE_URL)
+
+    for _ in range(2):
+        assert lambda_module.lambda_handler(
+            {"Records": [stream_record()]}, None
+        ) == {"batchItemFailures": []}
+
+    assert [
+        request.args[0]
+        for request in lambda_module._AWS_SESSION.client.call_args_list
+    ] == ["dynamodb", "sqs"]
+
+
+def test_queue_client_initialization_failure_does_not_acknowledge_stream(
+    lambda_module, stream_arn, stream_record, monkeypatch, caplog
+):
+    monkeypatch.setenv("EMAIL_TRANSACTIONS_STREAM_ARN", stream_arn)
+    monkeypatch.setenv("EMAIL_EXTRACTION_QUEUE_URL", _QUEUE_URL)
+    lambda_module._AWS_SESSION.client.side_effect = RuntimeError(
+        "private-sdk-detail"
+    )
+
+    with pytest.raises(
+        EmailReaderError, match="extraction_queue_initialization_failed"
+    ):
+        lambda_module.lambda_handler({"Records": [stream_record()]}, None)
+
+    assert "private-sdk-detail" not in caplog.text
 
 
 @pytest.mark.parametrize(
     ("failure_stage", "reason"),
     [
         ("decode_record", "unexpected_stream_source"),
-        ("extract_email", "dynamodb_throttled"),
+        ("enqueue_extraction", "extraction_task_enqueue_failed"),
     ],
 )
 def test_stream_returns_first_failed_sequence_and_stops(
     lambda_module, stream_arn, stream_record, caplog, failure_stage, reason
 ):
-    extraction = Mock()
+    queue = Mock()
     bad = stream_record(
         message_id="private-message", sequence="private-sequence"
     )
     if failure_stage == "decode_record":
         bad["eventSourceARN"] = "private-unexpected-source"
     else:
-        extraction.run.side_effect = [None, EmailReaderError(reason)]
+        queue.send.side_effect = [None, EmailReaderError(reason)]
     event = {
         "Records": [
             stream_record(message_id="first"),
@@ -276,16 +333,23 @@ def test_stream_returns_first_failed_sequence_and_stops(
         event,
         context,
         execution=ExecutionContext(
-            extraction=extraction, stream_arn=stream_arn
+            extraction_queue=queue, stream_arn=stream_arn
         ),
     ) == {"batchItemFailures": [{"itemIdentifier": "private-sequence"}]}
 
-    expected_calls = [call("synthetic-connection", "first", context)]
-    if failure_stage == "extract_email":
+    expected_calls = [
+        call({"connection_id": "synthetic-connection", "message_id": "first"})
+    ]
+    if failure_stage == "enqueue_extraction":
         expected_calls.append(
-            call("synthetic-connection", "private-message", context)
+            call(
+                {
+                    "connection_id": "synthetic-connection",
+                    "message_id": "private-message",
+                }
+            )
         )
-    assert extraction.run.call_args_list == expected_calls
+    assert queue.send.call_args_list == expected_calls
     assert (
         f"record_index=2 records=3 stage={failure_stage} reason={reason}"
         in caplog.text
@@ -297,56 +361,156 @@ def test_stream_returns_first_failed_sequence_and_stops(
 def test_failed_record_requires_a_string_sequence(
     lambda_module, stream_arn, stream_record, caplog, sequence
 ):
-    extraction = Mock()
-    extraction.run.side_effect = EmailReaderError("dynamodb_throttled")
+    queue = Mock()
+    queue.send.side_effect = EmailReaderError("extraction_task_enqueue_failed")
 
     with pytest.raises(EmailReaderError) as failure:
         lambda_module.lambda_handler(
             {"Records": [stream_record(sequence=sequence)]},
             None,
             execution=ExecutionContext(
-                extraction=extraction, stream_arn=stream_arn
+                extraction_queue=queue, stream_arn=stream_arn
             ),
         )
 
     assert failure.value.code == "invalid_stream_sequence_number"
-    assert "record_index=1 stage=extract_email" in caplog.text
+    assert "record_index=1 stage=enqueue_extraction" in caplog.text
 
 
 def test_non_mapping_record_after_valid_record_rejects_batch(
     lambda_module, stream_arn, stream_record
 ):
-    extraction = Mock()
+    queue = Mock()
 
     with pytest.raises(EmailReaderError) as failure:
         lambda_module.lambda_handler(
             {"Records": [stream_record(), None, stream_record()]},
             None,
             execution=ExecutionContext(
-                extraction=extraction, stream_arn=stream_arn
+                extraction_queue=queue, stream_arn=stream_arn
             ),
         )
 
     assert failure.value.code == "invalid_stream_record"
-    extraction.run.assert_called_once()
+    queue.send.assert_called_once()
 
 
 def test_unexpected_failure_propagates_without_logging_payload(
     lambda_module, stream_arn, stream_record, caplog
 ):
-    extraction = Mock()
+    queue = Mock()
     original = RuntimeError("private-raw-exception")
-    extraction.run.side_effect = original
+    queue.send.side_effect = original
 
     with pytest.raises(RuntimeError) as failure:
         lambda_module.lambda_handler(
             {"Records": [stream_record()]},
             None,
             execution=ExecutionContext(
-                extraction=extraction, stream_arn=stream_arn
+                extraction_queue=queue, stream_arn=stream_arn
             ),
         )
 
     assert failure.value is original
     assert "stage=run_stream_batch reason=RuntimeError" in caplog.text
     assert "private-" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("execution", "reason"),
+    [
+        (ExecutionContext(), "extraction_queue_not_configured"),
+        (
+            ExecutionContext(extraction_queue_arn=_QUEUE_ARN),
+            "extraction_not_configured",
+        ),
+    ],
+)
+def test_queue_requires_configured_source_and_extractor(
+    lambda_module, execution, reason
+):
+    with pytest.raises(EmailReaderError, match=reason):
+        lambda_module.lambda_handler(
+            {"Records": [sqs_record()]}, None, execution=execution
+        )
+
+
+def test_queue_reports_only_failing_sqs_message_ids(lambda_module, caplog):
+    extraction = Mock()
+    extraction.run.side_effect = [
+        ExtractionResult((), error_code="pdf_password_invalid"),
+        EmailReaderError("dynamodb_throttled"),
+        RuntimeError("private-sdk-detail"),
+        ExtractionResult(({"bucket": "bucket", "key": "statement.pdf"},)),
+        ExtractionResult((), has_attachment=True),
+        None,
+    ]
+    context = object()
+    event = {
+        "Records": [
+            sqs_record(f"task-{idx}", f"email-{idx}") for idx in range(6)
+        ]
+    }
+
+    response = lambda_module.lambda_handler(
+        event,
+        context,
+        execution=ExecutionContext(
+            extraction=extraction, extraction_queue_arn=_QUEUE_ARN
+        ),
+    )
+
+    assert response == {
+        "batchItemFailures": [
+            {"itemIdentifier": f"task-{idx}"} for idx in range(3)
+        ]
+    }
+    assert extraction.run.call_args_list == [
+        call("synthetic-connection", f"email-{idx}", context)
+        for idx in range(6)
+    ]
+    assert "pdf_password_invalid" in caplog.text
+    assert "dynamodb_throttled" in caplog.text
+    assert "private-sdk-detail" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        {"eventSourceARN": "private-wrong-queue"},
+        {"body": "private-malformed-body"},
+        {"body": None},
+        {"body": "[]"},
+        {"body": '{"connection_id":"account","message_id":" "}'},
+    ],
+)
+def test_queue_rejects_invalid_tasks_without_provider_io(
+    lambda_module, caplog, replacement
+):
+    extraction = Mock()
+    response = lambda_module.lambda_handler(
+        {"Records": [sqs_record() | replacement]},
+        None,
+        execution=ExecutionContext(
+            extraction=extraction, extraction_queue_arn=_QUEUE_ARN
+        ),
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "task-1"}]}
+    extraction.run.assert_not_called()
+    assert "private-" not in caplog.text
+
+
+def test_queue_cannot_acknowledge_a_record_without_sqs_message_id(
+    lambda_module,
+):
+    extraction = Mock()
+    with pytest.raises(EmailReaderError, match="invalid_sqs_message_id"):
+        lambda_module.lambda_handler(
+            {"Records": [sqs_record(sqs_id=" ")]},
+            None,
+            execution=ExecutionContext(
+                extraction=extraction, extraction_queue_arn=_QUEUE_ARN
+            ),
+        )
+    extraction.run.assert_not_called()

@@ -111,11 +111,12 @@ class EmailExtraction:
 
     def run(
         self, connection_id: str, message_id: str, context: object = None
-    ) -> None:
+    ) -> ExtractionResult | None:
         """Load a registered email, export its documents, and commit the outcome.
 
         A completed extraction or a previous no-PDF result is final. A failed
-        extraction remains eligible for an explicit replay after correction.
+        extraction remains eligible on redelivery after correction. Return
+        None for missing or finalized registrations.
         """
         if connection_id != self._connection["connection_id"]:
             error = EmailReaderError("invalid_extraction_connection")
@@ -184,6 +185,7 @@ class EmailExtraction:
                 "reason": result.error_code,
             },
         )
+        return result
 
     def _extract_documents(
         self,

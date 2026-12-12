@@ -1,9 +1,11 @@
 """Register email metadata and export statement PDFs or transaction JSON.
 
-``lambda_handler`` dispatches to the use cases built by ``execution_context``.
+``lambda_handler`` dispatches discovery and extraction through the use cases
+built by ``execution_context``.
 ``email_discovery`` scans watched labels, registers each matching message,
 and advances its checkpoint after a successful scan. ``email_extraction``
-handles transaction inserts and records the outcome of each export.
+records the outcome of each export. The transaction stream enqueues one task
+per insert. SQS invokes the same Lambda to extract the registered message.
 The Lambda reuses its DynamoDB client across invocations.
 
 ``core`` defines contracts, shared models, secret resolution, and routing.
@@ -31,8 +33,20 @@ Runtime configuration
 come from ``GMAIL_CREDENTIALS_REFERENCE`` or the local OAuth environment
 settings. Discovery reads ``DYNAMODB_LABELS_TABLE_NAME`` and writes to
 ``DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME``, with ``DYNAMODB_TABLE_NAME`` as
-its legacy fallback. Extraction also uses ``EMAIL_TRANSACTIONS_STREAM_ARN``,
-``STATEMENT_PASSWORDS_REFERENCE``, and ``EMAIL_EXTRACTION_BUCKET``.
+its legacy fallback. Stream dispatch uses ``EMAIL_TRANSACTIONS_STREAM_ARN``
+and ``EMAIL_EXTRACTION_QUEUE_URL``. The extraction worker validates
+``EMAIL_EXTRACTION_QUEUE_ARN`` and uses ``STATEMENT_PASSWORDS_REFERENCE``
+and ``EMAIL_EXTRACTION_BUCKET`` for export.
+
+Extraction retries
+------------------
+An extraction task contains only the connection and message IDs. SQS moves
+tasks that exhaust the work queue's receive limit to the extraction DLQ.
+The handler reports both retryable errors and persisted ``FAILED`` outcomes
+as failed tasks. After correcting the cause, use **Start DLQ redrive** on
+the extraction DLQ to return tasks to the work queue. The operator needs
+SQS redrive permissions on that queue pair. Stream dispatch and asynchronous
+invocation failures continue to use the original Email Reader DLQ.
 
 Discovery handles the ``EMAIL_DISCOVERY`` event and optionally accepts an
 exact label name. Pass ``"has_attachment": true`` to register only messages

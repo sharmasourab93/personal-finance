@@ -20,6 +20,7 @@ from email_reader.email_extraction import (
 
 if TYPE_CHECKING:
     from email_reader.dynamodb import EmailReaderDynamoDBApi
+    from email_reader.extraction_queue import ExtractionQueue
     from email_reader.gmail import GmailReader
 
 logger = logging.getLogger(__name__)
@@ -28,11 +29,13 @@ _STATEMENT_PASSWORDS_REFERENCE = "STATEMENT_PASSWORDS_REFERENCE"
 
 @dataclass(frozen=True)
 class ExecutionContext:
-    """Explicit dependencies for invoking either Lambda route locally."""
+    """Explicit dependencies for invoking Lambda routes locally."""
 
     discovery: EmailDiscovery | None = None
     extraction: EmailExtraction | None = None
     stream_arn: str = field(default="", repr=False)
+    extraction_queue: ExtractionQueue | None = None
+    extraction_queue_arn: str = field(default="", repr=False)
 
 
 def _gmail_reader(
@@ -122,7 +125,7 @@ def build_email_extraction(
     aws_session: Any,
     environment: Mapping[str, str] | None = None,
 ) -> EmailExtraction:
-    """Build the stream extraction use case with its runtime adapters."""
+    """Build the extraction use case with its runtime adapters."""
     from email_reader.core.reader_registry import EmailReaderRegistry
     from email_reader.core.secrets import ReferencedStatementSettingsProvider
     from email_reader.dynamodb.extraction_repository import (

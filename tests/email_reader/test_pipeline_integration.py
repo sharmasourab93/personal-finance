@@ -21,12 +21,18 @@ from email_reader.email_discovery import EmailDiscovery
 from email_reader.gmail import GmailReader
 
 _STREAM_ARN = "arn:aws:dynamodb:ap-south-1:123456789012:table/EmailTransactions/stream/fixture"
+_QUEUE_ARN = "arn:aws:sqs:ap-south-1:123456789012:fixture-extraction"
+_QUEUE_URL = (
+    "https://sqs.ap-south-1.amazonaws.com/123456789012/fixture-extraction"
+)
 _LABEL = "Bank/Example/Statements"
 _BANK_PREFIX = "fixture/statements/bank/Example/"
 _PASSWORD = "fixture-password"
 _SETTINGS = {
     "DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME": "EmailTransactions",
     "EMAIL_TRANSACTIONS_STREAM_ARN": _STREAM_ARN,
+    "EMAIL_EXTRACTION_QUEUE_ARN": _QUEUE_ARN,
+    "EMAIL_EXTRACTION_QUEUE_URL": _QUEUE_URL,
     "GMAIL_CONNECTION_ID": "default",
     "STATEMENT_PASSWORDS_REFERENCE": "/fixture/statements",
     "EMAIL_EXTRACTION_BUCKET": "fixture-bucket",
@@ -45,6 +51,21 @@ def stream_record(name="INSERT", sequence="42"):
             },
             "SequenceNumber": sequence,
         },
+    }
+
+
+def queue_record(message_id="task-42", *, body=None):
+    return {
+        "eventSource": "aws:sqs",
+        "eventSourceARN": _QUEUE_ARN,
+        "messageId": message_id,
+        "body": (
+            body
+            if body is not None
+            else json.dumps(
+                {"connection_id": "default", "message_id": "email-id"}
+            )
+        ),
     }
 
 
@@ -77,7 +98,7 @@ def statement_pdf():
 
 @pytest.fixture
 def aws_clients():
-    return SimpleNamespace(dynamodb=Mock(), s3=Mock(), ssm=Mock())
+    return SimpleNamespace(dynamodb=Mock(), s3=Mock(), sqs=Mock(), ssm=Mock())
 
 
 @pytest.fixture
@@ -209,10 +230,10 @@ def test_transaction_retry_keeps_json_key_and_bytes_across_month_boundary(
         {},
         ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject"),
     ]
-    event = {"Records": [stream_record()]}
+    event = {"Records": [queue_record()]}
 
     assert lambda_handler(event, None) == {
-        "batchItemFailures": [{"itemIdentifier": "42"}]
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
     assert "extraction_status" not in row
     first_upload = aws_clients.s3.put_object.call_args.kwargs
@@ -272,8 +293,8 @@ def test_transaction_upload_failure_retries_without_saving_completion(
         {"Error": {"Code": "AccessDenied"}}, "PutObject"
     )
 
-    assert lambda_handler({"Records": [stream_record()]}, None) == {
-        "batchItemFailures": [{"itemIdentifier": "42"}]
+    assert lambda_handler({"Records": [queue_record()]}, None) == {
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
 
     aws_clients.dynamodb.update_item.assert_called_once()
@@ -309,10 +330,10 @@ def test_transaction_losing_reservation_race_retries_using_winners_destination(
         )
 
     aws_clients.dynamodb.update_item.side_effect = reserve
-    event = {"Records": [stream_record()]}
+    event = {"Records": [queue_record()]}
 
     assert lambda_handler(event, None) == {
-        "batchItemFailures": [{"itemIdentifier": "42"}]
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
     aws_clients.s3.put_object.assert_not_called()
 
@@ -338,8 +359,8 @@ def test_transaction_rejects_conflicting_s3_object_without_marking_completion(
         "ContentType": "application/json",
     }
 
-    assert lambda_handler({"Records": [stream_record()]}, None) == {
-        "batchItemFailures": [{"itemIdentifier": "42"}]
+    assert lambda_handler({"Records": [queue_record()]}, None) == {
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
     aws_clients.s3.put_object.assert_called_once()
     assert aws_clients.s3.put_object.call_args.kwargs["IfNoneMatch"] == "*"
@@ -348,14 +369,14 @@ def test_transaction_rejects_conflicting_s3_object_without_marking_completion(
     assert "another-document" not in caplog.text
 
 
-def test_stream_stores_readable_pdf_with_unsupported_xmp_filter(
+def test_queue_stores_readable_pdf_with_unsupported_xmp_filter(
     lambda_handler, aws_clients, gmail_reads, caplog
 ):
     gmail_reads.attachment.return_value = encrypted_pdf(
         _PASSWORD, metadata_filter="/UnsupportedFixtureFilter"
     )
 
-    assert lambda_handler({"Records": [stream_record()]}, None) == {
+    assert lambda_handler({"Records": [queue_record()]}, None) == {
         "batchItemFailures": []
     }
 
@@ -366,7 +387,7 @@ def test_stream_stores_readable_pdf_with_unsupported_xmp_filter(
     assert "pdf_rewrite_failed" not in caplog.text
 
 
-def test_stream_replays_from_failed_sequence_and_reuses_the_same_upload(
+def test_queue_retry_reuses_upload_after_status_write_failure(
     lambda_handler, aws_clients, gmail_reads
 ):
     aws_clients.dynamodb.update_item.side_effect = [
@@ -381,15 +402,9 @@ def test_stream_replays_from_failed_sequence_and_reuses_the_same_upload(
         ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject"),
     ]
 
-    event = {
-        "Records": [
-            stream_record("MODIFY"),
-            stream_record(),
-            stream_record(sequence="43"),
-        ]
-    }
+    event = {"Records": [queue_record()]}
     assert lambda_handler(event, None) == {
-        "batchItemFailures": [{"itemIdentifier": "42"}]
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
     gmail_reads.message.assert_called_once_with("default", "email-id")
 
@@ -398,7 +413,7 @@ def test_stream_replays_from_failed_sequence_and_reuses_the_same_upload(
         "Metadata": first_upload["Metadata"],
         "ContentType": "application/pdf",
     }
-    assert lambda_handler({"Records": [stream_record()]}, None) == {
+    assert lambda_handler({"Records": [queue_record()]}, None) == {
         "batchItemFailures": []
     }
 
@@ -414,7 +429,7 @@ def test_stream_replays_from_failed_sequence_and_reuses_the_same_upload(
     assert {"BOOL": True} in update_values(aws_clients)
 
 
-def test_stream_reuses_flat_collision_key_after_failed_status_write(
+def test_queue_reuses_flat_collision_key_after_failed_status_write(
     lambda_handler, aws_clients, gmail_reads
 ):
     primary = _BANK_PREFIX + "Bank Statement.pdf"
@@ -452,9 +467,9 @@ def test_stream_reuses_flat_collision_key_after_failed_status_write(
         {},
     ]
 
-    event = {"Records": [stream_record()]}
+    event = {"Records": [queue_record()]}
     assert lambda_handler(event, None) == {
-        "batchItemFailures": [{"itemIdentifier": "42"}]
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
     assert lambda_handler(event, None) == {"batchItemFailures": []}
 
@@ -483,7 +498,7 @@ def test_stream_reuses_flat_collision_key_after_failed_status_write(
     } in update_values(aws_clients)
 
 
-def test_stream_retries_when_s3_cannot_verify_an_existing_upload(
+def test_queue_retries_when_s3_cannot_verify_an_existing_upload(
     lambda_handler, aws_clients, gmail_reads, caplog
 ):
     aws_clients.s3.put_object.side_effect = ClientError(
@@ -494,16 +509,18 @@ def test_stream_retries_when_s3_cannot_verify_an_existing_upload(
         "Metadata": None,
         "ETag": "private-existing-etag",
     }
-    event = {"Records": [stream_record(), stream_record(sequence="43")]}
+    event = {"Records": [queue_record()]}
 
     assert lambda_handler(event, None) == {
-        "batchItemFailures": [{"itemIdentifier": "42"}]
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
     gmail_reads.message.assert_called_once()
     aws_clients.s3.put_object.assert_called_once()
     aws_clients.s3.head_object.assert_called_once()
     aws_clients.dynamodb.update_item.assert_not_called()
-    assert "record_index=1 records=2 stage=extract_email" in caplog.text
+    assert (
+        "record_index=1 reason=s3_existing_object_check_failed" in caplog.text
+    )
     assert "s3_existing_object_check_failed" in caplog.text
     assert "private-existing-etag" not in caplog.text
 
@@ -517,7 +534,7 @@ def test_structured_statement_settings_route_an_upper_case_pdf(
     )
     gmail_reads.message.return_value = email_message("Card Statement.PDF")
 
-    assert lambda_handler({"Records": [stream_record()]}, None) == {
+    assert lambda_handler({"Records": [queue_record()]}, None) == {
         "batchItemFailures": []
     }
 
@@ -558,8 +575,8 @@ def test_invalid_or_legacy_statement_settings_do_not_upload(
         {label: settings}
     )
 
-    assert lambda_handler({"Records": [stream_record()]}, None) == {
-        "batchItemFailures": []
+    assert lambda_handler({"Records": [queue_record()]}, None) == {
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
 
     gmail_reads.attachment.assert_not_called()
@@ -568,15 +585,15 @@ def test_invalid_or_legacy_statement_settings_do_not_upload(
     assert {"S": reason} in update_values(aws_clients)
 
 
-def test_wrong_pdf_password_is_terminal_and_does_not_upload(
+def test_wrong_pdf_password_can_be_redriven_after_correction(
     lambda_handler, aws_clients, gmail_reads
 ):
     aws_clients.ssm.get_parameter.return_value = parameter_response(
         {_LABEL: {"password": "incorrect-password", "s3_prefix": _BANK_PREFIX}}
     )
 
-    assert lambda_handler({"Records": [stream_record()]}, None) == {
-        "batchItemFailures": []
+    assert lambda_handler({"Records": [queue_record()]}, None) == {
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
 
     gmail_reads.attachment.assert_called_once()
@@ -584,6 +601,21 @@ def test_wrong_pdf_password_is_terminal_and_does_not_upload(
     assert {"S": "FAILED"} in update_values(aws_clients)
     assert {"S": "pdf_password_invalid"} in update_values(aws_clients)
     assert {"BOOL": True} in update_values(aws_clients)
+
+    aws_clients.dynamodb.get_item.return_value["Item"]["extraction_status"] = {
+        "S": "FAILED"
+    }
+    aws_clients.ssm.get_parameter.return_value = parameter_response(
+        {_LABEL: {"password": _PASSWORD, "s3_prefix": _BANK_PREFIX}}
+    )
+
+    assert lambda_handler(
+        {"Records": [queue_record("redriven-task")]}, None
+    ) == {"batchItemFailures": []}
+
+    aws_clients.s3.put_object.assert_called_once()
+    assert_upload_is_unlocked(aws_clients.s3.put_object.call_args.kwargs)
+    assert {"S": "COMPLETED"} in update_values(aws_clients)
 
 
 def test_second_attachment_terminal_error_records_the_first_upload(
@@ -600,8 +632,8 @@ def test_second_attachment_terminal_error_records_the_first_upload(
         encrypted_pdf("different-password"),
     ]
 
-    assert lambda_handler({"Records": [stream_record()]}, None) == {
-        "batchItemFailures": []
+    assert lambda_handler({"Records": [queue_record()]}, None) == {
+        "batchItemFailures": [{"itemIdentifier": "task-42"}]
     }
 
     aws_clients.ssm.get_parameter.assert_called_once_with(
@@ -633,7 +665,66 @@ def test_non_insert_records_never_fetch_registration(
 
     assert lambda_handler(event, None) == {"batchItemFailures": []}
     aws_clients.dynamodb.get_item.assert_not_called()
+    aws_clients.sqs.send_message.assert_not_called()
     gmail_reads.message.assert_not_called()
+
+
+def test_stream_dispatch_and_sqs_delivery_export_once(
+    lambda_handler, aws_clients, gmail_reads
+):
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": []
+    }
+    aws_clients.dynamodb.get_item.assert_not_called()
+    gmail_reads.message.assert_not_called()
+    aws_clients.sqs.send_message.assert_called_once()
+    queued = aws_clients.sqs.send_message.call_args.kwargs
+    assert queued["QueueUrl"] == _QUEUE_URL
+    assert json.loads(queued["MessageBody"]) == {
+        "connection_id": "default",
+        "message_id": "email-id",
+    }
+
+    assert lambda_handler(
+        {"Records": [queue_record(body=queued["MessageBody"])]}, None
+    ) == {"batchItemFailures": []}
+    assert {"S": "COMPLETED"} in update_values(aws_clients)
+    assert_upload_is_unlocked(aws_clients.s3.put_object.call_args.kwargs)
+    aws_clients.dynamodb.get_item.return_value["Item"]["extraction_status"] = {
+        "S": "COMPLETED"
+    }
+
+    assert lambda_handler(
+        {
+            "Records": [
+                queue_record("duplicate-task", body=queued["MessageBody"])
+            ]
+        },
+        None,
+    ) == {"batchItemFailures": []}
+    aws_clients.s3.put_object.assert_called_once()
+    gmail_reads.message.assert_called_once()
+
+
+def test_stream_send_failure_remains_retryable(
+    lambda_handler, aws_clients, caplog
+):
+    aws_clients.sqs.send_message.side_effect = ClientError(
+        {
+            "Error": {
+                "Code": "ServiceUnavailable",
+                "Message": "private-sdk-detail",
+            }
+        },
+        "SendMessage",
+    )
+
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": [{"itemIdentifier": "42"}]
+    }
+    aws_clients.dynamodb.get_item.assert_not_called()
+    assert "extraction_task_enqueue_failed" in caplog.text
+    assert "private-sdk-detail" not in caplog.text
 
 
 def test_lambda_discovery_registers_only_pdf_metadata(
