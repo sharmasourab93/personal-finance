@@ -395,6 +395,31 @@ def test_repository_rejects_invalid_table_and_status(repository):
 
 
 @pytest.mark.parametrize(
+    "reservation",
+    [
+        "invalid",
+        {"processed_at": "2026-12-01T00:00:00Z"},
+        {"processed_at": "", "destination": {"bucket": "ok", "key": "ok"}},
+        {
+            "processed_at": "present",
+            "destination": {"bucket": "", "key": "ok"},
+        },
+        {"processed_at": "present", "destination": {"bucket": "ok", "key": 3}},
+    ],
+)
+def test_incomplete_mail_reservation_is_rejected_without_writes(
+    repository, reservation
+):
+    repo, backing = repository
+    backing.get_email.return_value = {"mail_export": reservation}
+
+    with pytest.raises(EmailReaderError, match="invalid_mail_export"):
+        repo.load(_IDENTITY)
+
+    backing.update_fields.assert_not_called()
+
+
+@pytest.mark.parametrize(
     ("documents", "error", "status", "previous", "has_attachment", "extra"),
     [
         ((), None, "NO_PDF", None, False, {"has_attachment": False}),

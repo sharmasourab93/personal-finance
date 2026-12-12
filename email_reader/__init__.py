@@ -39,8 +39,11 @@ exact label name. Pass ``"has_attachment": true`` to register only messages
 with a PDF attachment. Omit it or pass ``false`` for normal discovery.
 An unprocessed label starts without a timestamp cutoff. Subsequent scans
 revisit the timestamp boundary and use conditional inserts to preserve
-existing records. Reset a label's processed flag to revisit older messages
-after broadening a filtered scan or tagging older messages.
+existing records. All-message discovery uses ``Processed`` and
+``max_timestamp``. PDF-only discovery uses ``PdfProcessed`` and
+``pdf_max_timestamp``. Reset the relevant processed flag to revisit older
+messages. For labels previously scanned in PDF-only mode with the shared
+checkpoint, reset ``Processed`` once to backfill older non-PDF messages.
 
 Standalone Gmail reads are available through ``GmailReader.from_environment``
 or the ``email_reader.gmail.local`` command. The local reader takes

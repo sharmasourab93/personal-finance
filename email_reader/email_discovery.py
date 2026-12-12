@@ -280,20 +280,25 @@ class EmailDiscovery:
         has_attachment: bool,
     ) -> dict[str, Any]:
         """Register all eligible messages before committing a label scan."""
+        # A filtered scan cannot establish progress for messages it excluded.
+        processed_field = "PdfProcessed" if has_attachment else "Processed"
+        timestamp_field = (
+            "pdf_max_timestamp" if has_attachment else "max_timestamp"
+        )
         stage = "prepare_label"
         try:
             self._check_time(context)
             label_id = row.get("label_id")
             label_name = row.get("Label_Name")
-            processed = row.get("Processed", False)
-            saved_timestamp = row.get("max_timestamp")
+            processed = row.get(processed_field, False)
+            saved_timestamp = row.get(timestamp_field)
             if (
                 not isinstance(label_id, str)
                 or not label_id.strip()
                 or not isinstance(label_name, str)
                 or not label_name.strip()
                 or not isinstance(processed, bool)
-                or ("max_timestamp" in row and saved_timestamp is None)
+                or (timestamp_field in row and saved_timestamp is None)
             ):
                 raise EmailReaderError("invalid_label_configuration")
 
@@ -359,11 +364,11 @@ class EmailDiscovery:
             # A concurrent label change invalidates the checkpoint write.
             stage = "update_checkpoint"
             self._check_time(context)
-            fields: dict[str, Any] = {"Processed": True}
+            fields: dict[str, Any] = {processed_field: True}
             if latest is not None:
-                fields["max_timestamp"] = latest
+                fields[timestamp_field] = latest
             elif saved_ms is not None:
-                fields["max_timestamp"] = (
+                fields[timestamp_field] = (
                     0  # Clear the cutoff after an empty backfill.
                 )
             checkpoint_updated = not processed or latest != cutoff
@@ -377,8 +382,8 @@ class EmailDiscovery:
                     fields,
                     conditions={
                         "Label_Name": label_name,
-                        "Processed": row.get("Processed"),
-                        "max_timestamp": saved_timestamp,
+                        processed_field: row.get(processed_field),
+                        timestamp_field: saved_timestamp,
                     },
                 )
         except Exception as error:

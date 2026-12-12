@@ -81,12 +81,21 @@ def _body_parts(
             children, key=lambda child: child.get("mimeType") != "text/plain"
         )
         fallback = ()
+        invalid_body = False
         for child in alternatives:
-            result = _body_parts(child, read_part)
+            try:
+                result = _body_parts(child, read_part)
+            except GmailReaderError as error:
+                if error.code != "invalid_message_body":
+                    raise
+                invalid_body = True
+                continue
             if any(body.mime_type == "text/plain" for body in result):
                 return result
             if result and not fallback:
                 fallback = result
+        if invalid_body and not fallback:
+            raise GmailReaderError("invalid_message_body")
         return fallback
 
     return tuple(

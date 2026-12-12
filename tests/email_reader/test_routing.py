@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -9,6 +10,7 @@ from email_reader.core.errors import EmailReaderError
 from email_reader.core.models import DocumentRoute, EmailAttachment
 from email_reader.core.routing import (
     DocumentRouter,
+    email_json_destination,
     email_pdf_destination,
     load_label_rules,
 )
@@ -332,3 +334,29 @@ def test_statement_key_uses_default_name_and_enforces_utf8_byte_limit(
         key(stem + "a.pdf")
 
     assert failure.value.code == "invalid_attachment_filename"
+
+
+def test_json_key_uses_processing_month_and_checks_the_utf8_byte_boundary():
+    when = datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc)
+    identity = {"connection_id": "account", "message_id": "synthetic/message"}
+
+    short_key = email_json_destination("bucket", "x", identity, when)["key"]
+    prefix = "x" * (1024 - len(short_key) - 1) + "\u00e9"
+    key = email_json_destination("bucket", prefix, identity, when)["key"]
+    assert len(key.encode("utf-8")) == 1024
+    assert key.startswith(prefix + "/transactions/2026/Dec/")
+    assert key.endswith(".json")
+    assert "synthetic/message" not in key
+    assert (
+        email_json_destination("bucket", prefix + "/", identity, when)["key"]
+        == key
+    )
+    assert (
+        email_json_destination(
+            "bucket", prefix, identity | {"connection_id": "other"}, when
+        )["key"]
+        != key
+    )
+
+    with pytest.raises(EmailReaderError, match="invalid_statement_s3_prefix"):
+        email_json_destination("bucket", prefix + "x", identity, when)

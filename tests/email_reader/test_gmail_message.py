@@ -432,6 +432,65 @@ def test_reads_externally_stored_html_body_using_declared_charset(gmail):
     )
 
 
+@pytest.mark.parametrize("plain_data", ["*", "_w"])
+def test_unreadable_plain_alternative_uses_readable_html(gmail, plain_data):
+    reader, users = gmail
+    users.messages.return_value.get.return_value.execute.return_value = (
+        message_response(
+            payload={
+                "mimeType": "multipart/alternative",
+                "parts": [
+                    {"mimeType": "text/plain", "body": {"data": plain_data}},
+                    {
+                        "mimeType": "text/html",
+                        "body": {"data": "PHA-cGFpZDwvcD4"},
+                    },
+                ],
+            }
+        )
+    )
+
+    message = reader.read_message("account", "wanted")
+
+    assert message.content.parts == (
+        EmailBodyPart("text/html", "<p>paid</p>"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("read_failure", "expected"),
+    [
+        (None, "invalid_message_body"),
+        ("gmail_temporarily_unavailable", "gmail_temporarily_unavailable"),
+    ],
+)
+def test_alternative_rejects_corrupt_message_and_propagates_transport_failure(
+    gmail, monkeypatch, read_failure, expected
+):
+    reader, users = gmail
+    parts = [{"mimeType": "text/plain", "body": {"data": "*"}}]
+    if read_failure:
+        parts[0]["body"] = {"attachmentId": "external-part"}
+        parts.append(
+            {"mimeType": "text/html", "body": {"data": "PHA-cGFpZDwvcD4"}}
+        )
+        monkeypatch.setattr(
+            reader,
+            "get_attachment",
+            Mock(side_effect=GmailReaderError(read_failure)),
+        )
+    users.messages.return_value.get.return_value.execute.return_value = (
+        message_response(
+            payload={"mimeType": "multipart/alternative", "parts": parts}
+        )
+    )
+
+    with pytest.raises(GmailReaderError) as error:
+        reader.read_message("account", "wanted")
+
+    assert error.value.code == expected
+
+
 def test_attached_text_without_a_filename_is_still_an_attachment(gmail):
     reader, users = gmail
     messages = users.messages.return_value
@@ -449,6 +508,19 @@ def test_attached_text_without_a_filename_is_still_an_attachment(gmail):
 
     assert len(message.attachments) == 1
     assert not message.attachments[0].is_inline
+    assert message.content is None
+
+
+@pytest.mark.parametrize("body", [{}, {"data": "ICAg"}])
+def test_empty_mime_body_stays_unavailable(gmail, body):
+    reader, users = gmail
+    users.messages.return_value.get.return_value.execute.return_value = (
+        message_response(payload={"mimeType": "text/plain", "body": body})
+    )
+
+    message = reader.read_message("account", "wanted")
+
+    assert message.attachments == ()
     assert message.content is None
 
 

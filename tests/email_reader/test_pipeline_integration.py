@@ -285,6 +285,69 @@ def test_transaction_upload_failure_retries_without_saving_completion(
     )
 
 
+def test_transaction_losing_reservation_race_retries_using_winners_destination(
+    lambda_handler, aws_clients, transaction_mail
+):
+    row = aws_clients.dynamodb.get_item.return_value["Item"]
+    winner_key = _BANK_PREFIX + "transactions/2026/Dec/winner.json"
+
+    def reserve(**request):
+        row["mail_export"] = {
+            "M": {
+                "processed_at": {"S": "2026-12-30T01:00:00.000+00:00"},
+                "destination": {
+                    "M": {
+                        "bucket": {"S": "fixture-bucket"},
+                        "key": {"S": winner_key},
+                    }
+                },
+            }
+        }
+        raise ClientError(
+            {"Error": {"Code": "ConditionalCheckFailedException"}},
+            "UpdateItem",
+        )
+
+    aws_clients.dynamodb.update_item.side_effect = reserve
+    event = {"Records": [stream_record()]}
+
+    assert lambda_handler(event, None) == {
+        "batchItemFailures": [{"itemIdentifier": "42"}]
+    }
+    aws_clients.s3.put_object.assert_not_called()
+
+    aws_clients.dynamodb.update_item.side_effect = None
+    assert lambda_handler(event, None) == {"batchItemFailures": []}
+    upload = aws_clients.s3.put_object.call_args.kwargs
+    assert upload["Key"] == winner_key
+    assert (
+        json.loads(upload["Body"])["processed_at"]
+        == "2026-12-30T01:00:00.000+00:00"
+    )
+    assert {"S": "COMPLETED"} in update_values(aws_clients)
+
+
+def test_transaction_rejects_conflicting_s3_object_without_marking_completion(
+    lambda_handler, aws_clients, transaction_mail, caplog
+):
+    aws_clients.s3.put_object.side_effect = ClientError(
+        {"Error": {"Code": "PreconditionFailed"}}, "PutObject"
+    )
+    aws_clients.s3.head_object.return_value = {
+        "Metadata": {"sha256": "another-document"},
+        "ContentType": "application/json",
+    }
+
+    assert lambda_handler({"Records": [stream_record()]}, None) == {
+        "batchItemFailures": [{"itemIdentifier": "42"}]
+    }
+    aws_clients.s3.put_object.assert_called_once()
+    assert aws_clients.s3.put_object.call_args.kwargs["IfNoneMatch"] == "*"
+    aws_clients.dynamodb.update_item.assert_called_once()
+    assert "s3_object_conflict" in caplog.text
+    assert "another-document" not in caplog.text
+
+
 def test_stream_stores_readable_pdf_with_unsupported_xmp_filter(
     lambda_handler, aws_clients, gmail_reads, caplog
 ):
@@ -583,8 +646,8 @@ def test_lambda_discovery_registers_only_pdf_metadata(
                 "connection_id": {"S": "default"},
                 "label_id": {"S": "watched"},
                 "Label_Name": {"S": _LABEL},
-                "Processed": {"BOOL": True},
-                "max_timestamp": {"N": "2000"},
+                "PdfProcessed": {"BOOL": True},
+                "pdf_max_timestamp": {"N": "2000"},
             }
         ],
         "Count": 1,
