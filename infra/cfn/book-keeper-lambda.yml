@@ -32,16 +32,26 @@ Parameters:
     Type: String
     Description: Existing queue suffix from the selected parameter file, without the project/environment prefix or a file extension.
     AllowedPattern: "^[a-z0-9][a-z0-9-]{0,49}$"
-  StatementPasswords:
-    Type: String
-    Default: "{}"
-    NoEcho: true
-    Description: JSON alias-to-password dictionary; supply securely, never from a packaged config file.
-  UseStatementPasswords:
+  UseAuroraConnection:
     Type: String
     Default: "false"
     AllowedValues: ["true", "false"]
-    Description: Opt in to the statement password mapping only for a handler that needs it.
+    Description: Enable the Aurora Data API connection for this processor.
+  AuroraClusterArn:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^arn:[a-z0-9-]+:rds:[a-z0-9-]+:[0-9]{12}:cluster:[a-zA-Z0-9-]+$'
+    Description: Aurora cluster ARN from the selected environment's connection configuration.
+  AuroraDatabaseName:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^[a-z][a-z0-9_]{0,62}$'
+    Description: PostgreSQL database in the configured Aurora cluster.
+  AuroraSecretArn:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9_+=.@!/-]+$'
+    Description: Secrets Manager ARN for the PostgreSQL login used by this processor.
   MemorySize:
     Type: Number
     Default: 512
@@ -58,8 +68,18 @@ Parameters:
     Default: 14
     AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365]
 
+Rules:
+  RequireAuroraConnection:
+    RuleCondition: !Equals [!Ref UseAuroraConnection, "true"]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref AuroraClusterArn, ""]]
+          - !Not [!Equals [!Ref AuroraDatabaseName, ""]]
+          - !Not [!Equals [!Ref AuroraSecretArn, ""]]
+        AssertDescription: Enabling Aurora requires the cluster ARN, database name, and secret ARN.
+
 Conditions:
-  IncludeStatementPasswords: !Equals [!Ref UseStatementPasswords, "true"]
+  IncludeAuroraConnection: !Equals [!Ref UseAuroraConnection, "true"]
 
 Resources:
   LambdaLogGroup:
@@ -110,6 +130,25 @@ Resources:
                   Fn::GetStackOutput:
                     StackName: !Sub "${ProjectName}-${EnvironmentName}-sqs-${SourceQueueName}"
                     OutputName: QueueArn
+        - !If
+          - IncludeAuroraConnection
+          - PolicyName: aurora-data-api
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Sid: ExecuteAuroraTransactions
+                  Effect: Allow
+                  Action:
+                    - rds-data:ExecuteStatement
+                    - rds-data:BeginTransaction
+                    - rds-data:CommitTransaction
+                    - rds-data:RollbackTransaction
+                  Resource: !Ref AuroraClusterArn
+                - Sid: ReadAuroraLoginSecret
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref AuroraSecretArn
+          - !Ref "AWS::NoValue"
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -132,7 +171,12 @@ Resources:
       Timeout: !Ref TimeoutSeconds
       Environment:
         Variables:
-          STATEMENT_PASSWORDS: !If [IncludeStatementPasswords, !Ref StatementPasswords, !Ref "AWS::NoValue"]
+          AURORA_CONNECTION: !If
+            - IncludeAuroraConnection
+            - !Sub >-
+              {"region":"${AWS::Region}","cluster_arn":"${AuroraClusterArn}",
+              "database_name":"${AuroraDatabaseName}","secret_arn":"${AuroraSecretArn}"}
+            - !Ref "AWS::NoValue"
           PYTHONUNBUFFERED: "1"
       VpcConfig:
         SecurityGroupIds:
