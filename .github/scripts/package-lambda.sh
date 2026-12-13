@@ -31,12 +31,12 @@ aws_safe() {
           HeadObject|GetObject)
             reason="S3 artifact read/check denied. Check the deployment role's s3:GetObject permission on lambda-artifacts/book-keeper/* and any explicit denies." ;;
           DescribeStacks)
-            reason="Attachment stack lookup denied. Check the deployment role's cloudformation:DescribeStacks permission." ;;
+              reason="Stack lookup denied. Check the deployment role's cloudformation:DescribeStacks permission." ;;
           *)
             reason="Access denied. Check deployment-role permissions, bucket policy and any explicit denies." ;;
         esac ;;
       *"(ValidationError)"*"does not exist"*)
-        reason="The attachment stack was not found. Check the branch environment, deployment account and region." ;;
+          reason="A required stack was not found. Check the branch environment, deployment account and region." ;;
       *PermanentRedirect*|*AuthorizationHeaderMalformed*|*IllegalLocationConstraintException*)
         reason="S3 region mismatch. Check that the artifact bucket and deployment target use ap-south-1." ;;
       *"Unable to upload artifact"*"does not exist"*|*"refers to a file or folder that does not exist"*)
@@ -66,37 +66,41 @@ TEMPLATE="$RUNNER_TEMP/book-keeper-packaged.yml"
   echo "::error::The BookKeeper Lambda ZIP is missing or empty. Run the Linux ZIP build step before packaging." >&2
   exit 1
 }
-# Keep static entries intact; CloudFormation checks their declared constraints.
-jq --arg environment "$ENV_NAME" '
-  def valid_statement_entry:
-    (if type == "array" and length == 2 then
-       {password: .[0], s3_prefix: .[1]}
-     else . end)
-    | if type == "string" then true
-    elif type == "object" then
-      all(keys_unsorted[]; . == "s3_prefix" or . == "password")
-      and (.s3_prefix | if type == "string" then test("\\S") else false end)
-      and (if has("password") then
-             (.password | if type == "string" then length > 0 else false end)
-           else true end)
-    else false end;
-  def password_map:
-    if type == "object" and all(.[]; valid_statement_entry) then
-      with_entries(
-        if (.value | type) == "string" then .
-        elif (.value | type) == "array" then .value = .value[0]
-        elif (.value | has("password")) then .value = .value.password
-        else empty end
-      )
-    else error("Invalid statement settings") end;
-  ((any(.[]; .ParameterKey == "UseStatementPasswords" and .ParameterValue == "true")
-    | if . then (env.STATEMENT_PASSWORDS // "") else "" end)
-    | if . == "" then "{}" else . end | fromjson
-    | password_map | tojson) as $passwords
-  | map(select(.ParameterKey != "EnvironmentName" and .ParameterKey != "StatementPasswords"))
-    + [{ParameterKey: "EnvironmentName", ParameterValue: $environment},
-       {ParameterKey: "StatementPasswords", ParameterValue: $passwords}]' "$PARAM_FILE" > "$PARAMETERS" 2>/dev/null || {
-    echo "::error::Could not prepare Lambda parameters. Check the selected parameter file and the STATEMENT_PASSWORDS JSON mapping."
+AURORA_PARAMETERS='[]'
+if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue == "true")' "$PARAM_FILE" >/dev/null 2>&1; then
+  AURORA_PARAMETERS="$(
+    aws_safe cloudformation describe-stacks --stack-name "${PREFIX}-book-keeper-aurora" \
+      --query 'Stacks[0]' --output json |
+      jq -ce --arg region "$AWS_REGION" --arg account "$AWS_ACCOUNT_ID" '
+        (env.AURORA_CONNECTION | fromjson) as $connection
+        | select($connection | type == "object")
+        | select(.StackStatus | IN("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "IMPORT_COMPLETE"))
+        | (.Outputs | map({key: .OutputKey, value: .OutputValue}) | from_entries) as $outputs
+        | select($connection.region == $region)
+        | select($connection.cluster_arn | type == "string" and . == $outputs.ClusterArn)
+        | select($connection.database_name | type == "string" and . == $outputs.DatabaseName)
+        | select($connection.secret_arn | type == "string" and
+                 test("^arn:aws:secretsmanager:\($region):\($account):secret:[a-zA-Z0-9_+=.@!/-]+$"))
+        | [
+            {ParameterKey: "AuroraClusterArn", ParameterValue: $connection.cluster_arn},
+            {ParameterKey: "AuroraDatabaseName", ParameterValue: $connection.database_name},
+            {ParameterKey: "AuroraSecretArn", ParameterValue: $connection.secret_arn}
+          ]
+      ' 2>/dev/null
+  )" || {
+    echo "::error::AURORA_CONNECTION must match the environment's Aurora stack and reference a same-account, same-region Secrets Manager secret ARN." >&2
+    exit 1
+  }
+fi
+
+# Resolve runtime connection fields from the workflow secret and retain static parameters.
+jq --arg environment "$ENV_NAME" --argjson aurora "$AURORA_PARAMETERS" '
+  map(select(.ParameterKey as $key |
+             (["EnvironmentName", "AuroraClusterArn", "AuroraDatabaseName", "AuroraSecretArn"] | index($key) | not)))
+  + [{ParameterKey: "EnvironmentName", ParameterValue: $environment}]
+  + $aurora
+' "$PARAM_FILE" > "$PARAMETERS" 2>/dev/null || {
+    echo "::error::Could not prepare Lambda parameters. Check the selected parameter file." >&2
     exit 1
   }
 # Only the CI artifact upload needs a bucket name; runtime wiring stays in book-keeper-lambda.yml.
@@ -114,9 +118,9 @@ mask() {
   fi
 }
 for value in "$AWS_ACCOUNT_ID" "$BUCKET" "${PREFIX}-${FUNCTION_SUFFIX}" "${PREFIX}-${FUNCTION_SUFFIX}-lambda-role"; do mask "$value"; done
-while IFS= read -r -d '' value; do mask "$value"; done < <(
-  jq -j '.[] | select(.ParameterKey == "StatementPasswords")
-    | (.ParameterValue, (.ParameterValue | fromjson | .[] | ., tojson)) | . + "\u0000"' "$PARAMETERS"
+while IFS= read -r value; do mask "$value"; done < <(
+  jq -r '.[] | select(.ParameterKey == "AuroraClusterArn" or .ParameterKey == "AuroraSecretArn") |
+         .ParameterValue' "$PARAMETERS"
 )
 aws_safe cloudformation package --template-file infra/cfn/book-keeper-lambda.yml --s3-bucket "$BUCKET" \
   --s3-prefix lambda-artifacts/book-keeper --output-template-file "$TEMPLATE" >/dev/null
