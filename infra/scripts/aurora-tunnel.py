@@ -1,0 +1,161 @@
+"""Start, stop, or connect to the BookKeeper Aurora tunnel stack."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from time import monotonic, sleep
+
+
+def aws_command(aws, *arguments, capture=False, env=None):
+    result = subprocess.run(
+        [*aws, *arguments],
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE if capture else None,
+        env=env,
+    )
+    return result.stdout.strip() if capture else None
+
+
+def session_environment(port):
+    with socket.socket() as listener:
+        try:
+            listener.bind(("127.0.0.1", port))
+        except OSError as exc:
+            raise ValueError(
+                f"Local port {port} is unavailable. Close the existing tunnel "
+                "or other listener before connecting."
+            ) from exc
+
+    if shutil.which("session-manager-plugin"):
+        return None
+
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        plugin_directory = Path(local_app_data) / "PersonalFinance" / "AuroraTunnel"
+        if (plugin_directory / "session-manager-plugin.exe").is_file():
+            environment = os.environ.copy()
+            environment["PATH"] = (
+                f"{plugin_directory}{os.pathsep}{environment.get('PATH', '')}"
+            )
+            return environment
+
+    raise ValueError("Install the AWS Session Manager plugin before connecting.")
+
+
+def manage_tunnel(aws, stack_name, action):
+    outputs = json.loads(
+        aws_command(
+            aws,
+            "cloudformation", "describe-stacks", "--stack-name", stack_name,
+            "--query", "Stacks[0].Outputs", "--output", "json",
+            capture=True,
+        )
+    )
+    outputs = {
+        output["OutputKey"]: output["OutputValue"]
+        for output in (outputs or [])
+    }
+    instance_id = outputs.get("TunnelInstanceId", "")
+    document = outputs.get("TunnelSessionDocument", "")
+    if (
+        not re.fullmatch(r"i-[a-f0-9]+", instance_id)
+        or not re.fullmatch(r"[a-zA-Z0-9_.-]{3,128}", document)
+        or outputs.get("LocalPort") != "15432"
+    ):
+        raise ValueError(f"Stack {stack_name} lacks the expected tunnel outputs.")
+
+    environment = session_environment(15432) if action == "connect" else None
+    instance = ("--instance-ids", instance_id)
+    state = aws_command(
+        aws,
+        "ec2", "describe-instances", *instance,
+        "--query", "Reservations[0].Instances[0].State.Name", "--output", "text",
+        capture=True,
+    )
+    if state not in {"pending", "running", "stopping", "stopped"}:
+        raise ValueError(f"Tunnel instance {instance_id} is in state {state}.")
+
+    if action == "stop":
+        if state == "pending":
+            aws_command(aws, "ec2", "wait", "instance-running", *instance)
+        if state in {"pending", "running"}:
+            aws_command(aws, "ec2", "stop-instances", *instance, capture=True)
+        if state != "stopped":
+            aws_command(aws, "ec2", "wait", "instance-stopped", *instance)
+        print(f"Tunnel instance {instance_id} is stopped.")
+        return
+
+    if state == "stopping":
+        aws_command(aws, "ec2", "wait", "instance-stopped", *instance)
+        state = "stopped"
+    if state == "stopped":
+        print(f"Starting tunnel instance {instance_id}.", flush=True)
+        aws_command(aws, "ec2", "start-instances", *instance, capture=True)
+    if state != "running":
+        aws_command(aws, "ec2", "wait", "instance-running", *instance)
+
+    print("Waiting for Session Manager to connect to the instance.", flush=True)
+    deadline = monotonic() + 240
+    while True:
+        status = aws_command(
+            aws, "ssm", "get-connection-status", "--target", instance_id,
+            "--query", "Status", "--output", "text", capture=True,
+        )
+        if status == "connected":
+            break
+        if monotonic() >= deadline:
+            raise ValueError(f"Session Manager has not connected to {instance_id}.")
+        sleep(5)
+
+    if action == "start":
+        print(f"Tunnel instance {instance_id} is ready for Session Manager.")
+        return
+
+    print("Opening the Aurora tunnel at 127.0.0.1:15432.", flush=True)
+    aws_command(
+        aws, "ssm", "start-session", "--target", instance_id,
+        "--document-name", document, env=environment,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("start", "stop", "connect"))
+    parser.add_argument(
+        "--stack-name", default="personal-finance-dev-book-keeper-aurora-tunnel"
+    )
+    parser.add_argument(
+        "--profile",
+        help="AWS CLI profile. Defaults to the local tunnel profile when AWS "
+        "credentials or a profile are not set in the environment.",
+    )
+    parser.add_argument("--region", default="ap-south-1")
+    args = parser.parse_args()
+
+    aws = ["aws", "--no-cli-pager", "--region", args.region]
+    if args.profile:
+        aws.extend(("--profile", args.profile))
+    elif not any(
+        os.environ.get(name)
+        for name in ("AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_DEFAULT_PROFILE")
+    ):
+        aws.extend(("--profile", "personal-finance-aurora-tunnel"))
+    try:
+        manage_tunnel(aws, args.stack_name, args.action)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"Aurora tunnel: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

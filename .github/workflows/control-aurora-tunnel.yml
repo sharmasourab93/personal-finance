@@ -1,0 +1,54 @@
+name: Control Dev Aurora Tunnel
+run-name: "${{ inputs.action }} dev Aurora tunnel"
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Start or stop the dev EC2 tunnel host.
+        type: choice
+        required: true
+        options:
+          - start
+          - stop
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-dev-aurora-tunnel-ap-south-1
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  control:
+    name: Control the EC2 tunnel host
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Configure dev deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-dev-deploy
+          role-session-name: personal-finance-tunnel-${{ github.run_id }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Start or stop the dev tunnel
+        shell: bash
+        env:
+          TUNNEL_ACTION: ${{ inputs.action }}
+        run: python infra/scripts/aurora-tunnel.py "$TUNNEL_ACTION"
