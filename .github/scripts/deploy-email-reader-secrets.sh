@@ -124,8 +124,14 @@ publish_secure_string() (
     --query '{Version:Version,Tier:Tier}' --output json 2> "$aws_error"; then
     if grep -q 'ParameterAlreadyExists' "$aws_error"; then
       echo "::error::The parameter already exists. Select create-or-update to replace its value."
-    elif grep -Eq 'AccessDenied|Unauthorized' "$aws_error"; then
-      echo "::error::The writer role was denied access to publish this parameter. Check that configure-writer ran for the same path."
+    elif grep -Eqi 'AccessDenied|Unauthorized' "$aws_error"; then
+      if grep -Eq 'kms:(Encrypt|GenerateDataKey|DescribeKey)' "$aws_error"; then
+        echo "::error::KMS denied access while encrypting the SecureString. Check the SSM key permissions and any explicit denies."
+      elif grep -Fqi 'explicit deny' "$aws_error"; then
+        echo "::error::AWS reported an explicit deny for publishing this SecureString. Check the writer role's permissions boundary and applicable IAM and organization policies."
+      else
+        printf '::error::SSM denied publishing the %s target. Run configure-and-publish from the branch that adds the target to the writer policy.\n' "$SECRET_TARGET"
+      fi
     else
       echo "::error::SSM PutParameter failed. Look up the call in AWS CloudTrail for details."
     fi
