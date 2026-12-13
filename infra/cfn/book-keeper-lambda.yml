@@ -42,11 +42,6 @@ Parameters:
     Default: ""
     AllowedPattern: '^$|^arn:[a-z0-9-]+:rds:[a-z0-9-]+:[0-9]{12}:cluster:[a-zA-Z0-9-]+$'
     Description: Aurora cluster ARN read from the environment's BookKeeper connection parameter in SSM.
-  AuroraDatabaseName:
-    Type: String
-    Default: ""
-    AllowedPattern: '^$|^[a-z][a-z0-9_]{0,62}$'
-    Description: PostgreSQL database in the configured Aurora cluster.
   AuroraSecretArn:
     Type: String
     Default: ""
@@ -74,9 +69,8 @@ Rules:
     Assertions:
       - Assert: !And
           - !Not [!Equals [!Ref AuroraClusterArn, ""]]
-          - !Not [!Equals [!Ref AuroraDatabaseName, ""]]
           - !Not [!Equals [!Ref AuroraSecretArn, ""]]
-        AssertDescription: Enabling Aurora requires the cluster ARN, database name, and secret ARN.
+        AssertDescription: Enabling Aurora requires the cluster and Secrets Manager ARNs to scope IAM access.
 
 Conditions:
   IncludeAuroraConnection: !Equals [!Ref UseAuroraConnection, "true"]
@@ -136,6 +130,10 @@ Resources:
             PolicyDocument:
               Version: "2012-10-17"
               Statement:
+                - Sid: ReadAuroraConnectionParameter
+                  Effect: Allow
+                  Action: ssm:GetParameter
+                  Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${EnvironmentName}/book-keeper/aurora-connection"
                 - Sid: ExecuteAuroraTransactions
                   Effect: Allow
                   Action:
@@ -171,12 +169,9 @@ Resources:
       Timeout: !Ref TimeoutSeconds
       Environment:
         Variables:
-          # The deploy script resolves the SSM SecureString and passes its connection references.
           AURORA_CONNECTION: !If
             - IncludeAuroraConnection
-            - !Sub >-
-              {"region":"${AWS::Region}","cluster_arn":"${AuroraClusterArn}",
-              "database_name":"${AuroraDatabaseName}","secret_arn":"${AuroraSecretArn}"}
+            - !Sub "/${ProjectName}/${EnvironmentName}/book-keeper/aurora-connection"
             - !Ref "AWS::NoValue"
           PYTHONUNBUFFERED: "1"
       VpcConfig:

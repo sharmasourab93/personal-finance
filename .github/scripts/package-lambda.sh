@@ -95,7 +95,6 @@ if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue ==
                  test("^arn:aws:secretsmanager:\($region):\($account):secret:[a-zA-Z0-9_+=.@!/-]+$"))
         | [
             {ParameterKey: "AuroraClusterArn", ParameterValue: $connection.cluster_arn},
-            {ParameterKey: "AuroraDatabaseName", ParameterValue: $connection.database_name},
             {ParameterKey: "AuroraSecretArn", ParameterValue: $connection.secret_arn}
           ]
       ' 2>/dev/null <<< "$AURORA_PARAMETER"
@@ -106,7 +105,7 @@ if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue ==
   unset AURORA_PARAMETER
 fi
 
-# Resolve runtime connection fields from SSM and retain static parameters.
+# Use the verified SSM connection references to scope the Lambda role's permissions.
 jq --arg environment "$ENV_NAME" --argjson aurora "$AURORA_PARAMETERS" '
   map(select(.ParameterKey as $key |
              (["EnvironmentName", "AuroraClusterArn", "AuroraDatabaseName", "AuroraSecretArn"] | index($key) | not)))

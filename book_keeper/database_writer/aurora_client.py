@@ -13,10 +13,19 @@ class AuroraClient:
 
     def __init__(self) -> None:
         keys = ("region", "cluster_arn", "database_name", "secret_arn")
+        value = os.environ.get("AURORA_CONNECTION", "")
+        if value.startswith("/"):
+            parameter = boto3.client("ssm").get_parameter(
+                Name=value, WithDecryption=True
+            )["Parameter"]
+            if parameter.get("Type") != "SecureString":
+                raise ValueError("The Aurora connection parameter must be a SecureString")
+            value = parameter["Value"]
+
         try:
-            connection = json.loads(os.environ["AURORA_CONNECTION"])
-        except (KeyError, ValueError):
-            raise ValueError("AURORA_CONNECTION must contain a JSON object") from None
+            connection = json.loads(value)
+        except ValueError:
+            raise ValueError("AURORA_CONNECTION must resolve to a JSON object") from None
 
         if not isinstance(connection, dict) or any(
             not isinstance(connection.get(key), str) or not connection[key].strip()
