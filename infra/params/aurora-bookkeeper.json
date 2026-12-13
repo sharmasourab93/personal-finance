@@ -1,0 +1,11 @@
+[
+  { "ParameterKey": "ProjectName", "ParameterValue": "personal-finance" },
+  { "ParameterKey": "EnvironmentName", "ParameterValue": "dev" },
+  { "ParameterKey": "EngineVersion", "ParameterValue": "17.7" },
+  { "ParameterKey": "DatabaseName", "ParameterValue": "book_keeper" },
+  { "ParameterKey": "MinCapacity", "ParameterValue": "0" },
+  { "ParameterKey": "MaxCapacity", "ParameterValue": "2" },
+  { "ParameterKey": "SecondsUntilAutoPause", "ParameterValue": "600" },
+  { "ParameterKey": "BackupRetentionDays", "ParameterValue": "7" },
+  { "ParameterKey": "DeletionProtection", "ParameterValue": "true" }
+]

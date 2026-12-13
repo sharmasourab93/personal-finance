@@ -1,0 +1,119 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Private Aurora PostgreSQL Serverless v2 cluster for Personal Finance BookKeeper.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  EngineVersion:
+    Type: String
+    Description: Aurora PostgreSQL engine version supporting Serverless v2 and the RDS Data API.
+    AllowedPattern: '^[0-9]+\.[0-9]+(\.[0-9]+)?$'
+  DatabaseName:
+    Type: String
+    Default: book_keeper
+    AllowedPattern: '^[a-z][a-z0-9_]{0,62}$'
+    Description: Initial PostgreSQL database name. Changing it requires cluster replacement.
+  MinCapacity:
+    Type: Number
+    Default: 0.5
+    MinValue: 0
+    MaxValue: 256
+    Description: Minimum ACUs in 0.5 increments. Use zero for auto-pause on a supported engine.
+  MaxCapacity:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    MaxValue: 256
+    Description: Maximum ACUs in 0.5 increments, at least MinCapacity.
+  SecondsUntilAutoPause:
+    Type: Number
+    Default: 600
+    MinValue: 300
+    MaxValue: 86400
+    Description: Idle timeout for auto-pause when MinCapacity is zero.
+  BackupRetentionDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    MaxValue: 35
+  DeletionProtection:
+    Type: String
+    Default: environment-default
+    AllowedValues: [environment-default, "true", "false"]
+    Description: The environment default enables deletion protection in prod.
+
+Conditions:
+  IsProduction: !Equals [!Ref EnvironmentName, prod]
+  UseEnvironmentDeletionProtection: !Equals [!Ref DeletionProtection, environment-default]
+  EnableDeletionProtection: !Equals [!Ref DeletionProtection, "true"]
+  EnableAutoPause: !Equals [!Ref MinCapacity, "0"]
+
+Resources:
+  DatabaseSubnets:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for BookKeeper Aurora.
+      SubnetIds: !Split
+        - ","
+        - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-private-subnet-ids"
+
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for the BookKeeper Aurora cluster using the RDS Data API.
+      VpcId:
+        Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-vpc-id"
+
+  DatabaseCluster:
+    Type: AWS::RDS::DBCluster
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBClusterIdentifier: !Sub "${ProjectName}-${EnvironmentName}-book-keeper"
+      DatabaseName: !Ref DatabaseName
+      Engine: aurora-postgresql
+      EngineMode: provisioned
+      EngineVersion: !Ref EngineVersion
+      MasterUsername: bookkeeperadmin
+      ManageMasterUserPassword: true
+      EnableHttpEndpoint: true
+      StorageEncrypted: true
+      BackupRetentionPeriod: !Ref BackupRetentionDays
+      CopyTagsToSnapshot: true
+      DeletionProtection: !If
+        - UseEnvironmentDeletionProtection
+        - !If [IsProduction, true, false]
+        - !If [EnableDeletionProtection, true, false]
+      DBSubnetGroupName: !Ref DatabaseSubnets
+      VpcSecurityGroupIds: [!Ref DatabaseSecurityGroup]
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: !Ref MinCapacity
+        MaxCapacity: !Ref MaxCapacity
+        SecondsUntilAutoPause: !If [EnableAutoPause, !Ref SecondsUntilAutoPause, !Ref AWS::NoValue]
+
+  WriterInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBClusterIdentifier: !Ref DatabaseCluster
+      DBInstanceClass: db.serverless
+      Engine: aurora-postgresql
+      PubliclyAccessible: false
+
+Outputs:
+  ClusterIdentifier:
+    Value: !Ref DatabaseCluster
+  ClusterArn:
+    Value: !GetAtt DatabaseCluster.DBClusterArn
+  DatabaseName:
+    Value: !Ref DatabaseName
+  AdminSecretArn:
+    Description: RDS-managed admin secret ARN for database bootstrap.
+    Value: !GetAtt DatabaseCluster.MasterUserSecret.SecretArn
+  WriterInstanceIdentifier:
+    Value: !Ref WriterInstance
