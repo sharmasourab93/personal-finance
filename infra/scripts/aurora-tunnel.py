@@ -18,6 +18,7 @@ def aws_command(aws, *arguments, capture=False, env=None):
         check=True,
         text=True,
         stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.PIPE if capture else None,
         env=env,
     )
     return result.stdout.strip() if capture else None
@@ -49,18 +50,30 @@ def session_environment(port):
     raise ValueError("Install the AWS Session Manager plugin before connecting.")
 
 
-def manage_tunnel(aws, stack_name, action):
-    outputs = json.loads(
-        aws_command(
+def tunnel_target(aws, stack_name, fallback_instance_id):
+    try:
+        response = aws_command(
             aws,
             "cloudformation", "describe-stacks", "--stack-name", stack_name,
             "--query", "Stacks[0].Outputs", "--output", "json",
             capture=True,
         )
-    )
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr or ""
+        if (
+            not fallback_instance_id
+            or "(ValidationError)" not in detail
+            or f"Stack with id {stack_name} does not exist" not in detail
+        ):
+            raise
+        if not re.fullmatch(r"i-[a-f0-9]+", fallback_instance_id):
+            raise ValueError("The fallback EC2 instance ID is invalid.") from exc
+        print(f"Stack {stack_name} is absent. Using instance {fallback_instance_id}.")
+        return fallback_instance_id, None
+
     outputs = {
         output["OutputKey"]: output["OutputValue"]
-        for output in (outputs or [])
+        for output in (json.loads(response) or [])
     }
     instance_id = outputs.get("TunnelInstanceId", "")
     document = outputs.get("TunnelSessionDocument", "")
@@ -70,7 +83,13 @@ def manage_tunnel(aws, stack_name, action):
         or outputs.get("LocalPort") != "15432"
     ):
         raise ValueError(f"Stack {stack_name} lacks the expected tunnel outputs.")
+    return instance_id, document
 
+
+def manage_tunnel(aws, stack_name, action, fallback_instance_id=None):
+    instance_id, document = tunnel_target(
+        aws, stack_name, fallback_instance_id if action != "connect" else None
+    )
     environment = session_environment(15432) if action == "connect" else None
     instance = ("--instance-ids", instance_id)
     state = aws_command(
@@ -100,6 +119,10 @@ def manage_tunnel(aws, stack_name, action):
         aws_command(aws, "ec2", "start-instances", *instance, capture=True)
     if state != "running":
         aws_command(aws, "ec2", "wait", "instance-running", *instance)
+
+    if document is None:
+        print(f"Tunnel instance {instance_id} is running. Connect using the local launcher.")
+        return
 
     print("Waiting for Session Manager to connect to the instance.", flush=True)
     deadline = monotonic() + 240
@@ -132,6 +155,10 @@ def main():
         "--stack-name", default="personal-finance-dev-book-keeper-aurora-tunnel"
     )
     parser.add_argument(
+        "--fallback-instance-id",
+        help="Existing EC2 instance to start or stop if the tunnel stack is absent.",
+    )
+    parser.add_argument(
         "--profile",
         help="AWS CLI profile. Defaults to the local tunnel profile when AWS "
         "credentials or a profile are not set in the environment.",
@@ -148,8 +175,12 @@ def main():
     ):
         aws.extend(("--profile", "personal-finance-aurora-tunnel"))
     try:
-        manage_tunnel(aws, args.stack_name, args.action)
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        manage_tunnel(aws, args.stack_name, args.action, args.fallback_instance_id)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip() or str(exc)
+        print(f"Aurora tunnel: {detail}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as exc:
         print(f"Aurora tunnel: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

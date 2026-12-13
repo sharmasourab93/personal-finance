@@ -51,4 +51,6 @@ jobs:
         shell: bash
         env:
           TUNNEL_ACTION: ${{ inputs.action }}
-        run: python infra/scripts/aurora-tunnel.py "$TUNNEL_ACTION"
+        run: >-
+          python infra/scripts/aurora-tunnel.py "$TUNNEL_ACTION"
+          --fallback-instance-id i-017a830585d28f89c
