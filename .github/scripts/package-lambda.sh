@@ -13,7 +13,7 @@ aws_safe() {
     # printing the response, which can contain account IDs, ARNs and bucket keys.
     error_text="$result"$'\n'"$(<"$AWS_ERROR_FILE")"
     operation=""
-    for candidate in DescribeStacks HeadObject GetObject PutObject CreateMultipartUpload UploadPart CompleteMultipartUpload AbortMultipartUpload GetBucketLocation; do
+    for candidate in DescribeStacks GetParameter HeadObject GetObject PutObject CreateMultipartUpload UploadPart CompleteMultipartUpload AbortMultipartUpload GetBucketLocation; do
       if [[ "$error_text" == *"when calling the $candidate operation"* ]]; then
         operation="$candidate"
         break
@@ -24,6 +24,8 @@ aws_safe() {
         reason="AWS credentials are expired, missing or invalid. Check the configure-credentials step." ;;
       *NoSuchBucket*)
         reason="The artifact bucket does not exist. Check the attachment stack output and deployment account/region." ;;
+      *ParameterNotFound*)
+        reason="Publish the BookKeeper Aurora connection SecureString for this environment first." ;;
       *AccessDenied*|*UnauthorizedOperation*|*Forbidden*|*"(403)"*)
         case "$operation" in
           PutObject|CreateMultipartUpload|UploadPart|CompleteMultipartUpload)
@@ -31,12 +33,18 @@ aws_safe() {
           HeadObject|GetObject)
             reason="S3 artifact read/check denied. Check the deployment role's s3:GetObject permission on lambda-artifacts/book-keeper/* and any explicit denies." ;;
           DescribeStacks)
-            reason="Attachment stack lookup denied. Check the deployment role's cloudformation:DescribeStacks permission." ;;
+              reason="Stack lookup denied. Check the deployment role's cloudformation:DescribeStacks permission." ;;
+          GetParameter)
+            if [[ "$error_text" == *"no identity-based policy allows the ssm:GetParameter action"* ]]; then
+              reason="The deployment role lacks an identity policy granting ssm:GetParameter on the BookKeeper Aurora connection path."
+            else
+              reason="SSM lookup denied. Check ssm:GetParameter on the BookKeeper Aurora connection path and access to its KMS key."
+            fi ;;
           *)
             reason="Access denied. Check deployment-role permissions, bucket policy and any explicit denies." ;;
         esac ;;
       *"(ValidationError)"*"does not exist"*)
-        reason="The attachment stack was not found. Check the branch environment, deployment account and region." ;;
+          reason="A required stack was not found. Check the branch environment, deployment account and region." ;;
       *PermanentRedirect*|*AuthorizationHeaderMalformed*|*IllegalLocationConstraintException*)
         reason="S3 region mismatch. Check that the artifact bucket and deployment target use ap-south-1." ;;
       *"Unable to upload artifact"*"does not exist"*|*"refers to a file or folder that does not exist"*)
@@ -66,37 +74,45 @@ TEMPLATE="$RUNNER_TEMP/book-keeper-packaged.yml"
   echo "::error::The BookKeeper Lambda ZIP is missing or empty. Run the Linux ZIP build step before packaging." >&2
   exit 1
 }
-# Keep static entries intact; CloudFormation checks their declared constraints.
-jq --arg environment "$ENV_NAME" '
-  def valid_statement_entry:
-    (if type == "array" and length == 2 then
-       {password: .[0], s3_prefix: .[1]}
-     else . end)
-    | if type == "string" then true
-    elif type == "object" then
-      all(keys_unsorted[]; . == "s3_prefix" or . == "password")
-      and (.s3_prefix | if type == "string" then test("\\S") else false end)
-      and (if has("password") then
-             (.password | if type == "string" then length > 0 else false end)
-           else true end)
-    else false end;
-  def password_map:
-    if type == "object" and all(.[]; valid_statement_entry) then
-      with_entries(
-        if (.value | type) == "string" then .
-        elif (.value | type) == "array" then .value = .value[0]
-        elif (.value | has("password")) then .value = .value.password
-        else empty end
-      )
-    else error("Invalid statement settings") end;
-  ((any(.[]; .ParameterKey == "UseStatementPasswords" and .ParameterValue == "true")
-    | if . then (env.STATEMENT_PASSWORDS // "") else "" end)
-    | if . == "" then "{}" else . end | fromjson
-    | password_map | tojson) as $passwords
-  | map(select(.ParameterKey != "EnvironmentName" and .ParameterKey != "StatementPasswords"))
-    + [{ParameterKey: "EnvironmentName", ParameterValue: $environment},
-       {ParameterKey: "StatementPasswords", ParameterValue: $passwords}]' "$PARAM_FILE" > "$PARAMETERS" 2>/dev/null || {
-    echo "::error::Could not prepare Lambda parameters. Check the selected parameter file and the STATEMENT_PASSWORDS JSON mapping."
+AURORA_PARAMETERS='[]'
+if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue == "true")' "$PARAM_FILE" >/dev/null 2>&1; then
+  AURORA_STACK="$(aws_safe cloudformation describe-stacks --stack-name "${PREFIX}-book-keeper-aurora" \
+    --query 'Stacks[0].{StackStatus:StackStatus,Outputs:Outputs}' --output json)"
+  AURORA_PARAMETER="$(aws_safe ssm get-parameter --name "/personal-finance/${ENV_NAME}/book-keeper/aurora-connection" \
+    --with-decryption --query 'Parameter.{Type:Type,Value:Value}' --output json)"
+  AURORA_PARAMETERS="$(
+    jq -ce --argjson stack "$AURORA_STACK" --arg region "$AWS_REGION" --arg account "$AWS_ACCOUNT_ID" '
+        select(.Type == "SecureString")
+        | (.Value | fromjson) as $connection
+        | select($connection | type == "object")
+        | select($connection | keys == ["cluster_arn", "database_name", "region", "secret_arn"])
+        | select($stack.StackStatus | IN("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "IMPORT_COMPLETE"))
+        | ($stack.Outputs | map({key: .OutputKey, value: .OutputValue}) | from_entries) as $outputs
+        | select($connection.region == $region)
+        | select($connection.cluster_arn | type == "string" and . == $outputs.ClusterArn)
+        | select($connection.database_name | type == "string" and . == $outputs.DatabaseName)
+        | select($connection.secret_arn | type == "string" and
+                 test("^arn:aws:secretsmanager:\($region):\($account):secret:[a-zA-Z0-9_+=.@!/-]+$"))
+        | [
+            {ParameterKey: "AuroraClusterArn", ParameterValue: $connection.cluster_arn},
+            {ParameterKey: "AuroraSecretArn", ParameterValue: $connection.secret_arn}
+          ]
+      ' 2>/dev/null <<< "$AURORA_PARAMETER"
+  )" || {
+    echo "::error::The Aurora connection SecureString must contain region, cluster_arn, database_name, and secret_arn for this environment's Aurora stack and Secrets Manager login." >&2
+    exit 1
+  }
+  unset AURORA_PARAMETER
+fi
+
+# Use the verified SSM connection references to scope the Lambda role's permissions.
+jq --arg environment "$ENV_NAME" --argjson aurora "$AURORA_PARAMETERS" '
+  map(select(.ParameterKey as $key |
+             (["EnvironmentName", "AuroraClusterArn", "AuroraDatabaseName", "AuroraSecretArn"] | index($key) | not)))
+  + [{ParameterKey: "EnvironmentName", ParameterValue: $environment}]
+  + $aurora
+' "$PARAM_FILE" > "$PARAMETERS" 2>/dev/null || {
+    echo "::error::Could not prepare Lambda parameters. Check the selected parameter file." >&2
     exit 1
   }
 # Only the CI artifact upload needs a bucket name; runtime wiring stays in book-keeper-lambda.yml.
@@ -114,9 +130,9 @@ mask() {
   fi
 }
 for value in "$AWS_ACCOUNT_ID" "$BUCKET" "${PREFIX}-${FUNCTION_SUFFIX}" "${PREFIX}-${FUNCTION_SUFFIX}-lambda-role"; do mask "$value"; done
-while IFS= read -r -d '' value; do mask "$value"; done < <(
-  jq -j '.[] | select(.ParameterKey == "StatementPasswords")
-    | (.ParameterValue, (.ParameterValue | fromjson | .[] | ., tojson)) | . + "\u0000"' "$PARAMETERS"
+while IFS= read -r value; do mask "$value"; done < <(
+  jq -r '.[] | select(.ParameterKey == "AuroraClusterArn" or .ParameterKey == "AuroraSecretArn") |
+         .ParameterValue' "$PARAMETERS"
 )
 aws_safe cloudformation package --template-file infra/cfn/book-keeper-lambda.yml --s3-bucket "$BUCKET" \
   --s3-prefix lambda-artifacts/book-keeper --output-template-file "$TEMPLATE" >/dev/null

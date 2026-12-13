@@ -6,7 +6,7 @@
   { "ParameterKey": "FunctionDescription", "ParameterValue": "Extract statement PDFs delivered through S3, SNS and SQS, then invoke AuroraWriter." },
   { "ParameterKey": "SourceQueueName", "ParameterValue": "sqs-attachment-ingestion" },
   { "ParameterKey": "InputObjectPrefix", "ParameterValue": "pfin-sourab/statements/" },
-  { "ParameterKey": "UseStatementPasswords", "ParameterValue": "true" },
+  { "ParameterKey": "UseAuroraConnection", "ParameterValue": "true" },
   { "ParameterKey": "MemorySize", "ParameterValue": "512" },
   { "ParameterKey": "TimeoutSeconds", "ParameterValue": "120" },
   { "ParameterKey": "LogRetentionDays", "ParameterValue": "14" }

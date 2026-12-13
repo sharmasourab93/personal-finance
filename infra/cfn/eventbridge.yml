@@ -1,0 +1,84 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Personal Finance event bus, schedule group, and optional disabled placeholder schedule.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  ScheduleExpression:
+    Type: String
+    Default: ""
+    AllowedPattern: '^(|(cron|rate|at)\([^)]+\))$'
+    Description: Optional EventBridge Scheduler expression in UTC.
+
+Conditions:
+  CreatePlaceholderSchedule: !Not [!Equals [!Ref ScheduleExpression, ""]]
+
+Resources:
+  EventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-events"
+
+  ScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-schedules"
+
+  ScheduleExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: CreatePlaceholderSchedule
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !GetAtt ScheduleGroup.Arn
+      Policies:
+        - PolicyName: PublishToEventBus
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: events:PutEvents
+                Resource: !GetAtt EventBus.Arn
+
+  PlaceholderSchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: CreatePlaceholderSchedule
+    Properties:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-placeholder"
+      GroupName: !Ref ScheduleGroup
+      ScheduleExpression: !Ref ScheduleExpression
+      ScheduleExpressionTimezone: UTC
+      State: DISABLED
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !GetAtt EventBus.Arn
+        RoleArn: !GetAtt ScheduleExecutionRole.Arn
+        EventBridgeParameters:
+          Source: !Sub "${ProjectName}.${EnvironmentName}.scheduler"
+          DetailType: Scheduled placeholder
+        Input: '{}'
+
+Outputs:
+  EventBusArn:
+    Value: !GetAtt EventBus.Arn
+  ScheduleGroupName:
+    Value: !Ref ScheduleGroup
+  PlaceholderScheduleArn:
+    Condition: CreatePlaceholderSchedule
+    Value: !GetAtt PlaceholderSchedule.Arn
