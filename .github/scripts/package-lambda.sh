@@ -35,7 +35,11 @@ aws_safe() {
           DescribeStacks)
               reason="Stack lookup denied. Check the deployment role's cloudformation:DescribeStacks permission." ;;
           GetParameter)
-            reason="SSM lookup denied. Check ssm:GetParameter on the BookKeeper Aurora connection path and access to its KMS key." ;;
+            if [[ "$error_text" == *"no identity-based policy allows the ssm:GetParameter action"* ]]; then
+              reason="The deployment role lacks an identity policy granting ssm:GetParameter on the BookKeeper Aurora connection path."
+            else
+              reason="SSM lookup denied. Check ssm:GetParameter on the BookKeeper Aurora connection path and access to its KMS key."
+            fi ;;
           *)
             reason="Access denied. Check deployment-role permissions, bucket policy and any explicit denies." ;;
         esac ;;
@@ -74,10 +78,10 @@ AURORA_PARAMETERS='[]'
 if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue == "true")' "$PARAM_FILE" >/dev/null 2>&1; then
   AURORA_STACK="$(aws_safe cloudformation describe-stacks --stack-name "${PREFIX}-book-keeper-aurora" \
     --query 'Stacks[0].{StackStatus:StackStatus,Outputs:Outputs}' --output json)"
+  AURORA_PARAMETER="$(aws_safe ssm get-parameter --name "/personal-finance/${ENV_NAME}/book-keeper/aurora-connection" \
+    --with-decryption --query 'Parameter.{Type:Type,Value:Value}' --output json)"
   AURORA_PARAMETERS="$(
-    aws_safe ssm get-parameter --name "/personal-finance/${ENV_NAME}/book-keeper/aurora-connection" \
-      --with-decryption --query 'Parameter.{Type:Type,Value:Value}' --output json |
-      jq -ce --argjson stack "$AURORA_STACK" --arg region "$AWS_REGION" --arg account "$AWS_ACCOUNT_ID" '
+    jq -ce --argjson stack "$AURORA_STACK" --arg region "$AWS_REGION" --arg account "$AWS_ACCOUNT_ID" '
         select(.Type == "SecureString")
         | (.Value | fromjson) as $connection
         | select($connection | type == "object")
@@ -94,11 +98,12 @@ if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue ==
             {ParameterKey: "AuroraDatabaseName", ParameterValue: $connection.database_name},
             {ParameterKey: "AuroraSecretArn", ParameterValue: $connection.secret_arn}
           ]
-      ' 2>/dev/null
+      ' 2>/dev/null <<< "$AURORA_PARAMETER"
   )" || {
     echo "::error::The Aurora connection SecureString must contain region, cluster_arn, database_name, and secret_arn for this environment's Aurora stack and Secrets Manager login." >&2
     exit 1
   }
+  unset AURORA_PARAMETER
 fi
 
 # Resolve runtime connection fields from SSM and retain static parameters.
