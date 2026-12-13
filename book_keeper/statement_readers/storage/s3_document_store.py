@@ -24,7 +24,7 @@ class S3DocumentStore:
 
         return location.lower().startswith("s3://")
 
-    def read(self, location: str) -> StatementInput:
+    def read(self, location: str, *, version_id: str | None = None) -> StatementInput:
         """Read an S3 object into a statement input."""
 
         bucket, key = self._parse_s3_uri(location)
@@ -40,13 +40,16 @@ class S3DocumentStore:
             ) from exc
 
         client = boto3.client("s3")
+        request = {"Bucket": bucket, "Key": key}
+        if version_id is not None:
+            request["VersionId"] = version_id
 
         try:
-            response = client.get_object(Bucket=bucket, Key=key)
+            response = client.get_object(**request)
             content = response["Body"].read()
         except ClientError as exc:
             error_code = exc.response.get("Error", {}).get("Code")
-            if error_code in {"NoSuchBucket", "NoSuchKey", "404"}:
+            if error_code in {"NoSuchBucket", "NoSuchKey", "NoSuchVersion", "404"}:
                 raise DocumentNotFoundError(
                     f"S3 statement not found: {location}"
                 ) from exc
@@ -54,10 +57,13 @@ class S3DocumentStore:
                 f"Could not read S3 statement: {location}"
             ) from exc
 
+        metadata = {"storage": "s3", "bucket": bucket, "key": key}
+        if version_id is not None:
+            metadata["version_id"] = version_id
         return StatementInput(
             source_uri=location,
             content=content,
-            metadata={"storage": "s3", "bucket": bucket, "key": key},
+            metadata=metadata,
         )
 
     @staticmethod

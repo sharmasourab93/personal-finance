@@ -116,7 +116,9 @@ Resources:
             Statement:
               - Sid: ReadInputObjects
                 Effect: Allow
-                Action: s3:GetObject
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
                 Resource: !Join
                   - ""
                   - - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-attachment-bucket-arn"

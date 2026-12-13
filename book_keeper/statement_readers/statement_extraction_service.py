@@ -22,6 +22,7 @@ from book_keeper.statement_readers.exceptions import (
 from book_keeper.statement_readers.models.statement_context import (
     StatementContext,
 )
+from book_keeper.statement_readers.models.statement_result import StatementResult
 from book_keeper.statement_readers.passwords.password_provider import (
     PasswordProvider,
 )
@@ -67,37 +68,49 @@ class StatementExtractionService:
         )
 
         for location in locations:
-            statement_input = self._document_store_factory.read(location)
-            self._validate_statement_input(location, statement_input.content)
-
-            request = PasswordRequest(statement_input=statement_input)
-            password_candidates = (
-                self._password_provider.get_password_candidates(request)
-            )
-
-            with self._pdf_document_reader.open(
-                statement_input=statement_input,
-                password_candidates=password_candidates,
-            ) as pdf_document:
-                context = StatementContext(
-                    statement_input=statement_input,
-                    pdf_document=pdf_document,
-                    password_provider_key=pdf_document.password_provider_key,
-                )
-                reader = self._reader_registry.resolve(context)
-                result = reader.read(context)
-                self._validate_result(
-                    result.reader_key,
-                    result.transactions,
-                    validated_empty=result.metadata.get("validated_empty")
-                    is True,
-                )
-
+            result = self._extract_statement(location)
             grouped_transactions[result.reader_key].extend(
                 transaction.to_dict() for transaction in result.transactions
             )
 
         return dict(grouped_transactions)
+
+    def extract_statement(
+        self, location: str, *, version_id: str
+    ) -> StatementResult:
+        """Extract an S3 revision with its typed transaction values."""
+        self._validate_locations([location])
+        return self._extract_statement(location, version_id=version_id)
+
+    def _extract_statement(
+        self, location: str, *, version_id: str | None = None
+    ) -> StatementResult:
+        if version_id is None:
+            statement_input = self._document_store_factory.read(location)
+        else:
+            statement_input = self._document_store_factory.read(
+                location, version_id=version_id
+            )
+        self._validate_statement_input(location, statement_input.content)
+        request = PasswordRequest(statement_input=statement_input)
+        password_candidates = self._password_provider.get_password_candidates(request)
+
+        with self._pdf_document_reader.open(
+            statement_input=statement_input,
+            password_candidates=password_candidates,
+        ) as pdf_document:
+            context = StatementContext(
+                statement_input=statement_input,
+                pdf_document=pdf_document,
+                password_provider_key=pdf_document.password_provider_key,
+            )
+            result = self._reader_registry.resolve(context).read(context)
+            self._validate_result(
+                result.reader_key,
+                result.transactions,
+                validated_empty=result.metadata.get("validated_empty") is True,
+            )
+        return result
 
     def _validate_locations(self, locations: list[str]) -> None:
         """Validate the top-level API input."""

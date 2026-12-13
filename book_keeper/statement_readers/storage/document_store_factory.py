@@ -17,11 +17,13 @@ class DocumentStoreFactory:
 
         self._stores = stores
 
-    def read(self, location: str) -> StatementInput:
+    def read(self, location: str, *, version_id: str | None = None) -> StatementInput:
         """Read a statement using the matching storage adapter."""
 
         for store in self._stores:
             if store.can_handle(location):
+                if version_id is not None:
+                    return store.read(location, version_id=version_id)
                 return store.read(location)
 
         raise UnsupportedLocationSchemeError(
