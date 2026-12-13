@@ -69,7 +69,7 @@ jobs:
         id: package
         shell: bash
         env:
-          STATEMENT_PASSWORDS: ${{ secrets.STATEMENT_PASSWORDS }}
+          AURORA_CONNECTION: ${{ secrets.AURORA_CONNECTION }}
         run: bash .github/scripts/package-lambda.sh
 
       - name: Deploy Lambda CloudFormation stack

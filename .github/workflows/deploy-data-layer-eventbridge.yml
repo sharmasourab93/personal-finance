@@ -1,0 +1,71 @@
+name: Deploy Personal Finance EventBridge
+
+on:
+  workflow_dispatch:
+    inputs:
+      preview_only:
+        description: Create a CloudFormation change set without executing it.
+        type: boolean
+        default: true
+      schedule_expression:
+        description: Cron, rate, or at expression for a disabled schedule. Leave blank to use the stack's current setting.
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-eventbridge-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-ap-south-1
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+    env:
+      ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+      AWS_REGION: ap-south-1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-${{ env.ENV_NAME }}-deploy
+          role-session-name: personal-finance-eventbridge-${{ github.run_id }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Validate and deploy EventBridge
+        shell: bash
+        env:
+          PREVIEW_ONLY: ${{ inputs.preview_only }}
+          SCHEDULE_EXPRESSION: ${{ inputs.schedule_expression }}
+        run: |
+          set -euo pipefail
+          template=infra/cfn/eventbridge.yml
+          aws cloudformation validate-template --template-body "file://$template" >/dev/null
+          deploy_args=(
+            --stack-name "personal-finance-$ENV_NAME-eventbridge"
+            --template-file "$template"
+            --capabilities CAPABILITY_IAM
+            --no-fail-on-empty-changeset
+            --tags Project=personal-finance "Environment=$ENV_NAME"
+            --parameter-overrides "EnvironmentName=$ENV_NAME"
+          )
+          if [[ -n "$SCHEDULE_EXPRESSION" ]]; then
+            deploy_args+=("ScheduleExpression=$SCHEDULE_EXPRESSION")
+          fi
+          if [[ "$PREVIEW_ONLY" != false ]]; then
+            deploy_args+=(--no-execute-changeset)
+          fi
+          aws cloudformation deploy "${deploy_args[@]}"
