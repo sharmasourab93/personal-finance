@@ -10,6 +10,15 @@ Parameters:
     Type: String
     Default: dev
     AllowedValues: [dev, int, prod]
+  CodeBucket:
+    Type: String
+    Description: S3 bucket in the deployment region containing both Lambda ZIPs.
+  CodeKey:
+    Type: String
+    Description: S3 key for the BookKeeper application ZIP.
+  DependenciesKey:
+    Type: String
+    Description: S3 key for the Linux x86_64 Python 3.14 dependency layer ZIP.
   FunctionNameSuffix:
     Type: String
     Default: book-keeper
@@ -153,6 +162,16 @@ Resources:
         - Key: Environment
           Value: !Ref EnvironmentName
 
+  BookKeeperDependencies:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub "${ProjectName}-${EnvironmentName}-${FunctionNameSuffix}-dependencies"
+      CompatibleRuntimes: [python3.14]
+      CompatibleArchitectures: [x86_64]
+      Content:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref DependenciesKey
+
   LambdaFunction:
     Type: AWS::Lambda::Function
     DependsOn: LambdaLogGroup
@@ -163,8 +182,11 @@ Resources:
       Architectures: [x86_64]
       Handler: !Ref LambdaHandler
       Role: !GetAtt LambdaExecutionRole.Arn
-      # Packaging input: the workflow uploads this ZIP and deploys the generated template.
-      Code: ../../tmp/lambda-deployment/book-keeper-lambda.zip
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      Layers:
+        - !Ref BookKeeperDependencies
       MemorySize: !Ref MemorySize
       Timeout: !Ref TimeoutSeconds
       Environment:
@@ -206,6 +228,8 @@ Outputs:
     Value: !Ref LambdaFunction
   LambdaFunctionArn:
     Value: !GetAtt LambdaFunction.Arn
+  DependenciesLayerVersionArn:
+    Value: !Ref BookKeeperDependencies
   LambdaExecutionRoleArn:
     Value: !GetAtt LambdaExecutionRole.Arn
   EventSourceMappingId:
