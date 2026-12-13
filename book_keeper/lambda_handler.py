@@ -29,9 +29,11 @@ from book_keeper.database_writer.aurora_client import AuroraClient
 
 
 def handler(event: dict, context: object) -> dict[str, bool]:
-    """Run a fixed SQL probe for the manual Lambda test event."""
-    if event != {"action": "test_aurora_connection"}:
-        raise ValueError("Only the manual Aurora connection test is enabled")
+    """Run a fixed SQL probe for a manual Lambda test event."""
+    if not isinstance(event, dict):
+        raise ValueError("The Aurora connection test event must be a JSON object")
+    if "Records" in event:
+        raise ValueError("The Aurora connection test rejects queued records")
 
     try:
         client = AuroraClient()
