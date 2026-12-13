@@ -46,6 +46,25 @@ deploy_writer() {
       "GitHubDeployerUserName=$SECRETS_DEPLOYER_USER_NAME" \
     --tags Project=personal-finance Environment=dev \
     --no-fail-on-empty-changeset
+
+  if [[ -n "${AURORA_CONNECTION_SSM_PARAMETER_NAME:-}" && "${AWS_ACCOUNT_ID:-}" =~ ^[0-9]{12}$ ]]; then
+    local policy parameter_arn
+    parameter_arn="arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${AURORA_CONNECTION_SSM_PARAMETER_NAME}"
+    if policy="$(aws iam get-role-policy --role-name personal-finance-dev-email-reader-secret-writer \
+      --policy-name write-email-reader-secrets --query PolicyDocument --output json 2>/dev/null)"; then
+      if jq -e --arg arn "$parameter_arn" '
+        any(.Statement[]; .Effect == "Allow"
+          and ([.Action] | flatten | index("ssm:PutParameter") != null)
+          and ([.Resource] | flatten | index($arn) != null))
+      ' <<< "$policy" >/dev/null; then
+        echo "Verified the deployed writer policy grants ssm:PutParameter on the dev Aurora connection path."
+      else
+        echo "::warning::The inline IAM policy read after deployment lacks ssm:PutParameter on the dev Aurora connection path."
+      fi
+    else
+      echo "::notice::Writer stack deployed. The deployment role could not read the inline IAM policy for verification."
+    fi
+  fi
 }
 
 # Scope the restrictive umask and request-file cleanup to this operation.
@@ -120,23 +139,38 @@ publish_secure_string() (
   fi
   unset GMAIL_OAUTH_JSON STATEMENT_PASSWORDS AURORA_CONNECTION
 
-  if ! aws ssm put-parameter --cli-input-json "file://$request" \
-    --query '{Version:Version,Tier:Tier}' --output json 2> "$aws_error"; then
-    if grep -q 'ParameterAlreadyExists' "$aws_error"; then
-      echo "::error::The parameter already exists. Select create-or-update to replace its value."
-    elif grep -Eqi 'AccessDenied|Unauthorized' "$aws_error"; then
-      if grep -Eq 'kms:(Encrypt|GenerateDataKey|DescribeKey)' "$aws_error"; then
-        echo "::error::KMS denied access while encrypting the SecureString. Check the SSM key permissions and any explicit denies."
-      elif grep -Fqi 'explicit deny' "$aws_error"; then
-        echo "::error::AWS reported an explicit deny for publishing this SecureString. Check the writer role's permissions boundary and applicable IAM and organization policies."
-      else
-        printf '::error::SSM denied publishing the %s target. Run configure-and-publish from the branch that adds the target to the writer policy.\n' "$SECRET_TARGET"
-      fi
-    else
-      echo "::error::SSM PutParameter failed. Look up the call in AWS CloudTrail for details."
+  kms_denial='kms:(Encrypt|GenerateDataKey|DescribeKey)|KMSAccessDenied|KMS key.*(denied|not authorized)|not authorized.*(use|access).*KMS key'
+  for attempt in 1 2 3 4; do
+    if aws ssm put-parameter --cli-input-json "file://$request" \
+      --query '{Version:Version,Tier:Tier}' --output json 2> "$aws_error"; then
+      return 0
     fi
-    exit 1
+    if [[ "${WRITER_CONFIGURED:-false}" != true || "$attempt" == 4 ]] ||
+      ! grep -Eqi 'AccessDenied|Unauthorized' "$aws_error" ||
+      grep -Eqi "$kms_denial|explicit deny" "$aws_error"; then
+      break
+    fi
+    printf 'SSM denied access after the IAM update. Retrying in %s seconds.\n' "$((attempt * 5))"
+    sleep "$((attempt * 5))"
+  done
+
+  if [[ "$(cat "$aws_error")" =~ An\ error\ occurred\ \(([[:alnum:]]+)\)\ when\ calling\ the\ PutParameter\ operation ]]; then
+    printf '::notice::AWS returned %s for PutParameter at %s.\n' "${BASH_REMATCH[1]}" "$(date -u +%FT%TZ)"
   fi
+  if grep -q 'ParameterAlreadyExists' "$aws_error"; then
+    echo "::error::The parameter already exists. Select create-or-update to replace its value."
+  elif grep -Eqi "$kms_denial" "$aws_error"; then
+    echo "::error::KMS denied encryption for this SecureString. Check the SSM key permissions and applicable policies."
+  elif grep -Fqi 'explicit deny' "$aws_error"; then
+    echo "::error::AWS reported an explicit deny. Check the writer role's permissions boundary and any applicable IAM or organization policies."
+  elif grep -Eqi 'no identity-based policy allows.*ssm:PutParameter' "$aws_error"; then
+    echo "::error::AWS reported that the writer role lacks an identity policy allowing ssm:PutParameter on this path."
+  elif grep -Eqi 'AccessDenied|Unauthorized' "$aws_error"; then
+    printf '::error::AWS denied PutParameter for the %s target. Check the matching PutParameter event in CloudTrail for the authorization reason.\n' "$SECRET_TARGET"
+  else
+    echo "::error::SSM PutParameter failed. Check the matching CloudTrail event for details."
+  fi
+  exit 1
 )
 
 case "${1:-}" in
