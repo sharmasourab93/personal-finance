@@ -1,0 +1,119 @@
+name: Deploy Personal Finance Database Schemas
+
+on:
+  push:
+    branches: [dev, qa, main]
+    paths:
+      - "data-auto-deploy/sql/**/*.sql"
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Space-separated SQL paths relative to the repository, in execution order.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-database-schemas-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-ap-south-1
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+    env:
+      ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+      AWS_REGION: ap-south-1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select SQL files
+        id: sql
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          REQUESTED_FILES: ${{ inputs.files }}
+        run: |
+          set -euo pipefail
+          selection="$RUNNER_TEMP/data-schema-files"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            read -r -a files <<< "${REQUESTED_FILES//$'\n'/ }"
+            if (( ${#files[@]} == 0 )); then
+              echo "::error::Provide at least one SQL file."
+              exit 1
+            fi
+          else
+            if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
+              git ls-tree -r --name-only -z HEAD -- data-auto-deploy/sql > "$selection"
+            else
+              git diff --no-renames --diff-filter=AM --name-only -z \
+                "$BEFORE_SHA" "$GITHUB_SHA" -- data-auto-deploy/sql > "$selection"
+            fi
+            mapfile -d '' -t files < <(sort -z -t / -k4,4V "$selection")
+          fi
+
+          : > "$selection"
+          for file in "${files[@]}"; do
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$file" == *.sql ]]; then
+              printf '%s\0' "$file" >> "$selection"
+            fi
+          done
+          if [[ -s "$selection" ]]; then
+            echo "has_files=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No SQL files to deploy."
+          fi
+
+      - name: Set up Python
+        if: steps.sql.outputs.has_files == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install SQL runner dependencies
+        if: steps.sql.outputs.has_files == 'true'
+        run: python -m pip install -r data-auto-deploy/requirements.txt
+
+      - name: Configure deployment role
+        if: steps.sql.outputs.has_files == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-${{ env.ENV_NAME }}-deploy
+          role-session-name: personal-finance-schema-${{ github.run_id }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Execute selected SQL files
+        if: steps.sql.outputs.has_files == 'true'
+        shell: bash
+        env:
+          AURORA_CONNECTION: ${{ secrets.AURORA_CONNECTION }}
+        run: |
+          set -euo pipefail
+          aws cloudformation describe-stacks --no-cli-pager \
+            --stack-name "personal-finance-${ENV_NAME}-book-keeper-aurora" \
+            --query 'Stacks[0]' --output json |
+            jq -e '
+              (env.AURORA_CONNECTION | fromjson) as $connection
+              | (.Outputs | map({key: .OutputKey, value: .OutputValue}) | from_entries) as $outputs
+              | (.StackStatus | IN("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "IMPORT_COMPLETE"))
+                and $connection.region == env.AWS_REGION
+                and $outputs.ClusterArn == $connection.cluster_arn
+                and $outputs.DatabaseName == $connection.database_name
+            ' >/dev/null 2>&1 || {
+              echo "::error::AURORA_CONNECTION must match a ready Aurora stack."
+              exit 1
+            }
+          mapfile -d '' -t files < "$RUNNER_TEMP/data-schema-files"
+          python data-auto-deploy/deploy.py -- "${files[@]}"
