@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: On-demand Session Manager tunnel from a local PostgreSQL client to BookKeeper Aurora.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  AuroraEndpoint:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]*\.rds\.amazonaws\.com(\.cn)?$'
+    Description: Writer endpoint of the existing Aurora cluster, without a port.
+  AuroraSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Security group attached to the existing Aurora cluster in the imported VPC.
+  PublicSubnetIndex:
+    Type: String
+    Default: "1"
+    AllowedValues: ["0", "1"]
+    Description: Zero-based position of the tunnel subnet in the network stack's public subnet export.
+  InstanceType:
+    Type: String
+    Default: t4g.nano
+    AllowedValues: [t4g.nano, t4g.micro, t4g.small]
+  AmazonLinuxArm64Ami:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+    Description: Public SSM parameter for an Amazon Linux 2023 ARM64 AMI with SSM Agent.
+
+Resources:
+  TunnelSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Outbound Session Manager and PostgreSQL for the BookKeeper tunnel.
+      VpcId:
+        Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-vpc-id"
+      SecurityGroupEgress:
+        - Description: HTTPS to Systems Manager
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: PostgreSQL to private BookKeeper Aurora
+          IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          DestinationSecurityGroupId: !Ref AuroraSecurityGroupId
+      Tags:
+        - Key: Name
+          Value: !Ref AWS::StackName
+
+  AuroraIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: PostgreSQL from the BookKeeper Session Manager tunnel
+      GroupId: !Ref AuroraSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !GetAtt TunnelSecurityGroup.GroupId
+
+  TunnelNodeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+
+  TunnelInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref TunnelNodeRole]
+
+  TunnelInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref AmazonLinuxArm64Ami
+      IamInstanceProfile: !Ref TunnelInstanceProfile
+      CreditSpecification:
+        CPUCredits: standard
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            DeleteOnTermination: true
+            Encrypted: true
+            VolumeType: gp3
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          AssociatePublicIpAddress: true
+          DeleteOnTermination: true
+          GroupSet: [!GetAtt TunnelSecurityGroup.GroupId]
+          SubnetId:
+            Fn::Select:
+              - !Ref PublicSubnetIndex
+              - Fn::Split:
+                  - ","
+                  - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-public-subnet-ids"
+      PropagateTagsToVolumeOnCreation: true
+      Tags:
+        - Key: Name
+          Value: !Ref AWS::StackName
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  TunnelSessionDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      DocumentType: Session
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: "1.0"
+        description: Forward local port 15432 to BookKeeper Aurora PostgreSQL.
+        sessionType: Port
+        properties:
+          type: LocalPortForwarding
+          host: !Ref AuroraEndpoint
+          portNumber: "5432"
+          localPortNumber: "15432"
+
+  TunnelOperatorPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-operator"
+      Roles:
+        - !Sub "${ProjectName}-${EnvironmentName}-deploy"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadThisStack
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource: !Ref AWS::StackId
+          - Sid: ReadInstanceState
+            Effect: Allow
+            Action: ec2:DescribeInstances
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          - Sid: ControlTunnelInstance
+            Effect: Allow
+            Action:
+              - ec2:StartInstances
+              - ec2:StopInstances
+              - ssm:GetConnectionStatus
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${TunnelInstance}"
+          - Sid: OpenAuroraPortForward
+            Effect: Allow
+            Action: ssm:StartSession
+            Resource:
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${TunnelInstance}"
+              - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${TunnelSessionDocument}"
+            Condition:
+              StringLike:
+                aws:userid: "*:pfin-aurora-local-*"
+              BoolIfExists:
+                ssm:SessionDocumentAccessCheck: "true"
+          - Sid: ManageLocalTunnelSessions
+            Effect: Allow
+            Action:
+              - ssm:ResumeSession
+              - ssm:TerminateSession
+              - ssmmessages:OpenDataChannel
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:session/pfin-aurora-local-*"
+            Condition:
+              StringLike:
+                aws:userid: "*:pfin-aurora-local-*"
+
+Outputs:
+  TunnelInstanceId:
+    Value: !Ref TunnelInstance
+  TunnelSessionDocument:
+    Value: !Ref TunnelSessionDocument
+  LocalPort:
+    Value: "15432"

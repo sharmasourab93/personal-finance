@@ -1,0 +1,48 @@
+name: Deploy Personal Finance BookKeeper Aurora
+
+on:
+  workflow_dispatch:
+    inputs:
+      preview_only:
+        description: Create a CloudFormation change set for review without executing it.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-book-keeper-aurora-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-ap-south-1
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Aurora Serverless v2
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+    env:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+      AWS_REGION: ap-south-1
+      PREVIEW_ONLY: ${{ inputs.preview_only }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-${{ env.ENV_NAME }}-deploy
+          role-session-name: personal-finance-aurora-${{ github.run_id }}
+          role-duration-seconds: 3600
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Validate and deploy Aurora CloudFormation
+        shell: bash
+        run: bash .github/scripts/deploy-aurora.sh

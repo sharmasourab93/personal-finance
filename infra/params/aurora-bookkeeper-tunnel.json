@@ -1,0 +1,11 @@
+[
+  { "ParameterKey": "ProjectName", "ParameterValue": "personal-finance" },
+  { "ParameterKey": "EnvironmentName", "ParameterValue": "dev" },
+  {
+    "ParameterKey": "AuroraEndpoint",
+    "ParameterValue": "personal-finance-dev-book-keeper.cluster-cxiawuqua40f.ap-south-1.rds.amazonaws.com"
+  },
+  { "ParameterKey": "AuroraSecurityGroupId", "ParameterValue": "sg-04e8a955748086429" },
+  { "ParameterKey": "PublicSubnetIndex", "ParameterValue": "1" },
+  { "ParameterKey": "InstanceType", "ParameterValue": "t4g.nano" }
+]
