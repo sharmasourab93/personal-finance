@@ -68,8 +68,6 @@ jobs:
       - name: Package CloudFormation template and parameters
         id: package
         shell: bash
-        env:
-          AURORA_CONNECTION: ${{ secrets.AURORA_CONNECTION }}
         run: bash .github/scripts/package-lambda.sh
 
       - name: Deploy Lambda CloudFormation stack

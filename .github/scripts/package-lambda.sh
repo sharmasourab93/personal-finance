@@ -13,7 +13,7 @@ aws_safe() {
     # printing the response, which can contain account IDs, ARNs and bucket keys.
     error_text="$result"$'\n'"$(<"$AWS_ERROR_FILE")"
     operation=""
-    for candidate in DescribeStacks HeadObject GetObject PutObject CreateMultipartUpload UploadPart CompleteMultipartUpload AbortMultipartUpload GetBucketLocation; do
+    for candidate in DescribeStacks GetParameter HeadObject GetObject PutObject CreateMultipartUpload UploadPart CompleteMultipartUpload AbortMultipartUpload GetBucketLocation; do
       if [[ "$error_text" == *"when calling the $candidate operation"* ]]; then
         operation="$candidate"
         break
@@ -24,6 +24,8 @@ aws_safe() {
         reason="AWS credentials are expired, missing or invalid. Check the configure-credentials step." ;;
       *NoSuchBucket*)
         reason="The artifact bucket does not exist. Check the attachment stack output and deployment account/region." ;;
+      *ParameterNotFound*)
+        reason="Publish the BookKeeper Aurora connection SecureString for this environment first." ;;
       *AccessDenied*|*UnauthorizedOperation*|*Forbidden*|*"(403)"*)
         case "$operation" in
           PutObject|CreateMultipartUpload|UploadPart|CompleteMultipartUpload)
@@ -32,6 +34,8 @@ aws_safe() {
             reason="S3 artifact read/check denied. Check the deployment role's s3:GetObject permission on lambda-artifacts/book-keeper/* and any explicit denies." ;;
           DescribeStacks)
               reason="Stack lookup denied. Check the deployment role's cloudformation:DescribeStacks permission." ;;
+          GetParameter)
+            reason="SSM lookup denied. Check ssm:GetParameter on the BookKeeper Aurora connection path and access to its KMS key." ;;
           *)
             reason="Access denied. Check deployment-role permissions, bucket policy and any explicit denies." ;;
         esac ;;
@@ -68,14 +72,18 @@ TEMPLATE="$RUNNER_TEMP/book-keeper-packaged.yml"
 }
 AURORA_PARAMETERS='[]'
 if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue == "true")' "$PARAM_FILE" >/dev/null 2>&1; then
+  AURORA_STACK="$(aws_safe cloudformation describe-stacks --stack-name "${PREFIX}-book-keeper-aurora" \
+    --query 'Stacks[0].{StackStatus:StackStatus,Outputs:Outputs}' --output json)"
   AURORA_PARAMETERS="$(
-    aws_safe cloudformation describe-stacks --stack-name "${PREFIX}-book-keeper-aurora" \
-      --query 'Stacks[0]' --output json |
-      jq -ce --arg region "$AWS_REGION" --arg account "$AWS_ACCOUNT_ID" '
-        (env.AURORA_CONNECTION | fromjson) as $connection
+    aws_safe ssm get-parameter --name "/personal-finance/${ENV_NAME}/book-keeper/aurora-connection" \
+      --with-decryption --query 'Parameter.{Type:Type,Value:Value}' --output json |
+      jq -ce --argjson stack "$AURORA_STACK" --arg region "$AWS_REGION" --arg account "$AWS_ACCOUNT_ID" '
+        select(.Type == "SecureString")
+        | (.Value | fromjson) as $connection
         | select($connection | type == "object")
-        | select(.StackStatus | IN("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "IMPORT_COMPLETE"))
-        | (.Outputs | map({key: .OutputKey, value: .OutputValue}) | from_entries) as $outputs
+        | select($connection | keys == ["cluster_arn", "database_name", "region", "secret_arn"])
+        | select($stack.StackStatus | IN("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "IMPORT_COMPLETE"))
+        | ($stack.Outputs | map({key: .OutputKey, value: .OutputValue}) | from_entries) as $outputs
         | select($connection.region == $region)
         | select($connection.cluster_arn | type == "string" and . == $outputs.ClusterArn)
         | select($connection.database_name | type == "string" and . == $outputs.DatabaseName)
@@ -88,12 +96,12 @@ if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue ==
           ]
       ' 2>/dev/null
   )" || {
-    echo "::error::AURORA_CONNECTION must match the environment's Aurora stack and reference a same-account, same-region Secrets Manager secret ARN." >&2
+    echo "::error::The Aurora connection SecureString must contain region, cluster_arn, database_name, and secret_arn for this environment's Aurora stack and Secrets Manager login." >&2
     exit 1
   }
 fi
 
-# Resolve runtime connection fields from the workflow secret and retain static parameters.
+# Resolve runtime connection fields from SSM and retain static parameters.
 jq --arg environment "$ENV_NAME" --argjson aurora "$AURORA_PARAMETERS" '
   map(select(.ParameterKey as $key |
              (["EnvironmentName", "AuroraClusterArn", "AuroraDatabaseName", "AuroraSecretArn"] | index($key) | not)))

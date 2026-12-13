@@ -41,7 +41,7 @@ Parameters:
     Type: String
     Default: ""
     AllowedPattern: '^$|^arn:[a-z0-9-]+:rds:[a-z0-9-]+:[0-9]{12}:cluster:[a-zA-Z0-9-]+$'
-    Description: Aurora cluster ARN from the selected environment's connection configuration.
+    Description: Aurora cluster ARN read from the environment's BookKeeper connection parameter in SSM.
   AuroraDatabaseName:
     Type: String
     Default: ""
@@ -171,6 +171,7 @@ Resources:
       Timeout: !Ref TimeoutSeconds
       Environment:
         Variables:
+          # The deploy script resolves the SSM SecureString and passes its connection references.
           AURORA_CONNECTION: !If
             - IncludeAuroraConnection
             - !Sub >-
