@@ -1,38 +1,232 @@
-"""Coordinate statement extraction followed by database insertion."""
+"""Coordinate SQS receipt tracking, statement extraction, and source writes."""
 
-from typing import Any
+import json
+import logging
+
+from botocore.exceptions import ClientError
 
 from book_keeper.database_writer import AuroraWriter
-from book_keeper.statement_readers.api import build_default_service
+from book_keeper.database_writer.aurora_writer import (
+    StatementBusyError,
+    StatementPersistenceError,
+)
+from book_keeper.ingestion_models import MessageReceipt, StatementRevision
+from book_keeper.notifications import (
+    InvalidStatementMessage,
+    notification_records,
+    statement_revision,
+)
+from book_keeper.statement_readers.exceptions import (
+    AmbiguousStatementReaderError,
+    DocumentNotFoundError,
+    DocumentReadError,
+    ExtractionError,
+    IncorrectPasswordError,
+    InputLocationError,
+    MissingPasswordError,
+    StatementValidationError,
+    UnsupportedStatementError,
+)
+from book_keeper.statement_readers.models.statement_result import (
+    StatementResult,
+)
 from book_keeper.statement_readers.statement_extraction_service import (
     StatementExtractionService,
 )
 
+logger = logging.getLogger(__name__)
 
-class StatementPersistenceError(RuntimeError):
-    """Database insertion did not confirm that the payload was saved."""
+
+class MessageProcessingError(RuntimeError):
+    """Safe aggregate error returned only after every document was attempted."""
+
+    def __init__(self, code: str, status: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+PERMANENT_FAILURES = (
+    InvalidStatementMessage,
+    InputLocationError,
+    StatementValidationError,
+    UnsupportedStatementError,
+    AmbiguousStatementReaderError,
+)
 
 
 class BookKeeper:
-    """Compose the existing statement reader and the Aurora writer."""
+    """Run the ingestion workflow through an injected Aurora writer."""
 
     def __init__(
         self,
-        statement_reader: StatementExtractionService | None = None,
-        database_writer: AuroraWriter | None = None,
+        database_writer: AuroraWriter,
+        statement_reader: StatementExtractionService,
     ) -> None:
-        self.statement_reader = (
-            statement_reader if statement_reader is not None else build_default_service()
-        )
-        self.database_writer = (
-            database_writer if database_writer is not None else AuroraWriter()
-        )
+        self.database_writer = database_writer
+        self.statement_reader = statement_reader
 
-    def process_statement(self, location: str) -> dict[str, list[dict[str, Any]]]:
-        """Extract one document and return its payload only after a confirmed save."""
+    def process_message(self, receipt: MessageReceipt, body: object) -> int:
+        """Track the SQS delivery before decoding and processing its statements."""
+        token = self.database_writer.receive_message(receipt)
+        if token is None:
+            return 0
 
-        payload = self.statement_reader.extract_many([location])
-        print(payload)
-        if self.database_writer.insert_transactions(payload) is not True:
-            raise StatementPersistenceError("Database insertion did not confirm success")
-        return payload
+        try:
+            records = notification_records(body)
+            revisions = []
+            for record in records:
+                try:
+                    revisions.append(statement_revision(record))
+                except InvalidStatementMessage:
+                    logger.warning('{"event":"invalid_s3_record"}')
+
+            invalid = len(records) != len(revisions)
+            self.database_writer.update_message(
+                receipt,
+                token,
+                "IN_PROGRESS",
+                validation_status="INVALID" if invalid else "VALID",
+            )
+            processed = self._process_documents(revisions)
+            if invalid:
+                raise InvalidStatementMessage("Invalid S3 record")
+            self.database_writer.update_message(receipt, token, "COMPLETED")
+        except Exception as error:
+            try:
+                self.database_writer.update_message(
+                    receipt,
+                    token,
+                    _failure_status(error),
+                    validation_status=(
+                        "INVALID"
+                        if isinstance(error, InvalidStatementMessage)
+                        else None
+                    ),
+                    error_code=failure_code(error),
+                )
+            except Exception:
+                logger.warning('{"event":"message_failure_write_failed"}')
+            raise
+        return processed
+
+    def _process_documents(self, revisions: list[StatementRevision]) -> int:
+        """Commit independently and retain a retryable reason if any failed."""
+        processed = 0
+        failure = None
+        for index, revision in enumerate(revisions, start=1):
+            try:
+                result = self.process_statement(revision)
+                if result is not None:
+                    processed += 1
+            except Exception as error:
+                code = failure_code(error)
+                status = _failure_status(error)
+                logger.warning(
+                    json.dumps(
+                        {
+                            "event": "statement_failed",
+                            "document": index,
+                            "status": status,
+                            "reason": code,
+                        }
+                    )
+                )
+                if failure is None or (
+                    failure.status == "FAILED" and status == "RETRYABLE_FAILED"
+                ):
+                    failure = MessageProcessingError(code, status)
+        logger.info(
+            json.dumps(
+                {
+                    "event": "documents_processed",
+                    "valid_records": len(revisions),
+                    "committed": processed,
+                }
+            )
+        )
+        if failure is not None:
+            raise failure
+        return processed
+
+    def process_statement(
+        self, revision: StatementRevision
+    ) -> StatementResult | None:
+        """Extract and commit a claimed revision, then return its typed PDF rows."""
+        claim = self.database_writer.claim_statement(revision)
+        if claim is None:
+            return None
+
+        try:
+            result = self.statement_reader.extract_statement(
+                revision.location, version_id=revision.version_id
+            )
+            self.database_writer.save_statement(claim, result)
+        except Exception as error:
+            try:
+                self.database_writer.fail_statement(
+                    claim, _failure_status(error), failure_code(error)
+                )
+            except Exception:
+                logger.warning('{"event":"statement_failure_write_failed"}')
+            raise
+        return result
+
+
+def _failure_status(error: Exception) -> str:
+    if isinstance(error, MessageProcessingError):
+        return error.status
+    # Storage errors inherit InputLocationError but may be transient.
+    if isinstance(error, DocumentReadError):
+        return "RETRYABLE_FAILED"
+    return (
+        "FAILED"
+        if isinstance(error, PERMANENT_FAILURES)
+        else "RETRYABLE_FAILED"
+    )
+
+
+def failure_code(error: Exception) -> str:
+    """Return fixed diagnostic codes without exposing data or AWS response text."""
+    if isinstance(error, MessageProcessingError):
+        return error.code
+    aws_codes = {
+        "AccessDenied": "aws_access_denied",
+        "AccessDeniedException": "aws_access_denied",
+        "403": "aws_access_denied",
+        "NoSuchBucket": "s3_object_not_found",
+        "NoSuchKey": "s3_object_not_found",
+        "NoSuchVersion": "s3_object_not_found",
+        "404": "s3_object_not_found",
+        "ExpiredToken": "aws_credentials_expired",
+        "DatabaseResumingException": "aurora_resuming",
+        "DatabaseErrorException": "aurora_statement_failed",
+    }
+    cause: BaseException | None = error
+    for _ in range(8):
+        if cause is None:
+            break
+        if isinstance(cause, ClientError):
+            code = aws_codes.get(cause.response["Error"]["Code"])
+            if code is not None:
+                return code
+        cause = cause.__cause__
+
+    reasons = (
+        (InvalidStatementMessage, "invalid_message"),
+        (StatementBusyError, "statement_in_progress"),
+        (StatementPersistenceError, "persistence_not_confirmed"),
+        (MissingPasswordError, "missing_pdf_password"),
+        (IncorrectPasswordError, "incorrect_pdf_password"),
+        (DocumentNotFoundError, "document_not_found"),
+        (DocumentReadError, "document_read_failed"),
+        (UnsupportedStatementError, "unsupported_statement"),
+        (AmbiguousStatementReaderError, "ambiguous_statement_reader"),
+        (StatementValidationError, "statement_validation_failed"),
+        (InputLocationError, "invalid_document_location"),
+        (ExtractionError, "extraction_failed"),
+    )
+    for exception_type, reason in reasons:
+        if isinstance(error, exception_type):
+            return reason
+    return "processing_failed"

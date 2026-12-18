@@ -13,7 +13,7 @@ aws_safe() {
     # printing the response, which can contain account IDs, ARNs and bucket keys.
     error_text="$result"$'\n'"$(<"$AWS_ERROR_FILE")"
     operation=""
-    for candidate in DescribeStacks GetParameter HeadObject GetObject PutObject CreateMultipartUpload UploadPart CompleteMultipartUpload AbortMultipartUpload GetBucketLocation; do
+    for candidate in DescribeStacks ValidateTemplate GetParameter HeadObject GetObject PutObject CreateMultipartUpload UploadPart CompleteMultipartUpload AbortMultipartUpload GetBucketLocation; do
       if [[ "$error_text" == *"when calling the $candidate operation"* ]]; then
         operation="$candidate"
         break
@@ -34,6 +34,8 @@ aws_safe() {
             reason="S3 artifact read/check denied. Check the deployment role's s3:GetObject permission on lambda-artifacts/book-keeper/* and any explicit denies." ;;
           DescribeStacks)
               reason="Stack lookup denied. Check the deployment role's cloudformation:DescribeStacks permission." ;;
+          ValidateTemplate)
+            reason="Template validation denied. Check the deployment role's cloudformation:ValidateTemplate permission." ;;
           GetParameter)
             if [[ "$error_text" == *"no identity-based policy allows the ssm:GetParameter action"* ]]; then
               reason="The deployment role lacks an identity policy granting ssm:GetParameter on the BookKeeper Aurora connection path."
@@ -47,8 +49,6 @@ aws_safe() {
           reason="A required stack was not found. Check the branch environment, deployment account and region." ;;
       *PermanentRedirect*|*AuthorizationHeaderMalformed*|*IllegalLocationConstraintException*)
         reason="S3 region mismatch. Check that the artifact bucket and deployment target use ap-south-1." ;;
-      *"Unable to upload artifact"*"does not exist"*|*"refers to a file or folder that does not exist"*)
-        reason="A local artifact referenced by the template is missing. Check the ZIP build and the template-relative Code path." ;;
       *"Invalid template"*|*"Template format error"*|*"could not determine a constructor"*|*"while parsing"*|*"while scanning"*)
         reason="The AWS CLI could not parse the source template. Check its syntax and the CLI version." ;;
       *"Could not connect to the endpoint URL"*|*"SSL validation failed"*|*"Connect timeout"*|*"Read timeout"*)
@@ -65,13 +65,15 @@ FUNCTION_SUFFIX="$(jq -er '.[] | select(.ParameterKey == "FunctionNameSuffix") |
 PREFIX="personal-finance-${ENV_NAME}"
 STACK_NAME="${PREFIX}-${FUNCTION_SUFFIX}-lambda"
 PARAMETERS="$RUNNER_TEMP/book-keeper-lambda-parameters.json"
-TEMPLATE="$RUNNER_TEMP/book-keeper-packaged.yml"
-[[ -s infra/cfn/book-keeper-lambda.yml ]] || {
+TEMPLATE="infra/cfn/book-keeper-lambda.yml"
+CODE_ZIP="$RUNNER_TEMP/book-keeper-lambda.zip"
+DEPENDENCIES_ZIP="$RUNNER_TEMP/book-keeper-dependencies.zip"
+[[ -s "$TEMPLATE" ]] || {
   echo "::error::The BookKeeper CloudFormation source template is missing or empty." >&2
   exit 1
 }
-[[ -s tmp/lambda-deployment/book-keeper-lambda.zip ]] || {
-  echo "::error::The BookKeeper Lambda ZIP is missing or empty. Run the Linux ZIP build step before packaging." >&2
+[[ -s "$CODE_ZIP" && -s "$DEPENDENCIES_ZIP" ]] || {
+  echo "::error::The BookKeeper function or dependency layer ZIP is missing or empty." >&2
   exit 1
 }
 AURORA_PARAMETERS='[]'
@@ -105,23 +107,33 @@ if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue ==
   unset AURORA_PARAMETER
 fi
 
-# Use the verified SSM connection references to scope the Lambda role's permissions.
-jq --arg environment "$ENV_NAME" --argjson aurora "$AURORA_PARAMETERS" '
-  map(select(.ParameterKey as $key |
-             (["EnvironmentName", "AuroraClusterArn", "AuroraDatabaseName", "AuroraSecretArn"] | index($key) | not)))
-  + [{ParameterKey: "EnvironmentName", ParameterValue: $environment}]
-  + $aurora
-' "$PARAM_FILE" > "$PARAMETERS" 2>/dev/null || {
-    echo "::error::Could not prepare Lambda parameters. Check the selected parameter file." >&2
-    exit 1
-  }
-# Only the CI artifact upload needs a bucket name; runtime wiring stays in book-keeper-lambda.yml.
 BUCKET="$(aws_safe cloudformation describe-stacks --stack-name "${PREFIX}-attachments" \
   --query "Stacks[0].Outputs[?OutputKey=='AttachmentBucketName'].OutputValue | [0]" --output text)"
 [[ -n "$BUCKET" && "$BUCKET" != None && "$BUCKET" != null ]] || {
   echo "::error::The attachment stack must expose a nonempty AttachmentBucketName output." >&2
   exit 1
 }
+ARTIFACT_KEY="lambda-artifacts/book-keeper/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+CODE_KEY="$ARTIFACT_KEY.zip"
+DEPENDENCIES_KEY="$ARTIFACT_KEY-dependencies.zip"
+
+# Deployment-generated artifact and connection parameters take precedence over static settings.
+jq --arg environment "$ENV_NAME" --argjson aurora "$AURORA_PARAMETERS" \
+  --arg bucket "$BUCKET" --arg code "$CODE_KEY" --arg dependencies "$DEPENDENCIES_KEY" '
+  map(select(.ParameterKey as $key |
+             (["EnvironmentName", "AuroraClusterArn", "AuroraDatabaseName", "AuroraSecretArn",
+               "CodeBucket", "CodeKey", "DependenciesKey"] | index($key) | not)))
+  + [
+      {ParameterKey: "EnvironmentName", ParameterValue: $environment},
+      {ParameterKey: "CodeBucket", ParameterValue: $bucket},
+      {ParameterKey: "CodeKey", ParameterValue: $code},
+      {ParameterKey: "DependenciesKey", ParameterValue: $dependencies}
+    ]
+  + $aurora
+' "$PARAM_FILE" > "$PARAMETERS" 2>/dev/null || {
+    echo "::error::Could not prepare Lambda parameters. Check the selected parameter file." >&2
+    exit 1
+  }
 mask() {
   local value="$1"
   if [[ -n "$value" ]]; then
@@ -134,7 +146,8 @@ while IFS= read -r value; do mask "$value"; done < <(
   jq -r '.[] | select(.ParameterKey == "AuroraClusterArn" or .ParameterKey == "AuroraSecretArn") |
          .ParameterValue' "$PARAMETERS"
 )
-aws_safe cloudformation package --template-file infra/cfn/book-keeper-lambda.yml --s3-bucket "$BUCKET" \
-  --s3-prefix lambda-artifacts/book-keeper --output-template-file "$TEMPLATE" >/dev/null
-printf 'stack_name=%s\nparameters_file=%s\ntemplate_file=%s\n' "$STACK_NAME" "$PARAMETERS" "$TEMPLATE" >> "$GITHUB_OUTPUT"
-echo "Lambda package uploaded and deployment template prepared."
+aws_safe cloudformation validate-template --template-body "file://$TEMPLATE" >/dev/null
+aws_safe s3 cp "$CODE_ZIP" "s3://$BUCKET/$CODE_KEY" --only-show-errors >/dev/null
+aws_safe s3 cp "$DEPENDENCIES_ZIP" "s3://$BUCKET/$DEPENDENCIES_KEY" --only-show-errors >/dev/null
+printf 'stack_name=%s\nparameters_file=%s\n' "$STACK_NAME" "$PARAMETERS" >> "$GITHUB_OUTPUT"
+echo "Lambda function and dependency layer ZIPs uploaded and deployment parameters prepared."

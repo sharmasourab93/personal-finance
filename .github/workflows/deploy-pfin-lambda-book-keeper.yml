@@ -61,11 +61,11 @@ jobs:
           role-skip-session-tagging: true
           mask-aws-account-id: true
 
-      - name: Build Linux Lambda ZIP
+      - name: Build Linux Lambda and dependency layer ZIPs
         shell: bash
         run: bash .github/scripts/build-lambda.sh
 
-      - name: Package CloudFormation template and parameters
+      - name: Upload ZIPs and prepare deployment parameters
         id: package
         shell: bash
         run: bash .github/scripts/package-lambda.sh
@@ -77,7 +77,7 @@ jobs:
         timeout-minutes: 35
         with:
           name: ${{ steps.package.outputs.stack_name }}
-          template: ${{ steps.package.outputs.template_file }}
+          template: infra/cfn/book-keeper-lambda.yml
           parameter-overrides: file://${{ steps.package.outputs.parameters_file }}
           capabilities: CAPABILITY_NAMED_IAM
           no-fail-on-empty-changeset: "1"
@@ -88,4 +88,5 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -f -- "$RUNNER_TEMP/book-keeper-lambda-parameters.json" "$RUNNER_TEMP/book-keeper-packaged.yml"
+          rm -f -- "$RUNNER_TEMP/book-keeper-lambda-parameters.json" \
+            "$RUNNER_TEMP/book-keeper-lambda.zip" "$RUNNER_TEMP/book-keeper-dependencies.zip"

@@ -2,10 +2,18 @@
 
 import json
 import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from time import sleep
 from typing import Any
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+
+def is_database_resuming(error: ClientError) -> bool:
+    return error.response["Error"]["Code"] == "DatabaseResumingException"
 
 
 class AuroraClient:
@@ -41,13 +49,59 @@ class AuroraClient:
         self._client = boto3.client(
             "rds-data",
             region_name=connection["region"],
-            config=Config(retries={"total_max_attempts": 1}),
+            config=Config(connect_timeout=3, retries={"total_max_attempts": 1}),
         )
 
+    def verify_connection(self) -> None:
+        """Check PostgreSQL access once, before accepting work."""
+        response = self._client.execute_statement(**self._request, sql="SELECT 1")
+        if response.get("records") != [[{"longValue": 1}]]:
+            raise RuntimeError("Unexpected result from the Aurora connection check")
+
     def execute_statement(
-        self, sql: str, *, parameters: list[dict[str, Any]] | None = None
+        self,
+        sql: str,
+        *,
+        parameters: list[dict[str, Any]] | None = None,
+        transaction_id: str | None = None,
     ) -> dict[str, Any]:
         """Execute one statement with optional bound SQL parameters."""
-        return self._client.execute_statement(
-            **self._request, sql=sql, parameters=parameters or []
+        request = dict(self._request, sql=sql, parameters=parameters or [])
+        if transaction_id is not None:
+            return self._client.execute_statement(
+                **request, transactionId=transaction_id
+            )
+        return self._wait_for_resume(self._client.execute_statement, **request)
+
+    @contextmanager
+    def transaction(self) -> Iterator[str]:
+        """Commit the transaction on success and attempt rollback on failure."""
+        started = self._wait_for_resume(
+            self._client.begin_transaction, **self._request
         )
+        transaction_id = started["transactionId"]
+        request = {
+            "resourceArn": self._request["resourceArn"],
+            "secretArn": self._request["secretArn"],
+            "transactionId": transaction_id,
+        }
+        try:
+            yield transaction_id
+            self._client.commit_transaction(**request)
+        except BaseException:
+            with suppress(BotoCoreError, ClientError):
+                self._client.rollback_transaction(**request)
+            raise
+
+    @staticmethod
+    def _wait_for_resume(
+        operation: Callable[..., dict[str, Any]], **request: Any
+    ) -> dict[str, Any]:
+        for attempt in range(6):
+            try:
+                return operation(**request)
+            except ClientError as error:
+                if attempt == 5 or not is_database_resuming(error):
+                    raise
+                sleep(5)
+        raise AssertionError("Aurora resume retry exhausted without a result")

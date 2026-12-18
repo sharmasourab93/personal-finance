@@ -116,6 +116,11 @@ class HdfcCreditCardReader:
             metadata={
                 "rewards_summary": self._parse_rewards(all_text),
                 "summary": summary,
+                "reported_debit_total": str(
+                    Decimal(summary["purchases"])
+                    + Decimal(summary["finance_charges"])
+                ),
+                "reported_credit_total": summary["credits"],
             },
         )
 

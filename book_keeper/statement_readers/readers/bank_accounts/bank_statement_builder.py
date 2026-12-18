@@ -163,6 +163,13 @@ class BankStatementBuilder:
             "running_balances_validated": len(self._transactions),
             "validated_empty": not self._transactions,
         }
+        # Only printed figures can independently verify the stored rows.
+        if debit_total is not None:
+            metadata["reported_debit_total"] = str(debit_total)
+        if credit_total is not None:
+            metadata["reported_credit_total"] = str(credit_total)
+        if debit_count is not None and credit_count is not None:
+            metadata["reported_transaction_count"] = debit_count + credit_count
         if self._period:
             metadata["statement_period"] = [
                 d.isoformat() for d in self._period

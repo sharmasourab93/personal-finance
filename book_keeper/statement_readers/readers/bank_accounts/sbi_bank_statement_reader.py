@@ -90,6 +90,11 @@ class SbiBankStatementReader:
                 ):
                     continue
                 table_count += 1
+                ref_column = (
+                    table[0].index("Ref.No./Chq.No.")
+                    if "Ref.No./Chq.No." in table[0]
+                    else None
+                )
                 for row in table[1:]:
                     cell = row[0] or ""
                     if re.fullmatch(r"\d{2}-\d{2}-\d{2}", cell):
@@ -98,6 +103,11 @@ class SbiBankStatementReader:
                             raise ExtractionError(
                                 "SBI transaction after closing date"
                             )
+                        reference = (
+                            (row[ref_column] or "").strip()
+                            if ref_column is not None
+                            else ""
+                        )
                         builder.add(
                             transaction_date,
                             row[1] or "",
@@ -105,6 +115,9 @@ class SbiBankStatementReader:
                             money_cell(row[-3]),
                             money_cell(row[-1]),
                             page_number,
+                            reference_number=(
+                                reference if reference.strip("-") else None
+                            ),
                         )
                         parsed_count += 1
                     elif not re.search(
