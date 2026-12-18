@@ -1,5 +1,7 @@
 """Track and persist statement notifications delivered through SNS and SQS."""
 
+import json
+import logging
 import os
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
@@ -27,25 +29,41 @@ if not __package__ and "book_keeper" not in sys.modules:
 
 from book_keeper.book_keeper import BookKeeper, failure_code
 from book_keeper.database_writer import AuroraWriter
-from book_keeper.database_writer.aurora_client import AuroraClient, is_database_resuming
-from book_keeper.ingestion_models import MessageReceipt
+from book_keeper.database_writer.aurora_client import (
+    AuroraClient,
+    is_database_resuming,
+)
+from book_keeper.notifications import message_receipt
+from book_keeper.statement_readers.api import build_default_service
 
 try:
-    AURORA_CLIENT = AuroraClient() if os.environ.get("AURORA_CONNECTION") else None
+    AURORA_CLIENT = (
+        AuroraClient() if os.environ.get("AURORA_CONNECTION") else None
+    )
     if AURORA_CLIENT is not None:
         AURORA_CLIENT.verify_connection()
 except ClientError as error:
     if not is_database_resuming(error):
-        raise RuntimeError(f"Aurora startup failed: {failure_code(error)}") from None
+        raise RuntimeError(
+            f"Aurora startup failed: {failure_code(error)}"
+        ) from None
     # The first write retries the Data API while Aurora resumes from auto-pause.
 except Exception as error:
-    raise RuntimeError(f"Aurora startup failed: {failure_code(error)}") from None
+    raise RuntimeError(
+        f"Aurora startup failed: {failure_code(error)}"
+    ) from None
 
 BOOK_KEEPER = (
-    BookKeeper(database_writer=AuroraWriter(AURORA_CLIENT))
+    BookKeeper(
+        database_writer=AuroraWriter(AURORA_CLIENT),
+        statement_reader=build_default_service(),
+    )
     if AURORA_CLIENT is not None
     else None
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class StatementIngestionError(RuntimeError):
@@ -55,10 +73,12 @@ class StatementIngestionError(RuntimeError):
 def handler(event: dict, context: object) -> dict[str, int | bool]:
     """Return success only after the database has confirmed all message outcomes."""
     if AURORA_CLIENT is None or BOOK_KEEPER is None:
-        raise StatementIngestionError("AURORA_CONNECTION is required for BookKeeper")
+        raise StatementIngestionError(
+            "AURORA_CONNECTION is required for BookKeeper"
+        )
     if not isinstance(event, dict):
         raise StatementIngestionError("Expected a Lambda event object")
-    if "Records" not in event:
+    if event == {} or event == {"action": "test_aurora_connection"}:
         try:
             response = AURORA_CLIENT.execute_statement("SELECT 1")
         except Exception as error:
@@ -71,36 +91,36 @@ def handler(event: dict, context: object) -> dict[str, int | bool]:
             )
         return {"aurora_connected": True}
 
-    messages = event["Records"]
+    messages = event.get("Records")
     if not isinstance(messages, list) or not messages:
         raise StatementIngestionError("Expected a nonempty SQS batch")
     processed = 0
+    failures = []
     for message in messages:
-        receipt = _message_receipt(message)
         try:
-            processed += BOOK_KEEPER.process_message(receipt, message.get("body"))
+            receipt = message_receipt(message)
+            processed += BOOK_KEEPER.process_message(
+                receipt, message.get("body")
+            )
         except Exception as error:
-            raise StatementIngestionError(
-                f"Statement ingestion failed [reason={failure_code(error)}]"
-            ) from None
-    # Lambda deletes the SQS messages after this successful return.
+            failures.append(failure_code(error))
+
+    # The event source uses BatchSize 1 without partial batch responses.
+    # Raise after all records so Lambda never acknowledges a failed delivery.
+    log = logger.warning if failures else logger.info
+    log(
+        json.dumps(
+            {
+                "event": "ingestion_finished",
+                "messages": len(messages),
+                "processed_statements": processed if not failures else None,
+                "failed_messages": len(failures),
+                "reasons": failures,
+            }
+        )
+    )
+    if failures:
+        raise StatementIngestionError(
+            f"Statement ingestion failed [reason={failures[0]}]"
+        )
     return {"processed_statements": processed}
-
-
-def _message_receipt(message: object) -> MessageReceipt:
-    if not isinstance(message, dict) or message.get("eventSource") != "aws:sqs":
-        raise StatementIngestionError("Expected an SQS message")
-    queue_arn = message.get("eventSourceARN")
-    message_id = message.get("messageId")
-    if not all(
-        isinstance(value, str) and value.strip() for value in (queue_arn, message_id)
-    ):
-        raise StatementIngestionError("Missing SQS queue ARN or message ID")
-    try:
-        attributes = message.get("attributes", {})
-        receive_count = int(attributes.get("ApproximateReceiveCount", 1))
-    except (AttributeError, TypeError, ValueError):
-        raise StatementIngestionError("The SQS receive count is invalid") from None
-    if receive_count < 1:
-        raise StatementIngestionError("The SQS receive count is invalid")
-    return MessageReceipt(queue_arn, message_id, receive_count)

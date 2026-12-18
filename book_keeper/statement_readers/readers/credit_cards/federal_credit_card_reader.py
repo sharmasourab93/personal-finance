@@ -158,6 +158,8 @@ class FederalCreditCardReader:
             transactions=transactions,
             metadata={
                 "summary": {key: str(value) for key, value in summary.items()},
+                "reported_debit_total": str(expected_debits),
+                "reported_credit_total": str(summary["credits"]),
                 "statement_period": [start.isoformat(), end.isoformat()],
             },
         )

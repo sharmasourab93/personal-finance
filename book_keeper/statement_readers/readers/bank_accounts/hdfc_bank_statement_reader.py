@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from collections.abc import Iterator
+
+from pdfplumber.page import Page
 
 from book_keeper.statement_readers.exceptions import ExtractionError
 from book_keeper.statement_readers.models.statement_context import (
@@ -79,7 +83,7 @@ class HdfcBankStatementReader:
                     r"\d{2}/\d{2}/\d{4}", word["text"]
                 ):
                     anchor_count += 1
-            for table in page.extract_tables():
+            for table_index, table in enumerate(page.extract_tables()):
                 if not table or table[0] != [
                     "Txn Date",
                     "Narration",
@@ -89,7 +93,7 @@ class HdfcBankStatementReader:
                 ]:
                     continue
                 table_count += 1
-                for row in table[1:]:
+                for row in _transaction_rows(page, table_index, table):
                     if len(row) != 5 or not re.fullmatch(
                         r"\d{2}/\d{2}/\d{4}", row[0] or ""
                     ):
@@ -125,3 +129,42 @@ class HdfcBankStatementReader:
             int(counts[1]) if counts else None,
             int(counts[2]) if counts else None,
         )
+
+
+def _transaction_rows(
+    page: Page, table_index: int, table: list[list[str | None]]
+) -> Iterator[list[str | None]]:
+    """Split merged rows by the date column, preserving wrapped narration."""
+    for index, row in enumerate(table[1:], start=1):
+        if len(row) != 5 or "\n" not in (row[0] or ""):
+            yield row
+            continue
+
+        # Only the merged layout needs the cell coordinates. A narration may
+        # span several lines even though every amount occupies just one.
+        cells = page.find_tables()[table_index].rows[index].cells
+        if any(cell is None for cell in cells):
+            raise ExtractionError("Incomplete HDFC transaction cells")
+        dates = page.crop(cells[0]).extract_words()
+        anchors = [word["top"] for word in dates]
+        columns = [(cell or "").splitlines() for cell in row[2:]]
+        if (
+            [word["text"] for word in dates] != row[0].splitlines()
+            or any(len(values) != len(dates) for values in columns)
+            or any(b <= a for a, b in zip(anchors, anchors[1:]))
+        ):
+            raise ExtractionError("Misaligned HDFC transaction columns")
+
+        descriptions = [[] for _ in dates]
+        for word in page.crop(cells[1]).extract_words():
+            # Allow for sub-point differences between text baselines.
+            position = bisect_right(anchors, word["top"] + 1) - 1
+            if position < 0:
+                raise ExtractionError("Unmatched HDFC transaction narration")
+            descriptions[position].append(word["text"])
+        for i, word in enumerate(dates):
+            yield [
+                word["text"],
+                " ".join(descriptions[i]),
+                *(values[i] for values in columns),
+            ]

@@ -166,6 +166,11 @@ class SbiCreditCardReader:
                 "statement_period": [start.isoformat(), end.isoformat()],
                 "summary": summary,
                 "rewards_summary": rewards,
+                "reported_debit_total": str(
+                    Decimal(summary["purchases"])
+                    + Decimal(summary["fees_taxes_interest"])
+                ),
+                "reported_credit_total": summary["credits"],
             },
         )
 

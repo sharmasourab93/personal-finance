@@ -2,7 +2,6 @@
 
 import json
 import logging
-from urllib.parse import unquote_plus
 
 from botocore.exceptions import ClientError
 
@@ -12,7 +11,11 @@ from book_keeper.database_writer.aurora_writer import (
     StatementPersistenceError,
 )
 from book_keeper.ingestion_models import MessageReceipt, StatementRevision
-from book_keeper.statement_readers.api import build_default_service
+from book_keeper.notifications import (
+    InvalidStatementMessage,
+    notification_records,
+    statement_revision,
+)
 from book_keeper.statement_readers.exceptions import (
     AmbiguousStatementReaderError,
     DocumentNotFoundError,
@@ -24,7 +27,9 @@ from book_keeper.statement_readers.exceptions import (
     StatementValidationError,
     UnsupportedStatementError,
 )
-from book_keeper.statement_readers.models.statement_result import StatementResult
+from book_keeper.statement_readers.models.statement_result import (
+    StatementResult,
+)
 from book_keeper.statement_readers.statement_extraction_service import (
     StatementExtractionService,
 )
@@ -32,8 +37,13 @@ from book_keeper.statement_readers.statement_extraction_service import (
 logger = logging.getLogger(__name__)
 
 
-class InvalidStatementMessage(ValueError):
-    """The SQS message body does not identify versioned statement objects."""
+class MessageProcessingError(RuntimeError):
+    """Safe aggregate error returned only after every document was attempted."""
+
+    def __init__(self, code: str, status: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status = status
 
 
 PERMANENT_FAILURES = (
@@ -51,11 +61,9 @@ class BookKeeper:
     def __init__(
         self,
         database_writer: AuroraWriter,
-        statement_reader: StatementExtractionService | None = None,
+        statement_reader: StatementExtractionService,
     ) -> None:
         self.database_writer = database_writer
-        if statement_reader is None:
-            statement_reader = build_default_service()
         self.statement_reader = statement_reader
 
     def process_message(self, receipt: MessageReceipt, body: object) -> int:
@@ -65,30 +73,85 @@ class BookKeeper:
             return 0
 
         try:
-            revisions = _statement_revisions(body)
+            records = notification_records(body)
+            revisions = []
+            for record in records:
+                try:
+                    revisions.append(statement_revision(record))
+                except InvalidStatementMessage:
+                    logger.warning('{"event":"invalid_s3_record"}')
+
+            invalid = len(records) != len(revisions)
             self.database_writer.update_message(
-                receipt, token, "IN_PROGRESS", validation_status="VALID"
+                receipt,
+                token,
+                "IN_PROGRESS",
+                validation_status="INVALID" if invalid else "VALID",
             )
-            processed = sum(
-                self.process_statement(revision) is not None for revision in revisions
-            )
+            processed = self._process_documents(revisions)
+            if invalid:
+                raise InvalidStatementMessage("Invalid S3 record")
             self.database_writer.update_message(receipt, token, "COMPLETED")
         except Exception as error:
-            invalid = isinstance(error, InvalidStatementMessage)
             try:
                 self.database_writer.update_message(
                     receipt,
                     token,
                     _failure_status(error),
-                    validation_status="INVALID" if invalid else None,
+                    validation_status=(
+                        "INVALID"
+                        if isinstance(error, InvalidStatementMessage)
+                        else None
+                    ),
                     error_code=failure_code(error),
                 )
             except Exception:
-                logger.warning("Could not record BookKeeper message failure")
+                logger.warning('{"event":"message_failure_write_failed"}')
             raise
         return processed
 
-    def process_statement(self, revision: StatementRevision) -> StatementResult | None:
+    def _process_documents(self, revisions: list[StatementRevision]) -> int:
+        """Commit independently and retain a retryable reason if any failed."""
+        processed = 0
+        failure = None
+        for index, revision in enumerate(revisions, start=1):
+            try:
+                result = self.process_statement(revision)
+                if result is not None:
+                    processed += 1
+            except Exception as error:
+                code = failure_code(error)
+                status = _failure_status(error)
+                logger.warning(
+                    json.dumps(
+                        {
+                            "event": "statement_failed",
+                            "document": index,
+                            "status": status,
+                            "reason": code,
+                        }
+                    )
+                )
+                if failure is None or (
+                    failure.status == "FAILED" and status == "RETRYABLE_FAILED"
+                ):
+                    failure = MessageProcessingError(code, status)
+        logger.info(
+            json.dumps(
+                {
+                    "event": "documents_processed",
+                    "valid_records": len(revisions),
+                    "committed": processed,
+                }
+            )
+        )
+        if failure is not None:
+            raise failure
+        return processed
+
+    def process_statement(
+        self, revision: StatementRevision
+    ) -> StatementResult | None:
         """Extract and commit a claimed revision, then return its typed PDF rows."""
         claim = self.database_writer.claim_statement(revision)
         if claim is None:
@@ -98,75 +161,35 @@ class BookKeeper:
             result = self.statement_reader.extract_statement(
                 revision.location, version_id=revision.version_id
             )
-            self.database_writer.insert_transactions(claim, result.transactions)
+            self.database_writer.save_statement(claim, result)
         except Exception as error:
             try:
                 self.database_writer.fail_statement(
                     claim, _failure_status(error), failure_code(error)
                 )
             except Exception:
-                logger.warning("Could not record BookKeeper statement failure")
+                logger.warning('{"event":"statement_failure_write_failed"}')
             raise
         return result
 
 
-def _statement_revisions(body: object) -> list[StatementRevision]:
-    if not isinstance(body, str):
-        raise InvalidStatementMessage("Expected an S3 notification body")
-    try:
-        notification = json.loads(body)
-    except ValueError:
-        raise InvalidStatementMessage("Invalid S3 notification JSON") from None
-    if not isinstance(notification, dict):
-        raise InvalidStatementMessage("Expected an S3 notification object")
-    if (
-        notification.get("Service") == "Amazon S3"
-        and notification.get("Event") == "s3:TestEvent"
-    ):
-        return []
-
-    records = notification.get("Records")
-    if not isinstance(records, list) or not records:
-        raise InvalidStatementMessage("Expected an S3 notification with records")
-
-    revisions = []
-    for record in records:
-        if not isinstance(record, dict) or record.get("eventSource") != "aws:s3":
-            raise InvalidStatementMessage("Expected an S3 notification record")
-        event_name = record.get("eventName")
-        if not isinstance(event_name, str) or not event_name.startswith(
-            "ObjectCreated:"
-        ):
-            raise InvalidStatementMessage("Expected an S3 object-created notification")
-        try:
-            s3 = record["s3"]
-            bucket = s3["bucket"]["name"]
-            obj = s3["object"]
-            encoded_key = obj["key"]
-            version_id = obj["versionId"]
-        except (KeyError, TypeError):
-            raise InvalidStatementMessage("Missing S3 object identity") from None
-        if not all(
-            isinstance(value, str) and value.strip()
-            for value in (bucket, encoded_key, version_id)
-        ):
-            raise InvalidStatementMessage("Expected a bucket, key, and object version")
-        try:
-            key = unquote_plus(encoded_key, errors="strict")
-        except UnicodeError:
-            raise InvalidStatementMessage("Invalid S3 object key encoding") from None
-        if key.startswith("/") or "?" in key or "#" in key:
-            raise InvalidStatementMessage("Invalid key for a statement URI")
-        revisions.append(StatementRevision(bucket, key, version_id))
-    return revisions
-
-
 def _failure_status(error: Exception) -> str:
-    return "FAILED" if isinstance(error, PERMANENT_FAILURES) else "RETRYABLE_FAILED"
+    if isinstance(error, MessageProcessingError):
+        return error.status
+    # Storage errors inherit InputLocationError but may be transient.
+    if isinstance(error, DocumentReadError):
+        return "RETRYABLE_FAILED"
+    return (
+        "FAILED"
+        if isinstance(error, PERMANENT_FAILURES)
+        else "RETRYABLE_FAILED"
+    )
 
 
 def failure_code(error: Exception) -> str:
     """Return fixed diagnostic codes without exposing data or AWS response text."""
+    if isinstance(error, MessageProcessingError):
+        return error.code
     aws_codes = {
         "AccessDenied": "aws_access_denied",
         "AccessDeniedException": "aws_access_denied",
