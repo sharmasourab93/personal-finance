@@ -18,4 +18,3 @@ class StatementContext:
 
     statement_input: StatementInput
     pdf_document: PdfDocument
-    password_provider_key: str | None = None

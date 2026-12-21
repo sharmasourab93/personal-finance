@@ -1,13 +1,4 @@
-"""Application service for financial statement extraction.
-
-Algorithm:
-1. Validate incoming location strings.
-2. Read each document through the configured storage factory.
-3. Resolve password candidates without exposing secrets.
-4. Open the PDF through the PDF adapter.
-5. Select exactly one reader through the registry.
-6. Return transactions grouped by the reader key.
-"""
+"""Validate and parse previously unlocked statement documents."""
 
 from __future__ import annotations
 
@@ -22,12 +13,8 @@ from book_keeper.statement_readers.exceptions import (
 from book_keeper.statement_readers.models.statement_context import (
     StatementContext,
 )
-from book_keeper.statement_readers.models.statement_result import StatementResult
-from book_keeper.statement_readers.passwords.password_provider import (
-    PasswordProvider,
-)
-from book_keeper.statement_readers.passwords.password_request import (
-    PasswordRequest,
+from book_keeper.statement_readers.models.statement_result import (
+    StatementResult,
 )
 from book_keeper.statement_readers.pdf.pdf_document_reader import (
     PdfDocumentReader,
@@ -41,19 +28,17 @@ from book_keeper.statement_readers.storage.document_store_factory import (
 
 
 class StatementExtractionService:
-    """Coordinates storage, password resolution, PDF reading, and parsing."""
+    """Coordinates storage, PDF reading, and parsing."""
 
     def __init__(
         self,
         document_store_factory: DocumentStoreFactory,
-        password_provider: PasswordProvider,
         pdf_document_reader: PdfDocumentReader,
         reader_registry: ReaderRegistry,
     ) -> None:
         """Create the service from replaceable dependencies."""
 
         self._document_store_factory = document_store_factory
-        self._password_provider = password_provider
         self._pdf_document_reader = pdf_document_reader
         self._reader_registry = reader_registry
 
@@ -92,17 +77,11 @@ class StatementExtractionService:
                 location, version_id=version_id
             )
         self._validate_statement_input(location, statement_input.content)
-        request = PasswordRequest(statement_input=statement_input)
-        password_candidates = self._password_provider.get_password_candidates(request)
 
-        with self._pdf_document_reader.open(
-            statement_input=statement_input,
-            password_candidates=password_candidates,
-        ) as pdf_document:
+        with self._pdf_document_reader.open(statement_input) as pdf_document:
             context = StatementContext(
                 statement_input=statement_input,
                 pdf_document=pdf_document,
-                password_provider_key=pdf_document.password_provider_key,
             )
             result = self._reader_registry.resolve(context).read(context)
             self._validate_result(
