@@ -3,13 +3,76 @@
 import json
 import os
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from time import sleep
 from typing import Any
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
+
+# Bound the two cold-start reads separately from normal SQL execution.
+_STARTUP_CONFIG = Config(
+    connect_timeout=1, read_timeout=1, retries={"total_max_attempts": 1}
+)
+_TRANSIENT_CODES = {
+    "DatabaseUnavailableException",
+    "InternalServerError",
+    "InternalServerErrorException",
+    "RequestTimeout",
+    "RequestTimeoutException",
+    "ServiceUnavailableError",
+    "ServiceUnavailableException",
+    "Throttling",
+    "ThrottlingException",
+    "TooManyRequestsException",
+}
+
+
+class AuroraStartupError(RuntimeError):
+    """A fixed diagnostic code safe to surface during Lambda initialization."""
+
+
+def _startup_read(
+    operation: Callable[..., dict[str, Any]],
+    unavailable_code: str,
+    **request: Any,
+) -> dict[str, Any]:
+    """Retry a transient failure once, only for idempotent startup reads."""
+    for attempt in range(2):
+        try:
+            return operation(**request)
+        except ClientError as error:
+            code = error.response["Error"]["Code"]
+            status = error.response.get("ResponseMetadata", {}).get(
+                "HTTPStatusCode"
+            )
+            if code == "ParameterNotFound":
+                raise AuroraStartupError(
+                    "aurora_parameter_not_found"
+                ) from None
+            if is_database_resuming(error) or (
+                code not in _TRANSIENT_CODES
+                and status not in (429, 500, 502, 503, 504)
+            ):
+                raise
+        except (
+            ConnectionClosedError,
+            ConnectTimeoutError,
+            EndpointConnectionError,
+            ReadTimeoutError,
+        ):
+            pass
+        if attempt == 0:
+            sleep(0.2)
+    raise AuroraStartupError(unavailable_code)
 
 
 def is_database_resuming(error: ClientError) -> bool:
@@ -23,24 +86,32 @@ class AuroraClient:
         keys = ("region", "cluster_arn", "database_name", "secret_arn")
         value = os.environ.get("AURORA_CONNECTION", "")
         if value.startswith("/"):
-            parameter = boto3.client("ssm").get_parameter(
-                Name=value, WithDecryption=True
-            )["Parameter"]
+            with closing(boto3.client("ssm", config=_STARTUP_CONFIG)) as ssm:
+                parameter = _startup_read(
+                    ssm.get_parameter,
+                    "aurora_parameter_unavailable",
+                    Name=value,
+                    WithDecryption=True,
+                )["Parameter"]
             if parameter.get("Type") != "SecureString":
-                raise ValueError("The Aurora connection parameter must be a SecureString")
+                raise AuroraStartupError("aurora_parameter_not_secure")
             value = parameter["Value"]
 
         try:
             connection = json.loads(value)
-        except ValueError:
-            raise ValueError("AURORA_CONNECTION must resolve to a JSON object") from None
+        except (TypeError, ValueError):
+            raise AuroraStartupError(
+                "aurora_connection_invalid_json"
+            ) from None
 
         if not isinstance(connection, dict) or any(
-            not isinstance(connection.get(key), str) or not connection[key].strip()
+            not isinstance(connection.get(key), str)
+            or not connection[key].strip()
             for key in keys
         ):
-            raise ValueError("AURORA_CONNECTION is missing required connection fields")
+            raise AuroraStartupError("aurora_connection_missing_fields")
 
+        self._region = connection["region"]
         self._request = {
             "resourceArn": connection["cluster_arn"],
             "database": connection["database_name"],
@@ -48,15 +119,34 @@ class AuroraClient:
         }
         self._client = boto3.client(
             "rds-data",
-            region_name=connection["region"],
-            config=Config(connect_timeout=3, retries={"total_max_attempts": 1}),
+            region_name=self._region,
+            config=Config(
+                connect_timeout=3, retries={"total_max_attempts": 1}
+            ),
         )
 
     def verify_connection(self) -> None:
         """Check PostgreSQL access once, before accepting work."""
-        response = self._client.execute_statement(**self._request, sql="SELECT 1")
+        # The short probe timeout must never be applied to a write or commit.
+        with closing(
+            boto3.client(
+                "rds-data", region_name=self._region, config=_STARTUP_CONFIG
+            )
+        ) as probe:
+            try:
+                response = _startup_read(
+                    probe.execute_statement,
+                    "aurora_probe_unavailable",
+                    **self._request,
+                    sql="SELECT 1",
+                )
+            except ClientError as error:
+                if is_database_resuming(error):
+                    # The first operation can wait for a paused DB to resume.
+                    return
+                raise
         if response.get("records") != [[{"longValue": 1}]]:
-            raise RuntimeError("Unexpected result from the Aurora connection check")
+            raise AuroraStartupError("aurora_probe_invalid_result")
 
     def execute_statement(
         self,

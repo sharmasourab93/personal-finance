@@ -244,7 +244,7 @@ class AuroraWriter:
         self, claim: StatementClaim, status: str, error_code: str
     ) -> None:
         """Record failure once the source transaction has rolled back."""
-        self.client.execute_statement(
+        response = self.client.execute_statement(
             """
             UPDATE source.bookkeeper_tracker
             SET status = :status, error_code = :error_code,
@@ -252,6 +252,7 @@ class AuroraWriter:
                 lease_expires_at = NULL
             WHERE statement_uuid = CAST(:statement_uuid AS uuid)
               AND claim_token = CAST(:token AS uuid) AND status = 'IN_PROGRESS'
+              AND lease_expires_at > clock_timestamp()
             """,
             parameters=_parameters(
                 statement_uuid=claim.statement_uuid,
@@ -260,6 +261,10 @@ class AuroraWriter:
                 error_code=error_code,
             ),
         )
+        if response.get("numberOfRecordsUpdated") != 1:
+            raise StatementPersistenceError(
+                "Could not confirm failure of the claimed statement"
+            )
 
 
 def _parameters(**values: str | int | None) -> list[dict[str, Any]]:

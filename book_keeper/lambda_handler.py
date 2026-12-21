@@ -7,8 +7,6 @@ import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
-from botocore.exceptions import ClientError
-
 # Restore the package namespace when Lambda loads the flattened ZIP.
 if not __package__ and "book_keeper" not in sys.modules:
     package_directory = Path(__file__).resolve().parent
@@ -31,7 +29,7 @@ from book_keeper.book_keeper import BookKeeper, failure_code
 from book_keeper.database_writer import AuroraWriter
 from book_keeper.database_writer.aurora_client import (
     AuroraClient,
-    is_database_resuming,
+    AuroraStartupError,
 )
 from book_keeper.notifications import message_receipt
 from book_keeper.statement_readers.api import build_default_service
@@ -42,12 +40,8 @@ try:
     )
     if AURORA_CLIENT is not None:
         AURORA_CLIENT.verify_connection()
-except ClientError as error:
-    if not is_database_resuming(error):
-        raise RuntimeError(
-            f"Aurora startup failed: {failure_code(error)}"
-        ) from None
-    # The first write retries the Data API while Aurora resumes from auto-pause.
+except AuroraStartupError as error:
+    raise RuntimeError(f"Aurora startup failed: {error}") from None
 except Exception as error:
     raise RuntimeError(
         f"Aurora startup failed: {failure_code(error)}"

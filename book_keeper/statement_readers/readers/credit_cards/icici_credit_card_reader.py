@@ -134,7 +134,6 @@ class IciciCreditCardReader:
 
         rows: list[dict[str, Any]] = []
         active_card_number = account_identifier
-        sequence = 0
 
         for page_number, page in enumerate(
             context.pdf_document.pdf.pages, start=1
@@ -179,7 +178,6 @@ class IciciCreditCardReader:
 
                     amount_text = visible_amounts[amount_index]
                     amount_index += 1
-                    sequence += 1
 
                     row = self._build_row(
                         context=context,
@@ -187,7 +185,6 @@ class IciciCreditCardReader:
                         account_identifier=active_card_number,
                         amount_text=amount_text,
                         page_number=page_number,
-                        sequence=sequence,
                     )
                     rows.append(row)
                     last_row = row
@@ -207,9 +204,9 @@ class IciciCreditCardReader:
                     f"{len(visible_amounts)} visible amounts on page {page_number}"
                 )
 
-        return [
-            self._row_to_transaction(row) for row in self._dedupe_rows(rows)
-        ]
+        # Each printed row has its own amount. Purchases and reversals can
+        # share a serial number, and identical charges can occur twice.
+        return [self._row_to_transaction(row) for row in rows]
 
     def _build_row(
         self,
@@ -218,7 +215,6 @@ class IciciCreditCardReader:
         account_identifier: str | None,
         amount_text: str,
         page_number: int,
-        sequence: int,
     ) -> dict[str, Any]:
         """Build an intermediate ICICI transaction row."""
 
@@ -236,7 +232,6 @@ class IciciCreditCardReader:
             "reward_points": int(match.group("reward_points")),
             "reference_number": match.group("serial_number"),
             "page_number": page_number,
-            "sequence": sequence,
         }
 
     def _row_to_transaction(self, row: dict[str, Any]) -> FinancialTransaction:
@@ -347,36 +342,17 @@ class IciciCreditCardReader:
                 f"expected {expected}, extracted {actual}"
             )
 
-    def _dedupe_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Deduplicate preview and repeated rows by reference number."""
-
-        by_reference: dict[str, dict[str, Any]] = {}
-
-        for row in rows:
-            reference_number = row["reference_number"]
-            existing = by_reference.get(reference_number)
-            if existing is None:
-                by_reference[reference_number] = row
-                continue
-
-            # Keep the row with richer description text when duplicates appear.
-            if len(row["description"]) >= len(existing["description"]):
-                by_reference[reference_number] = row
-
-        return sorted(
-            by_reference.values(),
-            key=lambda row: int(row["sequence"]),
-        )
-
     def _is_primary_transaction_page(self, text: str) -> bool:
-        """Return whether a page begins with the transaction table header."""
+        """Allow pagination above the table but exclude summary previews."""
 
-        lines = [
-            clean_spaces(line)
-            for line in text.splitlines()
-            if clean_spaces(line)
-        ]
-        return bool(lines) and lines[0].startswith("Date SerNo.")
+        for line in text.splitlines():
+            line = clean_spaces(line)
+            if not line or re.fullmatch(
+                r"(?:Page )?\d+(?:\s*(?:of|/)\s*\d+)?", line, re.IGNORECASE
+            ):
+                continue
+            return line.startswith("Date SerNo.")
+        return False
 
     def _is_section_end(self, line: str) -> bool:
         """Return whether a line marks the end of transaction rows."""

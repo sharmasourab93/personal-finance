@@ -26,7 +26,7 @@ def message_receipt(message: object) -> MessageReceipt:
     try:
         attributes = message.get("attributes", {})
         receive_count = int(attributes.get("ApproximateReceiveCount", 1))
-    except AttributeError, TypeError, ValueError, OverflowError:
+    except (AttributeError, TypeError, ValueError, OverflowError):
         raise InvalidStatementMessage(
             "The SQS receive count is invalid"
         ) from None
@@ -76,7 +76,7 @@ def statement_revision(record: object) -> StatementRevision:
         obj = s3["object"]
         encoded_key = obj["key"]
         version_id = obj["versionId"]
-    except KeyError, TypeError:
+    except (KeyError, TypeError):
         raise InvalidStatementMessage("Missing S3 object identity") from None
     if not all(
         isinstance(value, str) and value.strip()

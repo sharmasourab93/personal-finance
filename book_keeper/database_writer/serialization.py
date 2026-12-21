@@ -6,12 +6,16 @@ from datetime import date
 from decimal import Decimal
 from hashlib import sha256
 
+from book_keeper.statement_readers.exceptions import StatementValidationError
 from book_keeper.statement_readers.models.financial_transaction import (
     FinancialTransaction,
 )
 from book_keeper.statement_readers.models.statement_result import (
     StatementResult,
 )
+
+_MAX_BATCH_BYTES = 256 * 1024
+_MAX_BATCH_ROWS = 100
 
 
 def statement_fields(result: StatementResult) -> dict[str, str | None]:
@@ -34,16 +38,23 @@ def source_batches(
     """Bound request sizes while preparing data before the transaction opens."""
     batches = []
     batch: list[str] = []
-    size = 0
+    size = 2  # Opening and closing JSON array brackets.
     for index, row in enumerate(transactions, start=1):
         encoded = encode_source_row(index, row)
-        row_size = len(encoded.encode("utf-8")) + 1
-        if batch and (len(batch) == 100 or size + row_size > 256 * 1024):
+        row_size = len(encoded.encode("utf-8"))
+        if row_size + 2 > _MAX_BATCH_BYTES:
+            raise StatementValidationError(
+                "Serialized transaction exceeds the source batch size limit"
+            )
+        if batch and (
+            len(batch) == _MAX_BATCH_ROWS
+            or size + 1 + row_size > _MAX_BATCH_BYTES
+        ):
             batches.append(batch)
             batch = []
-            size = 0
+            size = 2
+        size += row_size + (1 if batch else 0)  # Comma between rows.
         batch.append(encoded)
-        size += row_size
     if batch:
         batches.append(batch)
     return batches
