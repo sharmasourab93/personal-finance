@@ -14,6 +14,8 @@ from book_keeper.statement_readers.exceptions.document_read_error import (
 )
 from book_keeper.statement_readers.exceptions.extraction_error import (
     ExtractionError,
+    SbiCardRowError,
+    SbiCardTaxError,
 )
 from book_keeper.statement_readers.exceptions.input_location_error import (
     InputLocationError,
@@ -22,23 +24,33 @@ from book_keeper.statement_readers.exceptions.statement_reader_error import (
     StatementReaderError,
 )
 from book_keeper.statement_readers.exceptions.statement_validation_error import (
+    ClosingBalanceError,
     EncryptedDocumentError,
+    RunningBalanceError,
     StatementValidationError,
 )
 from book_keeper.statement_readers.exceptions.unsupported_location_scheme_error import (
     UnsupportedLocationSchemeError,
 )
 from book_keeper.statement_readers.exceptions.unsupported_statement_error import (
+    AccountOpeningFormError,
+    EmploymentDocumentError,
     UnsupportedStatementError,
 )
 
 __all__ = [
+    "AccountOpeningFormError",
     "AmbiguousStatementReaderError",
+    "ClosingBalanceError",
     "DocumentNotFoundError",
     "DocumentReadError",
+    "EmploymentDocumentError",
     "EncryptedDocumentError",
     "ExtractionError",
     "InputLocationError",
+    "RunningBalanceError",
+    "SbiCardRowError",
+    "SbiCardTaxError",
     "StatementReaderError",
     "StatementValidationError",
     "UnsupportedLocationSchemeError",

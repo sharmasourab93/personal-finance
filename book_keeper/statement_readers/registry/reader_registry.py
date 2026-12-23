@@ -6,8 +6,12 @@ reader; zero matches and multiple matches are both unsafe.
 
 from __future__ import annotations
 
+import re
+
 from book_keeper.statement_readers.exceptions import (
+    AccountOpeningFormError,
     AmbiguousStatementReaderError,
+    EmploymentDocumentError,
     UnsupportedStatementError,
 )
 from book_keeper.statement_readers.models.statement_context import (
@@ -34,10 +38,7 @@ class ReaderRegistry:
         ]
 
         if not matches:
-            raise UnsupportedStatementError(
-                f"No supported statement reader found for: "
-                f"{context.statement_input.source_uri}"
-            )
+            raise self._unsupported(context)
 
         if len(matches) > 1:
             keys = ", ".join(reader.reader_key for reader in matches)
@@ -46,3 +47,28 @@ class ReaderRegistry:
             )
 
         return matches[0]
+
+    @staticmethod
+    def _unsupported(context: StatementContext) -> UnsupportedStatementError:
+        """Classify only unmatched PDFs, without using or logging filenames."""
+
+        text = " ".join(
+            page.extract_text(x_tolerance=1, y_tolerance=3) or ""
+            for page in context.pdf_document.pdf.pages[:3]
+        )
+        compact = re.sub(r"[^A-Z]", "", text.upper())
+        if all(
+            marker in compact
+            for marker in (
+                "ICICIBANK",
+                "CUSTOMERRELATIONSHIPFORM",
+                "ACCOUNTOPENING",
+            )
+        ):
+            return AccountOpeningFormError("Unsupported account opening form")
+        if all(
+            marker in compact
+            for marker in ("TERMSOFEMPLOYMENT", "COMPENSATION", "SALARY")
+        ):
+            return EmploymentDocumentError("Unsupported employment document")
+        return UnsupportedStatementError("No supported statement reader found")

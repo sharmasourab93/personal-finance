@@ -11,3 +11,11 @@ class StatementValidationError(StatementReaderError):
 
 class EncryptedDocumentError(StatementValidationError):
     """BookKeeper only accepts unencrypted PDF statements."""
+
+
+class RunningBalanceError(StatementValidationError):
+    """A movement does not reconcile with the previous balance."""
+
+
+class ClosingBalanceError(StatementValidationError):
+    """The final balance does not match the printed closing balance."""

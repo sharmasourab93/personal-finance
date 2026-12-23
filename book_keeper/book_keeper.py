@@ -17,12 +17,18 @@ from book_keeper.notifications import (
     statement_revision,
 )
 from book_keeper.statement_readers.exceptions import (
+    AccountOpeningFormError,
     AmbiguousStatementReaderError,
+    ClosingBalanceError,
     DocumentNotFoundError,
     DocumentReadError,
+    EmploymentDocumentError,
     EncryptedDocumentError,
     ExtractionError,
     InputLocationError,
+    RunningBalanceError,
+    SbiCardRowError,
+    SbiCardTaxError,
     StatementValidationError,
     UnsupportedStatementError,
 )
@@ -47,6 +53,7 @@ class MessageProcessingError(RuntimeError):
 
 PERMANENT_FAILURES = (
     InvalidStatementMessage,
+    ExtractionError,
     InputLocationError,
     StatementValidationError,
     UnsupportedStatementError,
@@ -218,10 +225,16 @@ def failure_code(error: Exception) -> str:
         (EncryptedDocumentError, "encrypted_pdf"),
         (DocumentNotFoundError, "document_not_found"),
         (DocumentReadError, "document_read_failed"),
+        (EmploymentDocumentError, "unsupported_employment_document"),
+        (AccountOpeningFormError, "unsupported_account_opening_form"),
         (UnsupportedStatementError, "unsupported_statement"),
         (AmbiguousStatementReaderError, "ambiguous_statement_reader"),
+        (RunningBalanceError, "running_balance_mismatch"),
+        (ClosingBalanceError, "closing_balance_mismatch"),
         (StatementValidationError, "statement_validation_failed"),
         (InputLocationError, "invalid_document_location"),
+        (SbiCardRowError, "sbi_card_unrecognized_row"),
+        (SbiCardTaxError, "sbi_card_unverified_tax"),
         (ExtractionError, "extraction_failed"),
     )
     for exception_type, reason in reasons:
