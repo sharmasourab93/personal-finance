@@ -59,9 +59,32 @@ BOOK_KEEPER = (
 
 logger = logging.getLogger(__name__)
 
+_MAX_READINESS_SECONDS = 90
+_PROCESSING_RESERVE_SECONDS = 30
+
 
 class StatementIngestionError(RuntimeError):
     """An invocation failed before all messages could be acknowledged."""
+
+
+def _wait_for_aurora(client: AuroraClient, context: object) -> None:
+    """Leave time to process documents or return a failure to SQS."""
+    budget = _MAX_READINESS_SECONDS
+    remaining_ms = getattr(context, "get_remaining_time_in_millis", None)
+    if callable(remaining_ms):
+        budget = min(
+            budget, remaining_ms() / 1000 - _PROCESSING_RESERVE_SECONDS
+        )
+    try:
+        client.wait_until_ready(timeout_seconds=max(0, budget))
+    except AuroraStartupError as error:
+        raise StatementIngestionError(
+            f"Aurora readiness failed: {error}"
+        ) from None
+    except Exception as error:
+        raise StatementIngestionError(
+            f"Aurora readiness failed: {failure_code(error)}"
+        ) from None
 
 
 def handler(event: dict, context: object) -> dict[str, int | bool]:
@@ -72,22 +95,16 @@ def handler(event: dict, context: object) -> dict[str, int | bool]:
         )
     if not isinstance(event, dict):
         raise StatementIngestionError("Expected a Lambda event object")
-    if event == {} or event == {"action": "test_aurora_connection"}:
-        try:
-            response = AURORA_CLIENT.execute_statement("SELECT 1")
-        except Exception as error:
-            raise StatementIngestionError(
-                f"Aurora connection test failed: {failure_code(error)}"
-            ) from None
-        if response.get("records") != [[{"longValue": 1}]]:
-            raise StatementIngestionError(
-                "Aurora connection test returned an unexpected result"
-            )
+    manual_test = event == {} or event == {"action": "test_aurora_connection"}
+    messages = event.get("Records")
+    if not manual_test and (not isinstance(messages, list) or not messages):
+        raise StatementIngestionError("Expected a nonempty SQS batch")
+
+    # A warm Lambda can outlive the database's auto-pause interval.
+    _wait_for_aurora(AURORA_CLIENT, context)
+    if manual_test:
         return {"aurora_connected": True}
 
-    messages = event.get("Records")
-    if not isinstance(messages, list) or not messages:
-        raise StatementIngestionError("Expected a nonempty SQS batch")
     processed = 0
     failures = []
     for message in messages:
