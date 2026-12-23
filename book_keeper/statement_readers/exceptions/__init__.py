@@ -34,7 +34,9 @@ from book_keeper.statement_readers.exceptions.unsupported_location_scheme_error 
 )
 from book_keeper.statement_readers.exceptions.unsupported_statement_error import (
     AccountOpeningFormError,
+    EmiScheduleError,
     EmploymentDocumentError,
+    InterestCertificateError,
     UnsupportedStatementError,
 )
 
@@ -45,6 +47,8 @@ __all__ = [
     "DocumentNotFoundError",
     "DocumentReadError",
     "EmploymentDocumentError",
+    "EmiScheduleError",
+    "InterestCertificateError",
     "EncryptedDocumentError",
     "ExtractionError",
     "InputLocationError",

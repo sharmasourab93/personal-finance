@@ -15,3 +15,11 @@ class EmploymentDocumentError(UnsupportedStatementError):
 
 class AccountOpeningFormError(UnsupportedStatementError):
     """An account application was routed to the statement readers."""
+
+
+class InterestCertificateError(UnsupportedStatementError):
+    """An interest and tax certificate was routed to statement ingestion."""
+
+
+class EmiScheduleError(UnsupportedStatementError):
+    """An installment schedule describes planned payments rather than postings."""

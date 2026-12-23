@@ -54,6 +54,17 @@ class HdfcCreditCardReader:
         r"(?P<credit>\+)?\s*C\s*"
         r"(?P<amount>[\d,]+\.\d{2})(?:\s+\S+)?$"
     )
+    _legacy_row = re.compile(
+        r"^(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<description>.+?)\s+"
+        r"(?P<amount>[\d,]+\.\d{2})(?:\s+(?P<credit>Cr))?$",
+        re.I,
+    )
+    _legacy_summary = re.compile(
+        r"Account Summary\s+Opening Payment/ Purchase/ Finance\s+"
+        r"Total Dues\s+Balance Credits [^\n]+ Charges\s+"
+        r"((?:[\d,]+\.\d{2} ){4}[\d,]+\.\d{2})$",
+        re.M,
+    )
 
     @property
     def reader_key(self) -> str:
@@ -83,6 +94,7 @@ class HdfcCreditCardReader:
         )
 
         transactions: list[FinancialTransaction] = []
+        legacy = bool(self._legacy_summary.search(self._page_text(context, 0)))
 
         for page_number, page in enumerate(
             context.pdf_document.pdf.pages, start=1
@@ -96,10 +108,13 @@ class HdfcCreditCardReader:
                     line=line,
                     account_identifier=account_identifier,
                     page_number=page_number,
+                    legacy=legacy,
                 )
                 if transaction is not None:
                     transactions.append(transaction)
-                elif re.match(r"^\d{2}/\d{2}/\d{4}\|", line):
+                elif re.match(r"^\d{2}/\d{2}/\d{4}\|", line) or (
+                    legacy and re.match(r"^\d{2}/\d{2}/\d{4}\b", line.strip())
+                ):
                     raise ExtractionError(
                         f"Unrecognized HDFC credit card row on page {page_number}"
                     )
@@ -124,14 +139,13 @@ class HdfcCreditCardReader:
             },
         )
 
-    @staticmethod
-    def _validate_summary(
-        context: StatementContext,
-        transactions: list[FinancialTransaction],
-    ) -> dict[str, str]:
-        """Reconcile the printed previous/credits/purchases/finance/due cells."""
-
+    @classmethod
+    def _summary_cells(cls, context: StatementContext) -> list[Decimal]:
+        """Both layouts print opening, credits, purchases, finance and due."""
         page = context.pdf_document.pdf.pages[0]
+        legacy = cls._legacy_summary.search(cls._page_text(context, 0))
+        if legacy:
+            return [parse_money(value) for value in legacy[1].split()]
         words = page.extract_words(x_tolerance=1, y_tolerance=1)
         headers = [word for word in words if word["text"] == "PREVIOUS"]
         if not headers:
@@ -150,8 +164,17 @@ class HdfcCreditCardReader:
         )
         if len(cells) != 5:
             raise ExtractionError("Invalid HDFC credit card summary columns")
-        opening, credits, purchases, finance, closing = (
-            parse_money(word["text"][1:]) for word in cells
+        return [parse_money(word["text"][1:]) for word in cells]
+
+    @classmethod
+    def _validate_summary(
+        cls,
+        context: StatementContext,
+        transactions: list[FinancialTransaction],
+    ) -> dict[str, str]:
+        """Reconcile the same five summary cells for both layouts."""
+        opening, credits, purchases, finance, closing = cls._summary_cells(
+            context
         )
         actual_debits = sum(
             (t.amount for t in transactions if t.direction == "debit"),
@@ -190,10 +213,12 @@ class HdfcCreditCardReader:
         line: str,
         account_identifier: str | None,
         page_number: int,
+        legacy: bool = False,
     ) -> FinancialTransaction | None:
         """Parse one HDFC text line into a canonical transaction."""
 
-        match = self._transaction_pattern.match(clean_spaces(line))
+        pattern = self._legacy_row if legacy else self._transaction_pattern
+        match = pattern.match(clean_spaces(line))
         if not match:
             return None
 
@@ -220,7 +245,7 @@ class HdfcCreditCardReader:
             reference_number=reference_number,
             metadata={
                 "page_number": page_number,
-                "transaction_time": match.group("time"),
+                "transaction_time": match.groupdict().get("time"),
             },
         )
 

@@ -95,8 +95,22 @@ class SbiBankStatementReader:
                     if "Ref.No./Chq.No." in table[0]
                     else None
                 )
-                for row in table[1:]:
+                for index, row in enumerate(table[1:], 1):
                     cell = row[0] or ""
+                    # Some page borders include the bank contact footer.
+                    if (
+                        index == len(table) - 1
+                        and not any(row[1:])
+                        and re.fullmatch(
+                            r"(?:Visit\s*)?https?://sbi\.co\.in\b.*\b\d+\s+of\s+\d+",
+                            cell.strip(),
+                            re.I | re.S,
+                        )
+                        and not re.search(
+                            r"\d{2}-\d{2}-\d{2}|\d+\.\d{2}", cell
+                        )
+                    ):
+                        continue
                     if re.fullmatch(r"\d{2}-\d{2}-\d{2}", cell):
                         transaction_date = parse_date(cell, "%d-%m-%y")
                         if transaction_date > as_of:

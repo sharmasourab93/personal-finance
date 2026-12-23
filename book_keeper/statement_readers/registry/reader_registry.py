@@ -11,7 +11,9 @@ import re
 from book_keeper.statement_readers.exceptions import (
     AccountOpeningFormError,
     AmbiguousStatementReaderError,
+    EmiScheduleError,
     EmploymentDocumentError,
+    InterestCertificateError,
     UnsupportedStatementError,
 )
 from book_keeper.statement_readers.models.statement_context import (
@@ -71,4 +73,27 @@ class ReaderRegistry:
             for marker in ("TERMSOFEMPLOYMENT", "COMPENSATION", "SALARY")
         ):
             return EmploymentDocumentError("Unsupported employment document")
+        if all(
+            marker in compact
+            for marker in (
+                "CERTIFY",
+                "INTEREST",
+                "TAXDEDUCTED",
+                "FINANCIALYEAR",
+                "DEPOSITS",
+            )
+        ):
+            return InterestCertificateError("Unsupported interest certificate")
+        if all(
+            marker in compact
+            for marker in (
+                "SBICARD",
+                "AMORTIZATION",
+                "SCHEDULE",
+                "EMI",
+                "PRINCIPAL",
+                "TENURE",
+            )
+        ):
+            return EmiScheduleError("Unsupported EMI schedule")
         return UnsupportedStatementError("No supported statement reader found")
