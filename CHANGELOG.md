@@ -12,7 +12,8 @@ by merged pull request, newest first. Dates are merge dates.
 
 #### Added
 
-- Project README and an architecture document.
+- Project README, architecture and data model documents, and architecture decision
+  records.
 - License notice, security policy, contributing guide and this changelog.
 - Issue forms and a pull request template.
 - A guide for coding agents, and Claude Code and Codex settings intended to keep

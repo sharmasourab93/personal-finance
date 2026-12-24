@@ -84,7 +84,8 @@ extraction for each new email.
 
 ## Identity
 
-One identifier is not enough, because each answers a different question.
+One identifier is not enough, because each answers a different question. See
+[decision 0005](adr/0005-statement-identity.md) for the reasoning.
 
 | Question | Identifier |
 |---|---|

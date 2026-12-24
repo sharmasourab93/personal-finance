@@ -208,11 +208,15 @@ Security controls and gaps are in the [security policy](../SECURITY.md).
 
 ## 8. Trade-offs
 
+The reasoning is in the [decision records](adr/README.md), which also cover the
+[separate Lambdas](adr/0001-separate-lambdas.md) and
+[statement identity](adr/0005-statement-identity.md).
+
 | Decision | Benefit | Cost |
 |---|---|---|
-| Aurora Serverless v2 that pauses when idle | Low cost for light use | The first request after a pause waits, so BookKeeper needs readiness logic |
-| Extraction through DynamoDB Streams and SQS | One failed email is retried on its own | More components, and every step must tolerate repeats |
-| A small custom migration runner | The simplest option at the time, with checks specific to this project | Must be maintained here, and does less than Alembic or Flyway |
+| [Aurora Serverless v2 that pauses when idle](adr/0003-aurora-serverless.md) | Low cost for light use | The first request after a pause waits, so BookKeeper needs readiness logic |
+| [Extraction through DynamoDB Streams and SQS](adr/0002-queued-extraction.md) | One failed email is retried on its own | More components, and every step must tolerate repeats |
+| [A small custom migration runner](adr/0004-custom-migration-runner.md) | The simplest option at the time, with checks specific to this project | Must be maintained here, and does less than Alembic or Flyway |
 | One NAT instance | Cheaper than a managed NAT gateway | If it stops, both Lambdas lose Gmail and database access |
 
 ## Known limitations
