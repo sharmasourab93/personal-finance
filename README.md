@@ -11,7 +11,47 @@ the same statement twice.
 - **Planned:** scheduled discovery, investment statements, transaction alerts, a
   ledger and reporting.
 
-## How it works
+## Getting started
+
+You need Python 3.14 and pip 25.1 or later. In a virtual environment, from the
+repository root:
+
+```shell
+python -m pip install -e . --group email-reader-test --group schema-test
+python -m pytest --ignore=tests/email_reader/test_gmail_cli.py
+```
+
+The tests need no AWS or Gmail access. There is no local version of the full
+pipeline. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and explains the ignored
+test file.
+
+## Highlights
+
+- **Safe to retry:** repeated deliveries do not save a statement twice.
+- **Strict parsing:** unclear or unbalanced statements are rejected, not guessed.
+- **Careful with duplicates:** copies are linked to the original, and conflicting
+  versions are rejected for review.
+- **Low idle cost:** the database can pause when nothing is running.
+
+**Built with** Python 3.14, AWS Lambda, DynamoDB, S3, SNS, SQS, Aurora
+PostgreSQL, CloudFormation and GitHub Actions.
+
+## Documentation
+
+- [Documentation guide](docs/README.md)
+- [Architecture](docs/architecture.md)
+- [Data model](docs/data-model.md)
+- [Architecture decisions](docs/adr/README.md)
+- [Roadmap](docs/roadmap.md)
+- [Contributing guide](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
+
+## How it works in brief
+
+The Email Reader finds new messages, unlocks their PDFs and stores them in S3.
+Each new statement notifies BookKeeper, which checks the transactions and saves
+them to Aurora Postgres Database.
 
 ```mermaid
 flowchart TD
@@ -37,50 +77,13 @@ flowchart TD
     keeper -->|"RDS Data API"| aurora[("Aurora PostgreSQL")]
 ```
 
-The Email Reader finds new messages, unlocks their PDFs and stores them in S3.
-Each new statement notifies BookKeeper, which checks the transactions and saves
-them to Aurora Postgres Database.
-
-- **Safe to retry:** repeated deliveries do not save a statement twice.
-- **Strict parsing:** unclear or unbalanced statements are rejected, not guessed.
-- **Careful with duplicates:** copies are linked to the original, and conflicting
-  versions are rejected for review.
-- **Low idle cost:** the database can pause when nothing is running.
-
 See [Architecture](docs/architecture.md) for the design, its trade-offs and links
 to the code.
-
-**Built with** Python 3.14, AWS Lambda, DynamoDB, S3, SNS, SQS, Aurora
-PostgreSQL, CloudFormation and GitHub Actions.
-
-## Getting started
-
-You need Python 3.14 and pip 25.1 or later. In a virtual environment, from the
-repository root:
-
-```shell
-python -m pip install -e . --group email-reader-test --group schema-test
-python -m pytest --ignore=tests/email_reader/test_gmail_cli.py
-```
-
-The tests need no AWS or Gmail access. There is no local version of the full
-pipeline. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and explains the ignored
-test file.
 
 ## Limitations
 
 GitHub Actions does not run the test suite, and there are no alarms for failed
 messages. See the [full list](docs/architecture.md#known-limitations).
-
-## Documentation
-
-- [Architecture](docs/architecture.md)
-- [Data model](docs/data-model.md)
-- [Architecture decisions](docs/adr/README.md)
-- [Roadmap](docs/roadmap.md)
-- [Contributing guide](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [Changelog](CHANGELOG.md)
 
 ## License
 
