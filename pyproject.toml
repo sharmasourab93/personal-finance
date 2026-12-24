@@ -1,3 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "personal_finance"}
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["personal_finance"]
+include = ["book_keeper", "book_keeper.*", "email_reader", "email_reader.*"]
+namespaces = false
+
+[tool.pytest.ini_options]
+pythonpath = ["personal_finance"]
+testpaths = ["tests"]
+
 [project]
 name = "personal-finance"
 version = "0.1.0"
@@ -17,6 +34,7 @@ dependencies = [
 ]
 
 [dependency-groups]
+schema-test = ["pglast>=7.25,<8"]
 email-reader-test = [
     "pytest>=9.0",
     "pytest-cov>=7.1",
