@@ -8,11 +8,19 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
-### Project governance
+### Project documentation (#14)
 
 #### Added
 
+- Project README and an architecture document.
 - License notice, security policy, contributing guide and this changelog.
+- Issue forms and a pull request template.
+- A guide for coding agents, and Claude Code and Codex settings intended to keep
+  them away from private local files.
+
+#### Removed
+
+- The unused `.aiignore` file.
 
 ### Repository restructure (#13, 2026-12-24)
 
