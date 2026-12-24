@@ -1,0 +1,15 @@
+# Keep Codex away from private local files. Codex loads this file only for a
+# trusted project, and ignores these rules if sandbox_mode is set elsewhere.
+default_permissions = "personal-finance"
+
+[permissions.personal-finance]
+extends = ":workspace"
+
+[permissions.personal-finance.filesystem]
+glob_scan_max_depth = 8
+
+[permissions.personal-finance.filesystem.":workspace_roots"]
+"financial_data" = "deny"
+"**/config.json" = "deny"
+"**/client_secret_*" = "deny"
+"**/email_labels.seed.json" = "deny"
