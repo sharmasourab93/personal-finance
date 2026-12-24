@@ -77,6 +77,7 @@ messages. See the [full list](docs/architecture.md#known-limitations).
 - [Architecture](docs/architecture.md)
 - [Data model](docs/data-model.md)
 - [Architecture decisions](docs/adr/README.md)
+- [Roadmap](docs/roadmap.md)
 - [Contributing guide](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)

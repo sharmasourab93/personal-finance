@@ -1,0 +1,41 @@
+# Roadmap
+
+What has been built, and what comes next. Plans have no dates and can change.
+
+## Built so far
+
+| When | Milestone | Why it mattered |
+|---|---|---|
+| October 2026 | Readers for eight bank and card formats (#1) | Proved that statements could be read and checked against their own totals |
+| October 2026 | Storage, messaging and the BookKeeper Lambda (#2 to #6) | Moved processing from local files to events in AWS |
+| December 2026 | Email Reader (#7, #8) | Collected statements from Gmail instead of by hand |
+| December 2026 | Queued extraction (#9) | Let one failed email be retried on its own |
+| December 2026 | Aurora database and migrations (#10, #11) | Added a relational store with controlled schema changes |
+| December 2026 | Statement saving and duplicate detection (#12) | Completed the path from email to database, and made repeats safe |
+| December 2026 | Repository restructure and documentation (#13, #14) | Made the project easier to navigate and review |
+
+The [changelog](../CHANGELOG.md) has the details.
+
+## Next
+
+**Run without manual steps**
+- Start discovery on a schedule with EventBridge.
+- Send an alert when a message reaches a dead-letter queue.
+
+**Make changes safer**
+- Run the tests on every pull request, and make them pass from a fresh clone.
+- Stop the migration runner after the first failure.
+- Send permanent failures to review without five attempts.
+- Replace stored AWS keys in GitHub with short-lived credentials.
+
+## Later
+
+1. **Investment statements:** read broker and depository documents.
+2. **Transaction alerts:** show bank and card activity before the statement
+   arrives, then match it to the confirmed transaction.
+3. **Ledger:** link transfers, card payments and refunds so nothing is counted
+   twice. The [data model](data-model.md#planned-ledger) explains why.
+4. **Reporting:** summaries built from the ledger, not from raw statements.
+
+The [proposal](proposal.md) covers the first two. The ledger comes before
+reporting, because totals from raw statements would be wrong.
