@@ -1,0 +1,111 @@
+# Contributing
+
+This is a personal project with one maintainer. Issues and suggestions are
+welcome. The code is not open source, so read the [license](LICENSE) and open
+an issue to agree on the change before you write or submit any code.
+
+Report security problems through the [security policy](SECURITY.md), not a
+public issue.
+
+## Protect financial data
+
+Never put real statements, email content, account references, balances,
+credentials, AWS account IDs or endpoints in a commit, issue, pull request or
+log. Use synthetic data in tests and examples.
+
+## Set up
+
+You need Python 3.14 and pip 25.1 or later. From the repository root, create
+and activate a virtual environment:
+
+```shell
+python -m venv .venv
+source .venv/bin/activate      # macOS and Linux
+.venv\Scripts\Activate.ps1     # Windows PowerShell
+```
+
+Then install the project and its test dependencies:
+
+```shell
+python -m pip install --upgrade pip
+python -m pip install -e . --group email-reader-test --group schema-test
+```
+
+## Run the tests
+
+The tests use fakes and mocks. They need no AWS or Gmail access.
+
+```shell
+python -m pytest --ignore=tests/email_reader/test_gmail_cli.py
+```
+
+- **Why one file is ignored:** `test_gmail_cli.py` imports two local Gmail
+  helpers that Git ignores, so test collection fails in a fresh clone without
+  this option.
+- **Expected skips:** tests in `test_private_statements.py` that read real
+  statements are off by default. Leave them off.
+- **Migration checks:** these are skipped if `pglast` is missing. The
+  `schema-test` group installs it.
+
+No workflow runs the tests, so run them yourself before opening a pull request.
+
+## Code conventions
+
+- Use `Decimal` for money, never `float`. Parse statement amounts with
+  [`parse_money`](personal_finance/book_keeper/statement_readers/utils/money.py).
+- Raise an error when a document is unclear. Do not guess or skip a row.
+- Log fixed reason codes, not document content or exception messages.
+- Most code follows Black with a line length of 79. This is not enforced, so
+  keep unrelated formatting changes out of your pull request.
+
+## Add a statement reader
+
+1. Add a reader under
+   [`readers/bank_accounts/`](personal_finance/book_keeper/statement_readers/readers/bank_accounts)
+   or [`readers/credit_cards/`](personal_finance/book_keeper/statement_readers/readers/credit_cards)
+   that implements the
+   [`StatementReader`](personal_finance/book_keeper/statement_readers/readers/statement_reader.py)
+   protocol.
+2. In `can_read`, identify the statement from its content, never its filename.
+   Exactly one reader must match, or the document is rejected.
+3. In `read`, reject unrecognized transaction rows and check the results
+   against the totals or balances printed on the statement. Bank readers can use
+   [`BankStatementBuilder`](personal_finance/book_keeper/statement_readers/readers/bank_accounts/bank_statement_builder.py).
+4. Export the reader from its package and register it in
+   [`build_default_service`](personal_finance/book_keeper/statement_readers/api.py).
+5. Add tests with synthetic text. Cover a valid statement, a malformed row, a
+   total that does not match, and a similar document that must be rejected.
+   [`test_statement_layouts.py`](tests/statement_readers/test_statement_layouts.py)
+   has examples.
+
+Keep an existing `reader_key` unchanged. It is stored with each transaction and
+is part of the transaction hash.
+
+## Change the database schema
+
+> **Merging a changed SQL file into `dev` runs it against the live development
+> database.** Any push to `dev`, `qa` or `main` that changes a migration starts
+> the [schema workflow](.github/workflows/deploy-data-schemas.yml).
+
+- Never edit an applied migration. The
+  [runner](personal_finance/data-auto-deploy/deploy.py) compares checksums and
+  rejects changed files. Add a new file with the next number instead.
+- Do not include `BEGIN` or `COMMIT`. The runner wraps each file in one
+  transaction.
+- Do not delete rows, truncate tables, or drop tables or columns. The runner
+  rejects direct statements that do this, but it cannot check procedural code
+  or dynamic SQL.
+- Submit one migration per pull request. If a file fails, the runner still
+  attempts the files after it.
+- If a migration fails after merging, a later push will not select it again
+  unless the file changes. The maintainer must run the workflow manually.
+
+## Open a pull request
+
+1. Create a branch from `dev` and target `dev`.
+2. Keep the pull request to one change.
+3. Describe what changed and why, how you tested it, and any effect on stored
+   data or migrations.
+4. Update the documentation in the same pull request if behavior changes.
+
+Only the maintainer runs deployment workflows.
