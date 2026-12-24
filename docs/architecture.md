@@ -78,23 +78,27 @@ has the step-by-step data flow.
 flowchart LR
     gmail["Gmail API"]
 
-    subgraph vpc["VPC"]
-        subgraph public["Public subnet"]
-            nat["NAT instance"]
+    subgraph account["AWS account"]
+        subgraph vpc["VPC"]
+            subgraph public["Public subnet"]
+                nat["NAT instance"]
+            end
+            subgraph private["Private subnets"]
+                reader["Email Reader Lambda"]
+                keeper["BookKeeper Lambda"]
+                aurora[("Aurora PostgreSQL")]
+            end
         end
-        subgraph private["Private subnets"]
-            reader["Email Reader Lambda"]
-            keeper["BookKeeper Lambda"]
-            aurora[("Aurora PostgreSQL")]
-        end
-    end
 
-    subgraph aws["AWS services"]
-        dynamo[("DynamoDB")]
-        bucket[("S3")]
-        queues["SNS and SQS"]
-        params["SSM Parameter Store"]
-        dataapi["RDS Data API"]
+        subgraph regional["Regional services, outside the VPC"]
+            dynamo[("DynamoDB")]
+            bucket[("S3")]
+            topic["SNS topic"]
+            intake["SQS: ingestion queue"]
+            work["SQS: extraction queue"]
+            params["SSM Parameter Store"]
+            dataapi["RDS Data API"]
+        end
     end
 
     reader -->|"Gateway endpoint"| dynamo
@@ -103,14 +107,29 @@ flowchart LR
     reader --> nat
     keeper --> nat
     nat --> gmail
-    nat --> queues
+    nat --> work
     nat --> params
     nat --> dataapi
     dataapi --> aurora
+    bucket --> topic
+    topic --> intake
 ```
 
-Lambda polls the queues and the DynamoDB stream for both functions. That traffic
-is managed by AWS and is not shown.
+**What runs in the VPC:** both Lambdas, the NAT instance and Aurora. The other
+services are managed by AWS and have no place in a subnet, so the Lambdas reach
+them in one of two ways:
+
+| Route | Used for |
+|---|---|
+| Gateway endpoint | S3 and DynamoDB. This traffic does not use the NAT instance. |
+| NAT instance | Gmail, SQS, SSM and the RDS Data API |
+
+Aurora is inside the VPC, but the Lambdas do not connect to it directly. They
+send SQL to the RDS Data API, which runs it on the database. See
+[decision 0003](adr/0003-aurora-serverless.md).
+
+AWS also delivers queue messages and DynamoDB stream records to the Lambdas. That
+traffic is not shown.
 
 | Component | Why it exists |
 |---|---|
