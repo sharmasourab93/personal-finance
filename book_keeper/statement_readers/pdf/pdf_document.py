@@ -10,10 +10,9 @@ import pdfplumber
 
 @dataclass(slots=True)
 class PdfDocument:
-    """Wraps an opened pdfplumber document and selected password key."""
+    """Wraps an opened pdfplumber document."""
 
     pdf: pdfplumber.PDF
-    password_provider_key: str | None = None
 
     def __enter__(self) -> "PdfDocument":
         """Return this document for context manager usage."""

@@ -25,6 +25,7 @@ class StatementResult:
     account_identifier: str | None
     transactions: list[FinancialTransaction]
     metadata: dict[str, Any] = field(default_factory=dict)
+    pdf_sha256: str | None = None
 
     def to_grouped_dict(self) -> dict[str, list[dict[str, Any]]]:
         """Return this result using the API grouping contract."""

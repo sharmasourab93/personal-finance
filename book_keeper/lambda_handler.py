@@ -1,20 +1,13 @@
-"""Process raw S3 notifications delivered through SNS and SQS.
-
-Lambda entry point: lambda_handler.handler for a flattened ZIP, or
-book_keeper.lambda_handler.handler when retaining the package directory.
-Any failure raises, so the entire SQS batch uses standard retry behavior.
-"""
+"""Track and persist statement notifications delivered through SNS and SQS."""
 
 import json
+import logging
+import os
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from typing import Any
-from urllib.parse import unquote_plus
 
-# A flattened Lambda ZIP has this file, book_keeper.py, and the subpackages at
-# its root. Restore the package namespace once so existing absolute imports
-# resolve exactly as they do from the repository, without changing the readers.
+# Restore the package namespace when Lambda loads the flattened ZIP.
 if not __package__ and "book_keeper" not in sys.modules:
     package_directory = Path(__file__).resolve().parent
     package_spec = spec_from_file_location(
@@ -32,145 +25,113 @@ if not __package__ and "book_keeper" not in sys.modules:
         del sys.modules["book_keeper"]
         raise
 
-from book_keeper.book_keeper import BookKeeper, StatementPersistenceError
-from book_keeper.statement_readers.exceptions import (
-    AmbiguousStatementReaderError,
-    DocumentNotFoundError,
-    DocumentReadError,
-    ExtractionError,
-    IncorrectPasswordError,
-    InputLocationError,
-    MissingPasswordError,
-    StatementValidationError,
-    UnsupportedStatementError,
+from book_keeper.book_keeper import BookKeeper, failure_code
+from book_keeper.database_writer import AuroraWriter
+from book_keeper.database_writer.aurora_client import (
+    AuroraClient,
+    AuroraStartupError,
+)
+from book_keeper.notifications import message_receipt
+from book_keeper.statement_readers.api import build_default_service
+
+try:
+    AURORA_CLIENT = (
+        AuroraClient() if os.environ.get("AURORA_CONNECTION") else None
+    )
+    if AURORA_CLIENT is not None:
+        AURORA_CLIENT.verify_connection()
+except AuroraStartupError as error:
+    raise RuntimeError(f"Aurora startup failed: {error}") from None
+except Exception as error:
+    raise RuntimeError(
+        f"Aurora startup failed: {failure_code(error)}"
+    ) from None
+
+BOOK_KEEPER = (
+    BookKeeper(
+        database_writer=AuroraWriter(AURORA_CLIENT),
+        statement_reader=build_default_service(),
+    )
+    if AURORA_CLIENT is not None
+    else None
 )
 
 
+logger = logging.getLogger(__name__)
+
+_MAX_READINESS_SECONDS = 90
+_PROCESSING_RESERVE_SECONDS = 30
+
+
 class StatementIngestionError(RuntimeError):
-    """An SQS batch could not be completely extracted and persisted."""
+    """An invocation failed before all messages could be acknowledged."""
 
 
-def handler(event: dict[str, Any], context: object) -> dict[str, int]:
-    """Read SQS messages and acknowledge only a completely successful batch.
-
-    Exceptions are sanitized: message bodies, paths, extracted transactions,
-    passwords, and underlying AWS errors are never included in diagnostics.
-    """
-
-    stage = "validate_event"
+def _wait_for_aurora(client: AuroraClient, context: object) -> None:
+    """Leave time to process documents or return a failure to SQS."""
+    budget = _MAX_READINESS_SECONDS
+    remaining_ms = getattr(context, "get_remaining_time_in_millis", None)
+    if callable(remaining_ms):
+        budget = min(
+            budget, remaining_ms() / 1000 - _PROCESSING_RESERVE_SECONDS
+        )
     try:
-        messages = event.get("Records")
-        if not isinstance(messages, list) or not messages:
-            raise ValueError("Expected a nonempty SQS batch")
-
-        # Validate every notification before starting extraction or persistence.
-        locations = [
-            location
-            for message in messages
-            for location in _statement_locations(message)
-        ]
-        if not locations:
-            return {"processed_statements": 0}
-
-        stage = "initialize_book_keeper"
-        keeper = BookKeeper()
-        stage = "process_statement"
-        for location in locations:
-            keeper.process_statement(location)
-    except Exception as error:
-        # A normal return containing success=False would still acknowledge SQS.
-        reason = "invalid_event" if stage == "validate_event" else _failure_reason(error)
+        client.wait_until_ready(timeout_seconds=max(0, budget))
+    except AuroraStartupError as error:
         raise StatementIngestionError(
-            f"Statement processing failed [stage={stage}, reason={reason}]; "
-            "the SQS batch must be retried"
+            f"Aurora readiness failed: {error}"
+        ) from None
+    except Exception as error:
+        raise StatementIngestionError(
+            f"Aurora readiness failed: {failure_code(error)}"
         ) from None
 
-    return {"processed_statements": len(locations)}
 
+def handler(event: dict, context: object) -> dict[str, int | bool]:
+    """Return success only after the database has confirmed all message outcomes."""
+    if AURORA_CLIENT is None or BOOK_KEEPER is None:
+        raise StatementIngestionError(
+            "AURORA_CONNECTION is required for BookKeeper"
+        )
+    if not isinstance(event, dict):
+        raise StatementIngestionError("Expected a Lambda event object")
+    manual_test = event == {} or event == {"action": "test_aurora_connection"}
+    messages = event.get("Records")
+    if not manual_test and (not isinstance(messages, list) or not messages):
+        raise StatementIngestionError("Expected a nonempty SQS batch")
 
-def _failure_reason(error: Exception) -> str:
-    """Classify failures using fixed codes, never exception messages or paths."""
+    # A warm Lambda can outlive the database's auto-pause interval.
+    _wait_for_aurora(AURORA_CLIENT, context)
+    if manual_test:
+        return {"aurora_connected": True}
 
-    causes = []
-    current = error
-    # Reader adapters preserve AWS causes. Bound traversal even for cyclic chains.
-    for _ in range(8):
-        if current is None:
-            break
-        causes.append(current)
-        current = current.__cause__
+    processed = 0
+    failures = []
+    for message in messages:
+        try:
+            receipt = message_receipt(message)
+            processed += BOOK_KEEPER.process_message(
+                receipt, message.get("body")
+            )
+        except Exception as error:
+            failures.append(failure_code(error))
 
-    aws_reasons = {
-        "AccessDenied": "aws_access_denied",
-        "AccessDeniedException": "aws_access_denied",
-        "403": "aws_access_denied",
-        "NoSuchBucket": "s3_object_not_found",
-        "NoSuchKey": "s3_object_not_found",
-        "404": "s3_object_not_found",
-        "ExpiredToken": "aws_credentials_expired",
-    }
-    for cause in causes:
-        response = getattr(cause, "response", None)
-        if isinstance(response, dict) and isinstance(response.get("Error"), dict):
-            code = response["Error"].get("Code")
-            if isinstance(code, str) and code in aws_reasons:
-                return aws_reasons[code]
-
-    reasons = (
-        (NotImplementedError, "not_implemented"),
-        (StatementPersistenceError, "persistence_not_confirmed"),
-        (MissingPasswordError, "missing_pdf_password"),
-        (IncorrectPasswordError, "incorrect_pdf_password"),
-        (DocumentNotFoundError, "document_not_found"),
-        (DocumentReadError, "document_read_failed"),
-        (UnsupportedStatementError, "unsupported_statement"),
-        (AmbiguousStatementReaderError, "ambiguous_statement_reader"),
-        (StatementValidationError, "statement_validation_failed"),
-        (InputLocationError, "invalid_document_location"),
-        (ExtractionError, "extraction_failed"),
+    # The event source uses BatchSize 1 without partial batch responses.
+    # Raise after all records so Lambda never acknowledges a failed delivery.
+    log = logger.warning if failures else logger.info
+    log(
+        json.dumps(
+            {
+                "event": "ingestion_finished",
+                "messages": len(messages),
+                "processed_statements": processed if not failures else None,
+                "failed_messages": len(failures),
+                "reasons": failures,
+            }
+        )
     )
-    for exception_type, reason in reasons:
-        if any(isinstance(cause, exception_type) for cause in causes):
-            return reason
-    return "processing_failed"
-
-
-def _statement_locations(message: dict[str, Any]) -> list[str]:
-    """Extract decoded S3 URIs from a raw-notification SQS message body."""
-
-    if not isinstance(message, dict) or message.get("eventSource") != "aws:sqs":
-        raise ValueError("Expected an SQS message")
-    notification = json.loads(message["body"])
-    if not isinstance(notification, dict):
-        raise ValueError("Expected an S3 notification object")
-
-    # S3 sends a distinct payload when a bucket notification is configured.
-    if (
-        notification.get("Service") == "Amazon S3"
-        and notification.get("Event") == "s3:TestEvent"
-    ):
-        return []
-
-    records = notification.get("Records")
-    if not isinstance(records, list) or not records:
-        raise ValueError("Expected S3 object-created records")
-
-    locations = []
-    for record in records:
-        if (
-            record.get("eventSource") != "aws:s3"
-            or not isinstance(record.get("eventName"), str)
-            or not record["eventName"].startswith("ObjectCreated:")
-        ):
-            raise ValueError("Expected an S3 object-created event")
-        bucket = record["s3"]["bucket"]["name"]
-        encoded_key = record["s3"]["object"]["key"]
-        if not isinstance(bucket, str) or not bucket or not isinstance(encoded_key, str):
-            raise ValueError("Expected an S3 bucket and object key")
-        key = unquote_plus(encoded_key, errors="strict")
-        # The existing URI-based store treats ?/# as URL delimiters and strips
-        # leading slashes. Reject these rather than accidentally read another key.
-        if not key or key.startswith("/") or "?" in key or "#" in key:
-            raise ValueError("Object key cannot be represented by the current S3 store")
-        locations.append(f"s3://{bucket}/{key}")
-    return locations
+    if failures:
+        raise StatementIngestionError(
+            f"Statement ingestion failed [reason={failures[0]}]"
+        )
+    return {"processed_statements": processed}

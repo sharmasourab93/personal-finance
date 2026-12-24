@@ -2,7 +2,7 @@
 
 Algorithm:
 1. Detect SBI card and transaction-table markers from document content.
-2. Read the explicit statement period and dated rows inside transaction tables.
+2. Read dated rows and verify any undated IGST debit against its fee.
 3. Normalize C/D markers into canonical credits/debits without deduplication.
 4. Reconcile transaction totals, outstanding balance, and available rewards.
 """
@@ -15,6 +15,8 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from book_keeper.statement_readers.exceptions import (
     ExtractionError,
+    SbiCardRowError,
+    SbiCardTaxError,
     StatementValidationError,
 )
 from book_keeper.statement_readers.models.financial_transaction import (
@@ -49,6 +51,11 @@ class SbiCreditCardReader:
     _transaction_pattern = re.compile(
         rf"^(?P<date>{_date_pattern})\s+(?P<description>.+?)\s+"
         rf"(?P<amount>{MONEY_PATTERN})\s+(?P<marker>[CD])$",
+        re.I,
+    )
+    _tax_pattern = re.compile(
+        r"^(?P<description>IGST\s+DB\s+@\s*(?P<rate>\d{1,2}(?:\.\d{1,2})?)%)"
+        rf"\s+(?P<amount>{MONEY_PATTERN})\s+(?P<marker>D)$",
         re.I,
     )
 
@@ -120,33 +127,55 @@ class SbiCreditCardReader:
                     )
                     or ""
                 )
-                for line in table_text.splitlines():
-                    match = self._transaction_pattern.fullmatch(line.strip())
+                previous = None
+                first_after_header = False
+                for raw_line in table_text.splitlines():
+                    line = raw_line.strip()
+                    first_purchase = first_after_header
+                    first_after_header = line.startswith("TRANSACTIONS FOR ")
+                    match = self._transaction_pattern.fullmatch(line)
                     if match:
+                        previous = self._transaction(
+                            context,
+                            match,
+                            account,
+                            start,
+                            end,
+                            page_number,
+                            first_purchase=first_purchase,
+                        )
+                        transactions.append(previous)
+                        continue
+
+                    # Only an immediately preceding dated row in this table
+                    # can supply a date. Headers and tax lines break the link.
+                    fee, previous = previous, None
+                    if tax := self._tax_pattern.fullmatch(line):
                         transactions.append(
                             self._transaction(
                                 context,
-                                match,
+                                tax,
                                 account,
                                 start,
                                 end,
                                 page_number,
+                                inherited_date=self._tax_date(tax, fee),
                             )
                         )
                     elif re.match(r"^\d{1,2}\s+", line) or re.search(
                         rf"{MONEY_PATTERN}\s+[CD]\s*$", line, re.I
                     ):
-                        raise ExtractionError(
+                        raise SbiCardRowError(
                             f"Malformed SBI card transaction on page {page_number}"
                         )
                     elif not (
                         not line.strip()
                         or line.startswith("Date ")
                         or line.startswith("for Statement Period:")
-                        or line.startswith("TRANSACTIONS FOR ")
+                        or first_after_header
                     ):
                         # Unrecognized continuation lines must not disappear.
-                        raise ExtractionError(
+                        raise SbiCardRowError(
                             f"Unsupported SBI card table line on page {page_number}"
                         )
         if not table_count or not transactions:
@@ -166,8 +195,32 @@ class SbiCreditCardReader:
                 "statement_period": [start.isoformat(), end.isoformat()],
                 "summary": summary,
                 "rewards_summary": rewards,
+                "reported_debit_total": str(
+                    Decimal(summary["purchases"])
+                    + Decimal(summary["fees_taxes_interest"])
+                ),
+                "reported_credit_total": summary["credits"],
             },
         )
+
+    @staticmethod
+    def _tax_date(
+        tax: re.Match[str], fee: FinancialTransaction | None
+    ) -> date:
+        """Require a fee debit and verify the printed tax to the paise."""
+
+        if (
+            fee is None
+            or fee.direction != "debit"
+            or not re.search(r"\b(?:fees?|charges?)\b", fee.description, re.I)
+        ):
+            raise SbiCardTaxError("SBI tax has no preceding fee debit")
+        expected = (fee.amount * Decimal(tax["rate"]) / 100).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        if expected <= 0 or parse_money(tax["amount"]) != expected:
+            raise SbiCardTaxError("SBI tax does not reconcile with its fee")
+        return fee.transaction_date
 
     def _transaction(
         self,
@@ -177,11 +230,26 @@ class SbiCreditCardReader:
         start: date,
         end: date,
         page_number: int,
+        *,
+        inherited_date: date | None = None,
+        first_purchase: bool = False,
     ) -> FinancialTransaction:
         """Normalize one fully parsed row, preserving source provenance."""
 
-        transaction_date = self._parse_date(match["date"])
-        if not start <= transaction_date <= end:
+        transaction_date = inherited_date or self._parse_date(match["date"])
+        metadata: dict[str, int | str] = {"page_number": page_number}
+        if inherited_date is not None:
+            metadata["date_source"] = "preceding_fee"
+        # The first purchase under a cardholder heading can be dated one
+        # day before the cycle. Preserve the printed date and require the
+        # same exact debit/credit reconciliation as for every other row.
+        if (
+            first_purchase
+            and match["marker"].upper() == "D"
+            and (start - transaction_date).days == 1
+        ):
+            metadata["days_before_statement_period"] = 1
+        elif not start <= transaction_date <= end:
             raise StatementValidationError(
                 "SBI card transaction outside statement period"
             )
@@ -204,7 +272,7 @@ class SbiCreditCardReader:
             direction=direction,
             signed_amount=signed_amount(amount, direction),
             reference_number=reference,
-            metadata={"page_number": page_number},
+            metadata=metadata,
         )
 
     @staticmethod

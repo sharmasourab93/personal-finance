@@ -94,7 +94,7 @@ jobs:
           role-skip-session-tagging: true
           mask-aws-account-id: true
 
-      - name: Execute selected SQL files
+      - name: Apply pending migrations and report verified skips
         if: steps.sql.outputs.has_files == 'true'
         shell: bash
         env:
@@ -116,4 +116,12 @@ jobs:
               exit 1
             }
           mapfile -d '' -t files < "$RUNNER_TEMP/data-schema-files"
-          python data-auto-deploy/deploy.py -- "${files[@]}"
+          # Git selects candidates. The target database decides which have run.
+          report="$RUNNER_TEMP/data-schema-result.json"
+          result=0
+          python data-auto-deploy/deploy.py --revision "$GITHUB_SHA" -- "${files[@]}" \
+            > "$report" || result=$?
+          cat "$report"
+          jq -r '"### Schema migrations\nApplied: \(.executed_count) | Skipped: \(.skipped_count) | Failed: \(.failure_count)"' \
+            "$report" >> "$GITHUB_STEP_SUMMARY"
+          exit "$result"

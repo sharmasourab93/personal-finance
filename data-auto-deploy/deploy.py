@@ -1,9 +1,10 @@
-"""Execute the supplied SQL files in order and report every failure."""
+"""Apply pending SQL files in order and report skips and failures."""
 
 import argparse
 import json
 import os
 from contextlib import suppress
+from hashlib import sha256
 from pathlib import Path
 from time import sleep
 
@@ -11,12 +12,170 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from pglast import parse_sql, split
-from pglast.ast import TransactionStmt
+from pglast.enums import AlterTableType, CmdType, DropBehavior, ObjectType
 from pglast.parser import ParseError
+from pglast.visitors import Visitor
 
 SQL_ROOT = Path(__file__).resolve().parent / "sql"
 SCHEMAS = {"source", "ledger", "analytics"}
 FILE_ERRORS = (BotoCoreError, ClientError, OSError, ParseError, ValueError)
+
+# One-time import for the verified dev schema before tracking began. The numbers
+# are not a high-water mark: 0007 was never applied. Pin historical content
+# independently of the checkout so edits cannot silently become the baseline.
+SOURCE_BASELINE = {
+    "source/0001_create_bookkeeper_messages.sql": "ff43a064d2b45d4205a7b42e3c03ec59ade448cbe82a82aea3149ad31b1bae44",
+    "source/0002_create_bookkeeper_tracker.sql": "0bf9c6abea5338b8c78d088d2cccab76801528840607cc5317677ed072689f3a",
+    "source/0003_create_source_tracker.sql": "761282ad1ad43d959ed72cbe32e7ab4f1750232de82e945e7a5b431eb13a5994",
+    "source/0004_track_bookkeeper_message_processing.sql": "aebb860faf2225ccbacf910eba018690fdbd1a13f784ff67253389f4579a6dbd",
+    "source/0005_grant_bookkeeper_writer.sql": "3d81c90bd344069137efb84c9e8456b9c75737033340dd7f2ae8ddd8c19e01a5",
+    "source/0006_extend_statement_and_transaction_fields.sql": "20da5327d0fc171896588f60c824b83f9ed80139989f89f229103be3b463ec49",
+    "source/0008_statement_identity_and_message_trace.sql": "c6cb4cb9ebbf4174bf6d6a40905a756c499378a0037d0f16f2ae2d33c989bbcc",
+}
+SOURCE_SIGNATURE = (
+    "dba7ccd6d26a54ac708d7c98b43a524327047f8e3480b623a18bf6b536031ccc"
+)
+# Use a fixed search path so PostgreSQL renders object names consistently.
+SIGNATURE_SQL = """
+WITH objects AS (
+    SELECT c.oid, c.relname FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'source' AND c.relkind = 'r'
+      AND c.relname IN ('bookkeeper_messages','bookkeeper_tracker','source_tracker')
+), definitions AS (
+    SELECT concat_ws('|','column',o.relname,a.attnum,a.attname,
+                     format_type(a.atttypid,a.atttypmod),a.attnotnull,
+                     a.attidentity,a.attgenerated,pg_get_expr(d.adbin,d.adrelid)) AS def
+    FROM objects o JOIN pg_attribute a ON a.attrelid=o.oid
+    LEFT JOIN pg_attrdef d ON d.adrelid=o.oid AND d.adnum=a.attnum
+    WHERE a.attnum > 0 AND NOT a.attisdropped
+    UNION ALL
+    SELECT concat_ws('|','constraint',o.relname,c.conname,pg_get_constraintdef(c.oid))
+    FROM objects o JOIN pg_constraint c ON c.conrelid=o.oid
+    UNION ALL
+    SELECT concat_ws('|','index',i.indisvalid,pg_get_indexdef(i.indexrelid))
+    FROM objects o JOIN pg_index i ON i.indrelid=o.oid
+    UNION ALL
+    SELECT concat_ws('|','trigger',t.tgenabled,pg_get_triggerdef(t.oid))
+    FROM objects o JOIN pg_trigger t ON t.tgrelid=o.oid WHERE NOT t.tgisinternal
+    UNION ALL
+    SELECT pg_get_functiondef(p.oid) FROM pg_proc p
+    JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='source' AND p.proname IN ('prepare_statement','guard_source_statement')
+    UNION ALL
+    SELECT concat_ws('|','grant',table_name,privilege_type)
+    FROM information_schema.role_table_grants
+    WHERE table_schema='source' AND grantee='bookkeeper_writer'
+    UNION ALL
+    SELECT concat_ws('|','usage',has_schema_privilege(r.oid,n.oid,'USAGE'),
+                     has_sequence_privilege(r.oid,c.oid,'USAGE'))
+    FROM pg_roles r CROSS JOIN pg_namespace n JOIN pg_class c ON c.relnamespace=n.oid
+    WHERE r.rolname='bookkeeper_writer' AND n.nspname='source'
+      AND c.relname='source_tracker_source_record_id_seq' AND c.relkind='S'
+)
+SELECT encode(sha256(convert_to(string_agg(def,chr(10) ORDER BY def COLLATE "C"),'UTF8')), 'hex')
+FROM definitions
+"""
+
+
+def _parameters(**values):
+    return [
+        {"name": key, "value": {"stringValue": value}}
+        for key, value in values.items()
+    ]
+
+
+def _bootstrap(execute):
+    """Serialize the initial history import and each check/apply transaction."""
+    execute("SELECT 1 FROM pg_catalog.pg_advisory_xact_lock(127892, 1)")
+    exists = execute(
+        "SELECT 1 WHERE pg_catalog.to_regclass('deployment.schema_migrations') IS NOT NULL"
+    )
+    if exists.get("records"):
+        return
+    execute("SET LOCAL search_path TO pg_catalog")
+    signature = execute(SIGNATURE_SQL)["records"][0][0].get("stringValue")
+    if signature != SOURCE_SIGNATURE and execute("""
+        SELECT 1 WHERE to_regclass('source.bookkeeper_active_fingerprint') IS NOT NULL
+    """).get("records"):
+        raise ValueError(
+            "Found untracked statement identity objects with a different "
+            "schema. Verify the existing migrations before deployment."
+        )
+    execute("CREATE SCHEMA IF NOT EXISTS deployment")
+    execute("""
+        CREATE TABLE deployment.schema_migrations (
+            path text PRIMARY KEY,
+            checksum text NOT NULL,
+            recorded_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            revision text,
+            imported boolean NOT NULL DEFAULT false
+        )
+    """)
+    if signature == SOURCE_SIGNATURE:
+        execute(
+            """
+            INSERT INTO deployment.schema_migrations (path, checksum, imported)
+            SELECT key, value, true FROM jsonb_each_text(CAST(:baseline AS jsonb))
+        """,
+            baseline=json.dumps(SOURCE_BASELINE),
+        )
+
+
+def _already_applied(execute, name, checksum):
+    rows = execute(
+        "SELECT checksum FROM deployment.schema_migrations WHERE path = :path",
+        path=name,
+    )["records"]
+    if not rows:
+        return False
+    if rows[0][0]["stringValue"] != checksum:
+        raise ValueError(
+            "Applied migration changed. Restore it and add a new SQL file."
+        )
+    return True
+
+
+class MigrationChecks(Visitor):
+    """Check parsed SQL, including nested CTEs, before starting a transaction.
+
+    This does not inspect procedural bodies, dynamic SQL or data conversions.
+    """
+
+    def visit_TransactionStmt(self, ancestors, node):
+        raise ValueError(
+            "The runner manages transaction control for each file"
+        )
+
+    def visit_DeleteStmt(self, ancestors, node):
+        raise ValueError("Automatic migrations cannot delete rows")
+
+    def visit_TruncateStmt(self, ancestors, node):
+        raise ValueError("Automatic migrations cannot truncate tables")
+
+    def visit_MergeWhenClause(self, ancestors, node):
+        if node.commandType == CmdType.CMD_DELETE:
+            raise ValueError(
+                "Automatic migrations cannot delete rows via MERGE"
+            )
+
+    def visit_DropStmt(self, ancestors, node):
+        if node.behavior == DropBehavior.DROP_CASCADE or node.removeType in {
+            ObjectType.OBJECT_SCHEMA,
+            ObjectType.OBJECT_TABLE,
+            ObjectType.OBJECT_FOREIGN_TABLE,
+            ObjectType.OBJECT_MATVIEW,
+        }:
+            raise ValueError("Automatic migrations cannot drop stored data")
+
+    def visit_AlterTableCmd(self, ancestors, node):
+        if (
+            node.subtype == AlterTableType.AT_DropColumn
+            or node.behavior == DropBehavior.DROP_CASCADE
+        ):
+            raise ValueError(
+                "Automatic migrations cannot drop columns or cascade"
+            )
 
 
 class Aurora:
@@ -64,7 +223,8 @@ class Aurora:
                     raise
                 sleep(5)
 
-    def execute_file(self, path: Path) -> None:
+    def execute_file(self, path: Path, *, revision: str = "") -> bool:
+        """Return True for a new migration and False for an exact replay."""
         path = path.resolve()
         schema = next(
             (name for name in SCHEMAS if path.is_relative_to(SQL_ROOT / name)),
@@ -75,40 +235,47 @@ class Aurora:
                 "File is outside sql/source, sql/ledger, and sql/analytics"
             )
 
+        if path.suffix != ".sql":
+            raise ValueError("Expected a .sql file")
+        name = path.relative_to(SQL_ROOT).as_posix()
+        # read_text normalizes CRLF and LF identically on Windows and Linux.
         sql = path.read_text(encoding="utf-8")
+        checksum = sha256(sql.encode("utf-8")).hexdigest()
         statements = split(sql)
         if not statements:
             raise ValueError("File contains no SQL statements")
-        if any(
-            isinstance(node.stmt, TransactionStmt) for node in parse_sql(sql)
-        ):
-            raise ValueError(
-                "The runner manages transaction control for each file"
-            )
+        MigrationChecks()(parse_sql(sql))
 
         transaction = {**self.auth, "transactionId": self.begin()}
+
+        def execute(statement, **values):
+            return self.client.execute_statement(
+                **transaction,
+                database=self.database,
+                sql=statement,
+                parameters=_parameters(**values),
+            )
+
         try:
-            exists = self.client.execute_statement(
-                **transaction,
-                database=self.database,
-                sql=f"SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = '{schema}'",
-            )
-            if not exists.get("records"):
-                self.client.execute_statement(
-                    **transaction,
-                    database=self.database,
-                    sql=f'CREATE SCHEMA "{schema}"',
-                )
-            self.client.execute_statement(
-                **transaction,
-                database=self.database,
-                sql=f'SET LOCAL search_path TO "{schema}", pg_catalog',
-            )
-            for statement in statements:
-                self.client.execute_statement(
-                    **transaction, database=self.database, sql=statement
+            _bootstrap(execute)
+            skipped = _already_applied(execute, name, checksum)
+            if not skipped:
+                execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+                execute(f'SET LOCAL search_path TO "{schema}", pg_catalog')
+                for statement in statements:
+                    execute(statement)
+                execute(
+                    """
+                    INSERT INTO deployment.schema_migrations
+                        (path, checksum, revision)
+                    VALUES (:path, :checksum, NULLIF(:revision, ''))
+                """,
+                    path=name,
+                    checksum=checksum,
+                    revision=revision,
                 )
             self.client.commit_transaction(**transaction)
+            return not skipped
         except BaseException:
             with suppress(BotoCoreError, ClientError):
                 self.client.rollback_transaction(**transaction)
@@ -136,10 +303,15 @@ def describe_failure(exc: Exception) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--revision", default="", help="Source commit for new migrations."
+    )
+    parser.add_argument(
         "files", type=Path, nargs="+", help="SQL files in execution order."
     )
-    files = parser.parse_args().files
+    args = parser.parse_args()
+    files = args.files
     failures = []
+    skipped = []
     executed = 0
 
     try:
@@ -152,8 +324,10 @@ def main() -> int:
     else:
         for path in files:
             try:
-                aurora.execute_file(path)
-                executed += 1
+                if aurora.execute_file(path, revision=args.revision):
+                    executed += 1
+                else:
+                    skipped.append(str(path))
             except FILE_ERRORS as exc:
                 failures.append(
                     {"file": str(path), "description": describe_failure(exc)}
@@ -162,8 +336,14 @@ def main() -> int:
     print(
         json.dumps(
             {
-                "status": "failed" if failures else "executed",
+                "status": (
+                    "failed"
+                    if failures
+                    else ("executed" if executed else "skipped")
+                ),
                 "executed_count": executed,
+                "skipped_count": len(skipped),
+                "skipped": skipped,
                 "failure_count": len(failures),
                 "failures": failures,
             },

@@ -1,97 +1,49 @@
-"""Encrypted PDF opener used by the extraction service.
-
-Algorithm:
-1. Try opening the PDF without a password first.
-2. If that fails, try ordered password candidates.
-3. Return the first successfully opened document.
-4. If every candidate fails, raise a sanitized password exception.
-"""
+"""Open unencrypted PDFs supplied by the email reader."""
 
 from __future__ import annotations
 
+import logging
 from io import BytesIO
 
 import pdfplumber
-from pdfminer.pdfdocument import PDFPasswordIncorrect
+from pdfminer.pdfdocument import PDFEncryptionError
 from pdfplumber.utils.exceptions import PdfminerException
 
 from book_keeper.statement_readers.exceptions import (
     DocumentReadError,
-    IncorrectPasswordError,
-    MissingPasswordError,
+    EncryptedDocumentError,
 )
 from book_keeper.statement_readers.models.statement_input import StatementInput
-from book_keeper.statement_readers.passwords.password_candidate import (
-    PasswordCandidate,
-)
 from book_keeper.statement_readers.pdf.pdf_document import PdfDocument
+
+# Layout and text extraction can log raw PDF operands long after open().
+# Keep parser logs out of the application log and Python's stderr fallback.
+for _name in ("pdfminer", "pdfplumber"):
+    _parser_logger = logging.getLogger(_name)
+    _parser_logger.addHandler(logging.NullHandler())
+    _parser_logger.propagate = False
 
 
 class PdfDocumentReader:
-    """Opens statement PDFs from bytes with candidate passwords."""
+    """Open each statement once and reject encrypted input before parsing."""
 
-    def open(
-        self,
-        statement_input: StatementInput,
-        password_candidates: list[PasswordCandidate],
-    ) -> PdfDocument:
-        """Open a PDF using the first valid password candidate."""
+    def open(self, statement_input: StatementInput) -> PdfDocument:
+        """Return a document that can be read without unlocking it."""
+        try:
+            pdf = pdfplumber.open(BytesIO(statement_input.content))
+        except Exception as exc:
+            # pdfplumber can wrap the underlying pdfminer error in its args.
+            causes = exc.args if isinstance(exc, PdfminerException) else (exc,)
+            if any(isinstance(cause, PDFEncryptionError) for cause in causes):
+                raise EncryptedDocumentError(
+                    "Expected an unencrypted PDF statement"
+                ) from None
+            raise DocumentReadError("Could not open PDF statement") from exc
 
-        # Try unencrypted PDFs first. This keeps password providers optional for
-        # statements that do not need a password.
-        candidate_sequence: list[PasswordCandidate | None] = [None]
-        candidate_sequence.extend(password_candidates)
-
-        attempted_password = False
-        last_password_error: PDFPasswordIncorrect | None = None
-
-        for candidate in candidate_sequence:
-            password = candidate.secret if candidate else None
-            provider_key = candidate.provider_key if candidate else None
-            attempted_password = attempted_password or bool(password)
-
-            try:
-                pdf = pdfplumber.open(
-                    BytesIO(statement_input.content),
-                    password=password,
-                )
-                return PdfDocument(
-                    pdf=pdf,
-                    password_provider_key=provider_key,
-                )
-            except PDFPasswordIncorrect as exc:
-                last_password_error = exc
-                continue
-            except PdfminerException as exc:
-                # pdfplumber wraps pdfminer's exception in its arguments.
-                # Syntax/decryption support errors are not wrong passwords.
-                password_error = next(
-                    (
-                        arg
-                        for arg in exc.args
-                        if isinstance(arg, PDFPasswordIncorrect)
-                    ),
-                    None,
-                )
-                if password_error is None:
-                    raise DocumentReadError(
-                        "Could not open PDF statement"
-                    ) from exc
-                last_password_error = password_error
-                continue
-            except Exception as exc:
-                raise DocumentReadError(
-                    "Could not open PDF statement"
-                ) from exc
-
-        if attempted_password:
-            raise IncorrectPasswordError(
-                "No supplied password could open the encrypted PDF"
-            ) from last_password_error
-
-        raise MissingPasswordError(
-            "Encrypted PDF requires a password, but no non-empty password "
-            "candidates were supplied. Set STATEMENT_PASSWORDS to the JSON "
-            "password dictionary, or pass passwords= or config_path= to "
-            "extract_transactions()."
-        ) from last_password_error
+        # Some encrypted PDFs permit opening without any credentials.
+        if pdf.doc.encryption is not None:
+            pdf.close()
+            raise EncryptedDocumentError(
+                "Expected an unencrypted PDF statement"
+            )
+        return PdfDocument(pdf=pdf)

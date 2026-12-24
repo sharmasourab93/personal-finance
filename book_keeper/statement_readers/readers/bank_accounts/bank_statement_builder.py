@@ -6,7 +6,11 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, NoReturn
 
-from book_keeper.statement_readers.exceptions import StatementValidationError
+from book_keeper.statement_readers.exceptions import (
+    ClosingBalanceError,
+    RunningBalanceError,
+    StatementValidationError,
+)
 from book_keeper.statement_readers.models.financial_transaction import (
     FinancialTransaction,
 )
@@ -74,7 +78,9 @@ class BankStatementBuilder:
         ):
             self._fail("expected exactly one positive debit or credit")
         if self._balance - debit + credit != balance:
-            self._fail(f"running balance mismatch on page {page_number}")
+            raise RunningBalanceError(
+                f"Bank running balance mismatch on page {page_number}"
+            )
         effective_date = value_date or transaction_date
         if (
             self._period
@@ -126,8 +132,10 @@ class BankStatementBuilder:
     ) -> StatementResult:
         """Reconcile closing balance and any independently printed summaries."""
 
-        if self._opening is None or self._balance != closing_balance:
-            self._fail("closing balance mismatch or missing opening balance")
+        if self._opening is None:
+            self._fail("missing opening balance")
+        if self._balance != closing_balance:
+            raise ClosingBalanceError("Bank closing balance mismatch")
         actual_debit = sum(
             (t.amount for t in self._transactions if t.direction == "debit"),
             Decimal(0),
@@ -163,6 +171,13 @@ class BankStatementBuilder:
             "running_balances_validated": len(self._transactions),
             "validated_empty": not self._transactions,
         }
+        # Only printed figures can independently verify the stored rows.
+        if debit_total is not None:
+            metadata["reported_debit_total"] = str(debit_total)
+        if credit_total is not None:
+            metadata["reported_credit_total"] = str(credit_total)
+        if debit_count is not None and credit_count is not None:
+            metadata["reported_transaction_count"] = debit_count + credit_count
         if self._period:
             metadata["statement_period"] = [
                 d.isoformat() for d in self._period

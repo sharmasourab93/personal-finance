@@ -124,13 +124,22 @@ def ruled_bank_rows(
     if len(cells) != 6 or any(cell is None for cell in cells):
         raise ExtractionError("Unsupported bank table columns")
     left, _, right, header_bottom = cells[0]
-    anchors = [
-        word
-        for word in page.extract_words(x_tolerance=1, y_tolerance=1)
-        if left <= word["x0"] < right
-        and word["top"] > header_bottom
-        and re.fullmatch(r"\d{2}-\d{2}-\d{4}", word["text"])
-    ]
+    # ICICI references can touch the date. Find a row from the date prefix
+    # only if the word crosses the column boundary. Read both cells below
+    # from their original bounds so a joined reference never becomes a date.
+    anchors = []
+    for word in page.extract_words(x_tolerance=1, y_tolerance=1):
+        if not left <= word["x0"] < right or word["top"] <= header_bottom:
+            continue
+        date_prefix = re.match(r"\d{2}-\d{2}-\d{4}", word["text"])
+        if not date_prefix:
+            continue
+        joined = date_prefix.end() < len(word["text"])
+        if joined and (
+            narration_header != "PARTICULARS" or word["x1"] <= right
+        ):
+            continue
+        anchors.append((word, date_prefix[0] if joined else None))
     edges = sorted(
         {
             edge["top"]
@@ -139,7 +148,7 @@ def ruled_bank_rows(
         }
     )
     rows = []
-    for anchor in anchors:
+    for anchor, joined_date in anchors:
         center = (anchor["top"] + anchor["bottom"]) / 2
         before = [edge for edge in edges if edge < center]
         after = [edge for edge in edges if edge > center]
@@ -150,10 +159,11 @@ def ruled_bank_rows(
         # BOB omits the bottom rule of the final unshaded transaction row.
         if bottom - center > 40:
             bottom = anchor["bottom"] + 12
-        rows.append(
-            [
-                column_text(page, cell[0] + 0.5, top, cell[2] - 0.5, bottom)
-                for cell in cells
-            ]
-        )
+        row = [
+            column_text(page, cell[0] + 0.5, top, cell[2] - 0.5, bottom)
+            for cell in cells
+        ]
+        if joined_date and row[0].strip() != joined_date:
+            raise ExtractionError("Ambiguous ICICI date and reference cells")
+        rows.append(row)
     return rows

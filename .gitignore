@@ -1,6 +1,7 @@
 # Local financial documents and password configuration.
 /financial_data/
 */config.json
+/book_keeper/statement_readers/config.json
 /email_reader/email_labels.seed.json
 client_secret_*.apps.googleusercontent.com.json
 /email_reader/gmail/config*

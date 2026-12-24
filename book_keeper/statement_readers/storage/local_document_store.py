@@ -27,9 +27,11 @@ class LocalDocumentStore:
         # Windows absolute paths can look like "G:/..." after normalization.
         return len(location) > 1 and location[1] == ":"
 
-    def read(self, location: str) -> StatementInput:
+    def read(self, location: str, *, version_id: str | None = None) -> StatementInput:
         """Read the local file into a statement input."""
 
+        if version_id is not None:
+            raise DocumentReadError("Object versions require S3 storage")
         path = Path(location)
         if not path.exists():
             raise DocumentNotFoundError(

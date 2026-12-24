@@ -3,9 +3,9 @@
 Algorithm:
 1. Detect ICICI credit card statements from text and filename markers.
 2. Extract metadata text after removing the custom visible amount font layer.
-3. Decode visible amount glyphs from the ICICI ``VartaSet2`` font.
-4. Align decoded visible amounts with parsed transaction metadata rows.
-5. Validate reward points against the statement summary when available.
+3. Separate first-page postings from the spending chart when applicable.
+4. Align printed amounts (plain or custom glyphs) with transaction rows.
+5. Reconcile statement totals and check reward points.
 """
 
 from __future__ import annotations
@@ -57,19 +57,12 @@ class IciciCreditCardReader:
         r"(?:\s+(?P<credit>CR))?$"
     )
     _card_pattern = re.compile(r"^\d{4}X+\d{4}$")
-    _visible_amount_translation = str.maketrans(
-        {
-            "Q": "0",
-            "H": "1",
-            "I": "2",
-            "J": "3",
-            "K": "4",
-            "L": "5",
-            "M": "6",
-            "N": "7",
-            "O": "8",
-            "P": "9",
-        }
+    _translations = {
+        "VartaSet2": str.maketrans("QHIJKLMNOP", "0123456789"),
+        "VartaSet3": str.maketrans("ARSTUVWXYZ", "0123456789"),
+    }
+    _summary_header = (
+        "Previous Balance Purchases / Charges Cash Advances Payments / Credits"
     )
 
     @property
@@ -96,24 +89,51 @@ class IciciCreditCardReader:
     def read(self, context: StatementContext) -> StatementResult:
         """Extract canonical transactions from the ICICI statement."""
 
-        all_text = "\n".join(
-            self._metadata_text(page)
-            for page in context.pdf_document.pdf.pages
-        )
+        pages = context.pdf_document.pdf.pages
+        texts = [self._metadata_text(page) for page in pages]
+        all_text = "\n".join(texts)
         account_identifier = first_match(
             r"^(6529X+\d{4})_",
             context.statement_input.file_name,
         ) or first_match(r"\b(6529X+\d{4})\b", all_text)
 
+        # VartaSet2 repeats the cover preview on the following pages. In the
+        # other two layouts the cover contains the first real postings.
+        split_table = bool(
+            re.search(r"SPENDS [^\n]*Date SerNo\.", texts[0])
+        ) and not any(c.get("fontname") == "VartaSet2" for c in pages[0].chars)
+        tables = list(pages)
+        totals = {}
+        if split_table:
+            totals = self._printed_totals(pages[0], texts[0])
+            # The right column starts after the chart. Stop above the
+            # payment instructions and exclude the summary amounts above.
+            tables[0] = pages[0].crop((200, 365, 590, 625))
+            texts[0] = self._metadata_text(tables[0])
+            if not self._is_primary_transaction_page(texts[0]):
+                raise ExtractionError(
+                    "Missing ICICI first-page transaction table"
+                )
+
         transactions = self._extract_transactions(
             context=context,
             account_identifier=account_identifier,
+            tables=tables,
+            texts=texts,
+            split_table=split_table,
         )
         rewards_summary = self._parse_rewards(all_text)
-
-        # Reward totals are available in this ICICI format, so mismatches are
-        # treated as unsafe extraction instead of a warning.
-        self._validate_rewards(transactions, rewards_summary)
+        for direction in ("debit", "credit"):
+            key = f"reported_{direction}_total"
+            if key in totals and sum(
+                t.amount for t in transactions if t.direction == direction
+            ) != parse_money(totals[key]):
+                raise StatementValidationError(
+                    "ICICI transaction totals mismatch"
+                )
+        self._validate_rewards(
+            transactions, rewards_summary, tables if totals else None
+        )
 
         return StatementResult(
             reader_key=self.reader_key,
@@ -122,28 +142,64 @@ class IciciCreditCardReader:
             source_uri=context.statement_input.source_uri,
             account_identifier=account_identifier,
             transactions=transactions,
-            metadata={"rewards_summary": rewards_summary},
+            metadata={"rewards_summary": rewards_summary, **totals},
         )
+
+    def _printed_totals(
+        self, page: pdfplumber.page.Page, text: str
+    ) -> dict[str, str]:
+        """Use the visible summary layer when the bank overlays the figures."""
+        _, header, tail = text.partition(self._summary_header)
+        if not header or not tail.strip():
+            raise ExtractionError("Missing ICICI account summary")
+        line = tail.strip().splitlines()[0].replace("\x60", "")
+        if any(c.get("fontname") == "VartaSet3_SemiBold" for c in page.chars):
+            summary = page.filter(
+                lambda c: c.get("fontname") == "VartaSet3_SemiBold"
+                and 275 < c["top"] < 310
+            )
+            line = summary.extract_text(
+                x_tolerance=1, y_tolerance=3
+            ).translate(self._translations["VartaSet3"])
+        cells = line.split()
+        if len(cells) != 4 or not all(
+            re.fullmatch(r"[\d,]+\.\d{2}", cell) for cell in cells
+        ):
+            raise ExtractionError("Invalid ICICI account summary")
+        _, purchases, cash, payments = map(parse_money, cells)
+        return {
+            "reported_debit_total": str(purchases + cash),
+            "reported_credit_total": str(payments),
+        }
 
     def _extract_transactions(
         self,
         context: StatementContext,
         account_identifier: str | None,
+        tables: list[pdfplumber.page.Page],
+        texts: list[str],
+        split_table: bool,
     ) -> list[FinancialTransaction]:
         """Extract all ICICI transaction rows across transaction pages."""
 
         rows: list[dict[str, Any]] = []
         active_card_number = account_identifier
-        sequence = 0
 
-        for page_number, page in enumerate(
-            context.pdf_document.pdf.pages, start=1
-        ):
-            text = self._metadata_text(page)
+        for page_number, (page, text) in enumerate(zip(tables, texts), 1):
             if not self._is_primary_transaction_page(text):
                 continue
 
             visible_amounts = self._visible_amounts(page)
+            plain = split_table and not any(
+                c.get("fontname", "").startswith("Varta") for c in page.chars
+            )
+            if plain:
+                visible_amounts = [
+                    w["text"]
+                    for w in page.extract_words(x_tolerance=1, y_tolerance=3)
+                    if w["x0"] > 500
+                    and re.fullmatch(r"[\d,]+\.\d{2}", w["text"])
+                ]
             amount_index = 0
             in_transaction_section = False
             last_row: dict[str, Any] | None = None
@@ -178,8 +234,9 @@ class IciciCreditCardReader:
                         )
 
                     amount_text = visible_amounts[amount_index]
+                    if plain and amount_text != match["hidden_amount"]:
+                        raise ExtractionError("Misaligned ICICI amount column")
                     amount_index += 1
-                    sequence += 1
 
                     row = self._build_row(
                         context=context,
@@ -187,12 +244,13 @@ class IciciCreditCardReader:
                         account_identifier=active_card_number,
                         amount_text=amount_text,
                         page_number=page_number,
-                        sequence=sequence,
                     )
                     rows.append(row)
                     last_row = row
                     continue
 
+                if re.match(r"^\d{2}/\d{2}/\d{4}\b", line):
+                    raise ExtractionError("Unrecognized ICICI transaction row")
                 if (
                     last_row is not None
                     and self._looks_like_description_continuation(line)
@@ -207,9 +265,9 @@ class IciciCreditCardReader:
                     f"{len(visible_amounts)} visible amounts on page {page_number}"
                 )
 
-        return [
-            self._row_to_transaction(row) for row in self._dedupe_rows(rows)
-        ]
+        # Each printed row has its own amount. Purchases and reversals can
+        # share a serial number, and identical charges can occur twice.
+        return [self._row_to_transaction(row) for row in rows]
 
     def _build_row(
         self,
@@ -218,7 +276,6 @@ class IciciCreditCardReader:
         account_identifier: str | None,
         amount_text: str,
         page_number: int,
-        sequence: int,
     ) -> dict[str, Any]:
         """Build an intermediate ICICI transaction row."""
 
@@ -236,7 +293,6 @@ class IciciCreditCardReader:
             "reward_points": int(match.group("reward_points")),
             "reference_number": match.group("serial_number"),
             "page_number": page_number,
-            "sequence": sequence,
         }
 
     def _row_to_transaction(self, row: dict[str, Any]) -> FinancialTransaction:
@@ -259,17 +315,22 @@ class IciciCreditCardReader:
             metadata={"page_number": row["page_number"]},
         )
 
-    def _metadata_text(self, page: pdfplumber.page.Page) -> str:
-        """Return ICICI text after removing visible amount glyphs."""
+    @staticmethod
+    def _metadata_page(page: pdfplumber.page.Page) -> pdfplumber.page.Page:
+        """Isolate the text layer before reading lines or positioned cells."""
 
         # ICICI overlays visible amount glyphs with a custom font. Removing that
         # layer gives stable date, serial, description, and reward-point text.
         filtered = page.filter(
             lambda obj: obj.get("object_type") != "char"
-            or obj.get("fontname") != "VartaSet2"
+            or not obj.get("fontname", "").startswith("VartaSet")
         )
+        return filtered.dedupe_chars(tolerance=1)
+
+    def _metadata_text(self, page: pdfplumber.page.Page) -> str:
+        """Return ICICI text after removing visible amount glyphs."""
         return (
-            filtered.dedupe_chars(tolerance=1).extract_text(
+            self._metadata_page(page).extract_text(
                 x_tolerance=1, y_tolerance=3
             )
             or ""
@@ -282,7 +343,7 @@ class IciciCreditCardReader:
         chars = [
             char
             for char in page.chars
-            if char.get("fontname") == "VartaSet2" and char["x0"] > 500
+            if char.get("fontname") in self._translations and char["x0"] > 500
         ]
 
         # Group visible amount glyphs by row using close vertical coordinates.
@@ -300,14 +361,15 @@ class IciciCreditCardReader:
                 char["text"]
                 for char in sorted(group["chars"], key=lambda item: item["x0"])
             )
-            amount_texts.append(self._decode_visible_amount(encoded))
+            fonts = {c["fontname"] for c in group["chars"]}
+            if len(fonts) != 1:
+                raise ExtractionError("Mixed ICICI amount fonts")
+            amount = encoded.translate(self._translations[fonts.pop()])
+            if not re.fullmatch(r"[\d,]+\.\d{2}", amount):
+                raise ExtractionError("Invalid ICICI amount glyphs")
+            amount_texts.append(amount)
 
         return amount_texts
-
-    def _decode_visible_amount(self, value: str) -> str:
-        """Translate ICICI custom glyph text into visible digits."""
-
-        return value.translate(self._visible_amount_translation)
 
     def _parse_rewards(self, text: str) -> dict[str, int]:
         """Parse ICICI statement-level reward metadata."""
@@ -331,6 +393,7 @@ class IciciCreditCardReader:
         self,
         transactions: list[FinancialTransaction],
         rewards_summary: dict[str, int],
+        reconciled_tables: list[pdfplumber.page.Page] | None = None,
     ) -> None:
         """Validate row-level reward points against the statement summary."""
 
@@ -341,42 +404,45 @@ class IciciCreditCardReader:
         actual = sum(
             transaction.reward_points or 0 for transaction in transactions
         )
-        if actual != expected:
-            raise StatementValidationError(
-                "ICICI reward point total mismatch: "
-                f"expected {expected}, extracted {actual}"
-            )
-
-    def _dedupe_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Deduplicate preview and repeated rows by reference number."""
-
-        by_reference: dict[str, dict[str, Any]] = {}
-
-        for row in rows:
-            reference_number = row["reference_number"]
-            existing = by_reference.get(reference_number)
-            if existing is None:
-                by_reference[reference_number] = row
+        if actual == expected:
+            return
+        if not reconciled_tables or actual > expected:
+            raise StatementValidationError("ICICI reward point total mismatch")
+        # A statement can report additional points without a matching posting.
+        # Require independently positioned cells for every row on every page.
+        for number, page in enumerate(reconciled_tables, 1):
+            points = [
+                t.reward_points
+                for t in transactions
+                if t.metadata["page_number"] == number
+            ]
+            if not points:
                 continue
-
-            # Keep the row with richer description text when duplicates appear.
-            if len(row["description"]) >= len(existing["description"]):
-                by_reference[reference_number] = row
-
-        return sorted(
-            by_reference.values(),
-            key=lambda row: int(row["sequence"]),
-        )
+            left, right = (451, 461) if number == 1 else (402, 415)
+            printed = [
+                int(w["text"])
+                for w in self._metadata_page(page).extract_words(
+                    x_tolerance=1, y_tolerance=3
+                )
+                if left <= w["x1"] <= right
+                and re.fullmatch(r"-?\d+", w["text"])
+            ]
+            if printed != points:
+                raise StatementValidationError("ICICI reward column mismatch")
+        rewards_summary["transaction_points"] = actual
+        rewards_summary["unallocated_points"] = expected - actual
 
     def _is_primary_transaction_page(self, text: str) -> bool:
-        """Return whether a page begins with the transaction table header."""
+        """Allow pagination above the table but exclude summary previews."""
 
-        lines = [
-            clean_spaces(line)
-            for line in text.splitlines()
-            if clean_spaces(line)
-        ]
-        return bool(lines) and lines[0].startswith("Date SerNo.")
+        for line in text.splitlines():
+            line = clean_spaces(line)
+            if not line or re.fullmatch(
+                r"(?:Page )?\d+(?:\s*(?:of|/)\s*\d+)?", line, re.IGNORECASE
+            ):
+                continue
+            return line.startswith("Date SerNo.")
+        return False
 
     def _is_section_end(self, line: str) -> bool:
         """Return whether a line marks the end of transaction rows."""
