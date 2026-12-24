@@ -8,7 +8,7 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
-### Project documentation (#14)
+### Project documentation (#14, 2026-12-25)
 
 #### Added
 
