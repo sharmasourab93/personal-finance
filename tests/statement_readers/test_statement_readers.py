@@ -38,8 +38,10 @@ def context_for(
     page.extract_words.return_value = words or []
     page.filter.return_value = page
     page.dedupe_chars.return_value = page
+    pdf = Mock(pages=[page])
+    pdf.doc.encryption = None
     return StatementContext(
-        StatementInput("renamed.pdf", b""), Mock(pdf=Mock(pages=[page]))
+        StatementInput("renamed.pdf", b""), Mock(pdf=pdf)
     )
 
 

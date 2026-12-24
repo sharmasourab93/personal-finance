@@ -57,7 +57,7 @@ class S3StatementReadingTests(TestCase):
             "book_keeper.statement_readers.pdf.pdf_document_reader.pdfplumber.open",
             return_value=pdf,
         ) as opened:
-            output = extract_transactions([self.location], passwords={})
+            output = extract_transactions([self.location])
 
         self.client.get_object.assert_called_once_with(
             Bucket=self.bucket, Key=self.key
@@ -83,14 +83,14 @@ class S3StatementReadingTests(TestCase):
                     {"Error": {"Code": code}}, "GetObject"
                 )
                 with self.assertRaises(DocumentNotFoundError):
-                    extract_transactions([self.location], passwords={})
+                    extract_transactions([self.location])
 
     def test_access_denied_raises_document_read_error(self) -> None:
         self.client.get_object.side_effect = ClientError(
             {"Error": {"Code": "AccessDenied"}}, "GetObject"
         )
         with self.assertRaises(DocumentReadError):
-            extract_transactions([self.location], passwords={})
+            extract_transactions([self.location])
 
     def test_invalid_s3_locations_are_rejected_before_aws_access(self) -> None:
         for location in ("s3:///statement.pdf", "s3://synthetic-statements"):
@@ -105,7 +105,7 @@ class S3StatementReadingTests(TestCase):
             "book_keeper.statement_readers.pdf.pdf_document_reader.pdfplumber.open"
         ) as opened:
             with self.assertRaisesRegex(DocumentReadError, "empty"):
-                extract_transactions([self.location], passwords={})
+                extract_transactions([self.location])
         opened.assert_not_called()
 
     def test_unsupported_s3_statement_fails_and_closes_pdf(self) -> None:
@@ -115,5 +115,5 @@ class S3StatementReadingTests(TestCase):
             return_value=pdf,
         ):
             with self.assertRaises(UnsupportedStatementError):
-                extract_transactions([self.location], passwords={})
+                extract_transactions([self.location])
         pdf.close.assert_called_once()

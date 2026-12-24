@@ -1,6 +1,7 @@
 """Opt-in integration checks against private PDFs, with sanitized assertions.
 
 Run from the repo root: python -m tests.statement_readers.test_private_statements
+Set STATEMENT_PASSWORDS to the Email Reader JSON for encrypted fixtures.
 No private PDF bytes, passwords, balances, or transaction text are stored here.
 """
 
@@ -19,25 +20,35 @@ from book_keeper.statement_readers.api import (
     build_default_service,
     extract_transactions,
 )
-from book_keeper.statement_readers.exceptions import MissingPasswordError
 from book_keeper.statement_readers.models.statement_context import (
     StatementContext,
 )
 from book_keeper.statement_readers.models.statement_input import StatementInput
-from book_keeper.statement_readers.passwords.environment_password_provider import (
-    EnvironmentPasswordProvider,
-)
-from book_keeper.statement_readers.passwords.password_request import (
-    PasswordRequest,
-)
 from book_keeper.statement_readers.pdf.pdf_document_reader import (
     PdfDocumentReader,
 )
 
+from email_reader.core.errors import PdfProcessingError
+from email_reader.file_processor.pdf_processor import PdfProcessor
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-PRIVATE_CONFIG_PATH = (
-    REPOSITORY_ROOT / "book_keeper" / "statement_readers" / "config.json"
-)
+
+
+def unlocked_bytes(path):
+    """Only Email Reader handles private fixture credentials, in memory."""
+    processor = PdfProcessor()
+    data = path.read_bytes()
+    if not processor.is_encrypted(data):
+        return data
+    passwords = json.loads(os.environ.get("STATEMENT_PASSWORDS", "{}"))
+    for password in dict.fromkeys(passwords.values()):
+        try:
+            return processor.unlock_pdf(data, password)
+        except PdfProcessingError as exc:
+            if exc.code != "pdf_password_invalid":
+                raise
+    raise AssertionError("No matching private fixture credential")
+
 
 if __name__ == "__main__":
     os.environ["PERSONAL_FINANCE_PRIVATE_TESTS"] = "1"
@@ -64,19 +75,7 @@ class PrivateStatementTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        # Local fixture setup emulates deployment: only this test harness reads
-        # the file, and the module receives its unchanged dictionary as JSON.
-        if "STATEMENT_PASSWORDS" not in os.environ:
-            environment = patch.dict(
-                os.environ,
-                {
-                    "STATEMENT_PASSWORDS": PRIVATE_CONFIG_PATH.read_text(
-                        encoding="utf-8"
-                    ),
-                },
-            )
-            environment.start()
-            cls.addClassCleanup(environment.stop)
+        cls.unlocked = {}
         cls.paths = {
             p.parent.name: p
             for p in (REPOSITORY_ROOT / "financial_data").rglob("*.pdf")
@@ -89,15 +88,9 @@ class PrivateStatementTests(unittest.TestCase):
             if name not in EXPECTED:
                 continue
             try:
-                statement = StatementInput("renamed.pdf", path.read_bytes())
-                candidates = (
-                    EnvironmentPasswordProvider().get_password_candidates(
-                        PasswordRequest(statement)
-                    )
-                )
-                with PdfDocumentReader().open(
-                    statement, candidates
-                ) as document:
+                cls.unlocked[path] = unlocked_bytes(path)
+                statement = StatementInput("renamed.pdf", cls.unlocked[path])
+                with PdfDocumentReader().open(statement) as document:
                     context = StatementContext(statement, document)
                     reader = service._reader_registry.resolve(context)
                     cls.results[name] = reader.read(context)
@@ -395,13 +388,10 @@ class PrivateStatementTests(unittest.TestCase):
             str(self.paths[name]) for name in EXPECTED if name in self.paths
         ]
         try:
-            # Lambda has no local config; all password lookups must use env.
             with patch.object(
-                Path,
-                "read_text",
-                side_effect=AssertionError(
-                    "Module attempted to read a text configuration file"
-                ),
+                Path, "read_bytes", lambda path: self.unlocked[path]
+            ), patch.object(
+                Path, "read_text", side_effect=AssertionError("Config read")
             ):
                 output = extract_transactions(paths)
         except Exception as exc:
@@ -420,21 +410,12 @@ class PrivateStatementTests(unittest.TestCase):
                 )
         json.dumps(output, allow_nan=False)
 
-    def test_local_bob_requires_configuration_and_explicit_file_succeeds(
-        self,
-    ) -> None:
-        """Reproduce bare local invocation without assuming env from test setup."""
-
-        locations = [str(self.paths["BOB"])]
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(
-                MissingPasswordError, "STATEMENT_PASSWORDS"
-            ):
-                extract_transactions(locations)
-            result = extract_transactions(
-                locations,
-                config_path=PRIVATE_CONFIG_PATH,
-            )
+    def test_local_bob_without_password_configuration(self) -> None:
+        path = self.paths["BOB"]
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            Path, "read_bytes", return_value=self.unlocked[path]
+        ):
+            result = extract_transactions([str(path)])
         self.assertEqual(len(result["bob_bank_account"]), EXPECTED["BOB"][1])
 
 
