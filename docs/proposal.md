@@ -54,7 +54,7 @@ link the transfer, trade and fees without counting each as separate spending.
 
 ## Current ingestion path and gaps
 
-1. [Email discovery](../email_reader/email_discovery.py) reads the watched
+1. [Email discovery](../personal_finance/email_reader/email_discovery.py) reads the watched
    DynamoDB `EmailLabels` for the connection, optionally scoped to one label.
    `has_attachment: true` filters for PDFs. **False or omitted includes all
    eligible emails**, including those with attachments. The PDF and general
@@ -64,7 +64,7 @@ link the transfer, trade and fees without counting each as separate spending.
    enqueues extraction in SQS. The same Lambda consumes that queue.
    Registering a second label or rediscovering an existing email does not
    create another insert.
-3. [Email extraction](../email_reader/email_extraction.py) exports attachment-free
+3. [Email extraction](../personal_finance/email_reader/email_extraction.py) exports attachment-free
    email bodies and metadata to
    `<s3_prefix>/transactions/YYYY/MMM/<message-key>.json`. For messages with
    attachments it processes eligible PDFs instead. A useful body can therefore
@@ -72,13 +72,13 @@ link the transfer, trade and fees without counting each as separate spending.
    export date. Use the event time from the message for matching.
 4. [S3 notifications](../infra/cfn/s3.yml) currently select statement PDFs.
    SNS forwards matching events to the [BookKeeper SQS queue](../infra/cfn/sqs.yml).
-   The [statement extraction service](../book_keeper/statement_readers/statement_extraction_service.py)
+   The [statement extraction service](../personal_finance/book_keeper/statement_readers/statement_extraction_service.py)
    accepts PDFs only. Enabling general discovery alone will not ingest JSON
    into Aurora.
 5. BookKeeper records deliveries in `source.bookkeeper_messages`, document
    revisions in `source.bookkeeper_tracker` and confirmed postings in
    `source.source_tracker`. Preserve the duplicate protections in
-   [migration 0008](../data-auto-deploy/sql/source/0008_statement_identity_and_message_trace.sql).
+   [migration 0008](../personal_finance/data-auto-deploy/sql/source/0008_statement_identity_and_message_trace.sql).
    Keep `(statement_uuid, source_row_locator)` unique. A transaction hash
    can legitimately repeat within a statement.
 
@@ -99,7 +99,7 @@ link the transfer, trade and fees without counting each as separate spending.
   output independently so retries cannot suppress or duplicate the other.
   Plan a targeted replay for eligible existing registrations, including
   finalized `NO_PDF` records. Do not clear the table or reset all checkpoints.
-- Keep passwords and label-specific S3 routes in SSM. Only `email_reader/`
+- Keep passwords and label-specific S3 routes in SSM. Only `personal_finance/email_reader/`
   unlocks PDFs. Body-only routes should require no PDF password.
 
 ### 2B.3 — Route new document types
@@ -113,12 +113,12 @@ Test the existing PDF path and each new path independently.
 ### 2B.4–2B.5 — Parse and store investment activity
 
 Add provider and document readers under
-`book_keeper/statement_readers/readers/investments/` and register them in
-[the reader registry](../book_keeper/statement_readers/api.py). Support CSV
+`personal_finance/book_keeper/statement_readers/readers/investments/` and register them in
+[the reader registry](../personal_finance/book_keeper/statement_readers/api.py). Support CSV
 or spreadsheet inputs where the inventory justifies them. Keep holdings
 snapshots separate from posted transactions.
 
-The [transaction model](../book_keeper/statement_readers/models/financial_transaction.py)
+The [transaction model](../personal_finance/book_keeper/statement_readers/models/financial_transaction.py)
 already supports `asset_name`, `isin`, `units` and `nav`. Evaluate nullable,
 queryable source fields for these and for instrument type, ticker, trade
 action, unit price, brokerage, taxes, trade ID, order ID, settlement date,
@@ -134,8 +134,8 @@ identities continue to match on replay.
 
 ### 2C.1 — Parse alerts
 
-Add `book_keeper/notification_readers/` for bank, card and investment email
-content. Keep [notifications.py](../book_keeper/notifications.py) responsible
+Add `personal_finance/book_keeper/notification_readers/` for bank, card and investment email
+content. Keep [notifications.py](../personal_finance/book_keeper/notifications.py) responsible
 for AWS envelopes. Validate issuer and message type. Exclude OTPs, marketing,
 payment reminders and unsuccessful attempts from provisional spending.
 
