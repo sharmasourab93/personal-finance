@@ -49,6 +49,13 @@ jobs:
         with:
           python-version: "3.14"
 
+      - name: Build Linux Lambda and dependency layer ZIPs
+        shell: bash
+        run: bash .github/scripts/build-lambda.sh
+
+      - name: Verify isolated handler and dependency layer
+        run: python -I -S .github/scripts/check-lambda-package.py book-keeper
+
       - name: Configure deployment role
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -60,10 +67,6 @@ jobs:
           role-duration-seconds: 3600
           role-skip-session-tagging: true
           mask-aws-account-id: true
-
-      - name: Build Linux Lambda and dependency layer ZIPs
-        shell: bash
-        run: bash .github/scripts/build-lambda.sh
 
       - name: Upload ZIPs and prepare deployment parameters
         id: package

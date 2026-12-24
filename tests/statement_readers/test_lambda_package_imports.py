@@ -8,11 +8,14 @@ from pathlib import Path
 from unittest import TestCase
 from zipfile import ZipFile
 
+SOURCE_ROOT = (
+    Path(__file__).resolve().parents[2] / "personal_finance/book_keeper"
+)
+
 
 class LambdaPackageImportTests(TestCase):
     def test_lambda_sources_parse_on_python_313(self) -> None:
-        source_root = Path(__file__).resolve().parents[2] / "book_keeper"
-        for path in source_root.rglob("*.py"):
+        for path in SOURCE_ROOT.rglob("*.py"):
             ast.parse(
                 path.read_text(encoding="utf-8-sig"),
                 filename=str(path),
@@ -22,8 +25,7 @@ class LambdaPackageImportTests(TestCase):
     def check_layout(self, *, flattened: bool) -> None:
         """Build a source-only ZIP and import it in a fresh isolated process."""
 
-        source_root = Path(__file__).resolve().parents[2] / "book_keeper"
-        sources = sorted(source_root.rglob("*.py"))
+        sources = sorted(SOURCE_ROOT.rglob("*.py"))
         module_name = (
             "lambda_handler" if flattened else "book_keeper.lambda_handler"
         )
@@ -72,7 +74,7 @@ print('deployment imports and handler OK')
             extracted_root = temporary_root / "task"
             with ZipFile(archive_path, "w") as archive:
                 for source in sources:
-                    relative = source.relative_to(source_root)
+                    relative = source.relative_to(SOURCE_ROOT)
                     destination = (
                         relative
                         if flattened

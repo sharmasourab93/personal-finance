@@ -12,7 +12,10 @@ from botocore.exceptions import ClientError, ReadTimeoutError
 
 from book_keeper.database_writer import aurora_client
 
-_ENTRY = Path(__file__).resolve().parents[2] / "book_keeper/lambda_handler.py"
+_ENTRY = (
+    Path(__file__).resolve().parents[2]
+    / "personal_finance/book_keeper/lambda_handler.py"
+)
 _CONFIG = json.dumps(
     dict(
         region="ap-south-1",

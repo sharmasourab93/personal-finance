@@ -9,7 +9,7 @@ mkdir -p "$CODE_DIR/email_reader" "$LAYER_DIR/python"
 python -m pip install --disable-pip-version-check --quiet --no-compile --only-binary=:all: \
   --implementation cp --python-version 3.14 \
   --platform manylinux_2_34_x86_64 --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 \
-  --target "$LAYER_DIR/python" -r email_reader/requirements.txt \
+  --target "$LAYER_DIR/python" -r personal_finance/email_reader/requirements.txt \
   >"$RUNNER_TEMP/email-reader-build.log" 2>&1 || {
     echo "::error::Linux dependency installation failed. No artifact will be deployed."
     exit 1
@@ -17,7 +17,7 @@ python -m pip install --disable-pip-version-check --quiet --no-compile --only-bi
 
 # Keep the package at the ZIP root and copy discovery and extraction runtime files.
 (
-  cd email_reader
+  cd personal_finance/email_reader
   find __init__.py lambda_handler.py execution_context.py email_discovery.py email_extraction.py extraction_queue.py \
     core dynamodb file_processor gmail s3 \
     -type d \( -name __pycache__ -o -name tests \) -prune \

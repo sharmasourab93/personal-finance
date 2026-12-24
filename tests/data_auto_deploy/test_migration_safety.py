@@ -5,7 +5,7 @@ import json
 import sys
 from contextlib import redirect_stdout
 from hashlib import sha256
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
@@ -13,10 +13,17 @@ from unittest.mock import Mock, patch
 
 if find_spec("pglast") is None:
     raise SkipTest(
-        "Install data-auto-deploy/requirements.txt to run SQL checks"
+        "Install the schema-test dependency group to run SQL checks"
     )
 
-import deploy
+# The hyphenated deployment directory is a standalone CLI, not a package.
+_RUNNER = (
+    Path(__file__).resolve().parents[2]
+    / "personal_finance/data-auto-deploy/deploy.py"
+)
+_SPEC = spec_from_file_location("deploy", _RUNNER)
+deploy = module_from_spec(_SPEC)
+_SPEC.loader.exec_module(deploy)
 
 
 class MigrationSafetyTests(TestCase):

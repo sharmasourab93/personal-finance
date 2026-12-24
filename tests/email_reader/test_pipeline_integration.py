@@ -127,6 +127,7 @@ def lambda_handler(aws_clients, monkeypatch):
     levels = {name: logging.getLogger(name).level for name in logger_names}
     handler_path = (
         Path(__file__).resolve().parents[2]
+        / "personal_finance"
         / "email_reader"
         / "lambda_handler.py"
     )

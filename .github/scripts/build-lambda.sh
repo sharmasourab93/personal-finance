@@ -8,14 +8,14 @@ mkdir -p "$CODE_DIR" "$LAYER_DIR/python"
 python -m pip install --disable-pip-version-check --quiet --no-compile --only-binary=:all: \
   --implementation cp --python-version 3.14 \
   --platform manylinux_2_34_x86_64 --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 \
-  --target "$LAYER_DIR/python" -r book_keeper/requirements.txt \
+  --target "$LAYER_DIR/python" -r personal_finance/book_keeper/requirements.txt \
   >"$RUNNER_TEMP/lambda-build.log" 2>&1 || {
     echo "::error::Linux dependency installation failed. No artifact will be deployed."
     exit 1
   }
 # Copy application Python files only; config files and PDFs stay out of the ZIP.
 (
-  cd book_keeper
+  cd personal_finance/book_keeper
   find . -type d \( -name tests -o -name __pycache__ -o -name .venv -o -name venv -o -name .git \) -prune \
     -o -type f -name '*.py' -exec cp --parents -t "$CODE_DIR/" -- {} +
 )

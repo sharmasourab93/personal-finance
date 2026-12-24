@@ -8,9 +8,16 @@ client_secret_*.apps.googleusercontent.com.json
 /email_reader/gmail/.oauth-*.tmp
 /email_reader/gmail/authorize.py
 /email_reader/gmail/local.py
+/personal_finance/**/config.json
+/personal_finance/email_reader/email_labels.seed.json
+/personal_finance/email_reader/gmail/config*
+/personal_finance/email_reader/gmail/.oauth-*.tmp
+/personal_finance/email_reader/gmail/authorize.py
+/personal_finance/email_reader/gmail/local.py
 
 # Local interpreter and generated Python files.
 /pfin/
+*.egg-info/
 __pycache__/
 *.py[cod]
 

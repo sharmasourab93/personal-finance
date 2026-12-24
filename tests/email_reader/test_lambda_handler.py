@@ -14,7 +14,8 @@ from email_reader.core.models import ExtractionResult
 from email_reader.execution_context import ExecutionContext
 
 _HANDLER = (
-    Path(__file__).resolve().parents[2] / "email_reader" / "lambda_handler.py"
+    Path(__file__).resolve().parents[2]
+    / "personal_finance/email_reader/lambda_handler.py"
 )
 _QUEUE_ARN = "arn:aws:sqs:us-east-1:123456789012:extraction"
 _QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/123456789012/extraction"

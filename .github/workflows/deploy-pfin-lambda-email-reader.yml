@@ -37,6 +37,9 @@ jobs:
         shell: bash
         run: bash .github/scripts/build-email-reader-lambda.sh
 
+      - name: Verify isolated handler and dependency layer
+        run: python -I -S .github/scripts/check-lambda-package.py email-reader
+
       - name: Configure deployment role
         uses: aws-actions/configure-aws-credentials@v4
         with:
