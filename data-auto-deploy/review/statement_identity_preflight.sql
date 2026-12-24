@@ -37,3 +37,4 @@ FROM statements a JOIN statements b
   ON a.s3_bucket = b.s3_bucket AND a.filename = b.filename
  AND (a.completed_at, a.statement_uuid) < (b.completed_at, b.statement_uuid)
 ORDER BY a.statement_period_start, a.statement_uuid;
+

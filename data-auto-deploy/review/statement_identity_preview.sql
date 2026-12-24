@@ -19,3 +19,4 @@ LEFT JOIN LATERAL jsonb_to_recordset(m.statement_revisions)
 LEFT JOIN source.bookkeeper_tracker t
     ON t.s3_bucket = r.s3_bucket AND t.s3_key = r.s3_key
    AND t.s3_version_id = r.s3_version_id;
+

@@ -22,3 +22,4 @@ SELECT *, CASE WHEN stored_rows = rows_expected AND duplicate_rows = 0
                     AND originals = 1 AND copies = 1
                THEN 'MATCH' ELSE 'REVIEW' END AS result
 FROM counts ORDER BY period_start;
+
