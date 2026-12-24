@@ -28,7 +28,7 @@ Parameters:
     Type: String
     AllowedPattern: '^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$'
     MaxLength: 128
-    Description: Python module.callable relative to the deployment ZIP root; the implementation must exist in book_keeper/.
+    Description: Python module.callable relative to the ZIP root, built from personal_finance/book_keeper/.
   FunctionDescription:
     Type: String
     Default: Personal Finance BookKeeper document processor.
