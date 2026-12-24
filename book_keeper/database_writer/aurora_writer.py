@@ -1,5 +1,7 @@
 """Persist SQS receipts, statement claims, and source rows in Aurora."""
 
+import json
+from contextlib import nullcontext
 from typing import Any
 from uuid import uuid4
 
@@ -7,6 +9,7 @@ from book_keeper.database_writer.aurora_client import AuroraClient
 from book_keeper.database_writer.serialization import (
     source_batches,
     statement_fields,
+    statement_fingerprint,
 )
 from book_keeper.ingestion_models import (
     MessageReceipt,
@@ -26,26 +29,33 @@ class StatementBusyError(StatementPersistenceError):
     """Another invocation holds the claim for this statement revision."""
 
 
+class StatementRevisionConflict(ValueError):
+    """Changed statement content needs review before replacing an original."""
+
+
 class AuroraWriter:
     """Write source data through an injected Data API client."""
 
     def __init__(self, client: AuroraClient) -> None:
         self.client = client
 
-    def receive_message(self, receipt: MessageReceipt) -> str | None:
+    def receive_message(
+        self, receipt: MessageReceipt, body: object
+    ) -> str | None:
         """Record delivery and return its token, or None for completed work."""
         token = str(uuid4())
         response = self.client.execute_statement(
             """
             INSERT INTO source.bookkeeper_messages AS message (
-                queue_arn, sqs_message_id, receive_count,
+                sqs_message_id, receive_count, raw_sqs,
                 processing_status, processing_token
             )
             VALUES (
-                :queue_arn, :message_id, :receive_count, 'IN_PROGRESS',
+                :message_id, :receive_count, CAST(:body AS jsonb), 'IN_PROGRESS',
                 CAST(:token AS uuid)
             )
-            ON CONFLICT (queue_arn, sqs_message_id) DO UPDATE SET
+            ON CONFLICT (sqs_message_id) DO UPDATE SET
+                raw_sqs = COALESCE(message.raw_sqs, EXCLUDED.raw_sqs),
                 last_received_at = CURRENT_TIMESTAMP,
                 receive_count = GREATEST(message.receive_count, EXCLUDED.receive_count),
                 processing_status = CASE WHEN message.processing_status = 'COMPLETED'
@@ -56,7 +66,7 @@ class AuroraWriter:
             RETURNING processing_status
             """,
             parameters=_parameters(
-                queue_arn=receipt.queue_arn,
+                body=_notification_json(body),
                 message_id=receipt.message_id,
                 receive_count=receipt.receive_count,
                 token=token,
@@ -74,24 +84,41 @@ class AuroraWriter:
         *,
         validation_status: str | None = None,
         error_code: str | None = None,
+        revisions: list[StatementRevision] | None = None,
     ) -> None:
         """Only the current receipt owner can validate or finish the message."""
         response = self.client.execute_statement(
             """
             UPDATE source.bookkeeper_messages
             SET processing_status = :status,
+                statement_revisions = COALESCE(
+                    CAST(:revisions AS jsonb), statement_revisions
+                ),
                 validation_status = COALESCE(:validation_status, validation_status),
                 processing_token = CASE WHEN :status = 'IN_PROGRESS'
                     THEN processing_token ELSE NULL END,
                 completed_at = CASE WHEN :status = 'COMPLETED'
                     THEN CURRENT_TIMESTAMP ELSE NULL END,
                 error_code = :error_code
-            WHERE queue_arn = :queue_arn AND sqs_message_id = :message_id
+            WHERE sqs_message_id = :message_id
               AND processing_token = CAST(:token AS uuid)
               AND processing_status = 'IN_PROGRESS'
             """,
             parameters=_parameters(
-                queue_arn=receipt.queue_arn,
+                revisions=(
+                    json.dumps(
+                        [
+                            {
+                                "s3_bucket": r.bucket,
+                                "s3_key": r.key,
+                                "s3_version_id": r.version_id,
+                            }
+                            for r in revisions
+                        ]
+                    )
+                    if revisions is not None
+                    else None
+                ),
                 message_id=receipt.message_id,
                 token=token,
                 status=status,
@@ -129,7 +156,7 @@ class AuroraWriter:
                 lease_expires_at = EXCLUDED.lease_expires_at,
                 updated_at = CURRENT_TIMESTAMP,
                 error_code = NULL
-            WHERE statement.status <> 'COMPLETED'
+            WHERE statement.status NOT IN ('COMPLETED', 'DUPLICATE')
               AND (statement.status <> 'IN_PROGRESS'
                    OR statement.lease_expires_at <= clock_timestamp())
             RETURNING CAST(statement_uuid AS text)
@@ -145,7 +172,7 @@ class AuroraWriter:
             """
             SELECT 1 FROM source.bookkeeper_tracker
             WHERE s3_bucket = :bucket AND s3_key = :key AND s3_version_id = :version_id
-              AND status = 'COMPLETED'
+              AND status IN ('COMPLETED', 'DUPLICATE')
             """,
             parameters=identity,
         )
@@ -156,27 +183,49 @@ class AuroraWriter:
         )
 
     def save_statement(
-        self, claim: StatementClaim, result: StatementResult
-    ) -> None:
-        """Write the source rows and complete the statement in one transaction."""
+        self,
+        claim: StatementClaim,
+        result: StatementResult,
+        *,
+        transaction_id: str | None = None,
+    ) -> bool:
+        """Save one statement, optionally inside a verified recovery transaction."""
         batches = source_batches(result.transactions)
         fields = statement_fields(result)
+        fingerprint = statement_fingerprint(result.transactions)
         owner = _parameters(
             statement_uuid=claim.statement_uuid, token=claim.token
         )
-        with self.client.transaction() as transaction_id:
-            locked = self.client.execute_statement(
+        scope = (
+            self.client.transaction()
+            if transaction_id is None
+            else nullcontext(transaction_id)
+        )
+        with scope as transaction_id:
+            decision = self.client.execute_statement(
                 """
-                SELECT 1 FROM source.bookkeeper_tracker
-                WHERE statement_uuid = CAST(:statement_uuid AS uuid)
-                  AND claim_token = CAST(:token AS uuid) AND status = 'IN_PROGRESS'
-                  AND lease_expires_at > clock_timestamp()
-                FOR UPDATE
+                SELECT source.prepare_statement(
+                    CAST(:statement_uuid AS uuid), CAST(:token AS uuid),
+                    :fingerprint, :pdf, CAST(:metadata AS jsonb)
+                )
                 """,
-                parameters=owner,
+                parameters=owner
+                + _parameters(
+                    fingerprint=fingerprint,
+                    pdf=result.pdf_sha256,
+                    metadata=fields["metadata"],
+                ),
                 transaction_id=transaction_id,
             )
-            if not locked.get("records"):
+            records = decision.get("records")
+            outcome = records[0][0].get("stringValue") if records else None
+            if outcome == "DUPLICATE":
+                return False
+            if outcome == "CONFLICT":
+                raise StatementRevisionConflict(
+                    "Statement needs revision review"
+                )
+            if outcome != "INSERT":
                 raise StatementPersistenceError("The statement claim was lost")
 
             for batch in batches:
@@ -239,6 +288,7 @@ class AuroraWriter:
                 raise StatementPersistenceError(
                     "The statement claim expired during saving"
                 )
+        return True
 
     def fail_statement(
         self, claim: StatementClaim, status: str, error_code: str
@@ -265,6 +315,22 @@ class AuroraWriter:
             raise StatementPersistenceError(
                 "Could not confirm failure of the claimed statement"
             )
+
+
+def _notification_json(body: object) -> str | None:
+    """Capture the S3 body only. Malformed deliveries still need a receipt."""
+    if not isinstance(body, str):
+        return None
+    try:
+        parsed = json.loads(body)
+        if isinstance(parsed, dict):
+            encoded = json.dumps(parsed, allow_nan=False)
+            # PostgreSQL JSONB cannot represent a decoded NUL.
+            if "\\u0000" not in encoded:
+                return encoded
+    except (ValueError, RecursionError):
+        pass
+    return json.dumps(body)
 
 
 def _parameters(**values: str | int | None) -> list[dict[str, Any]]:

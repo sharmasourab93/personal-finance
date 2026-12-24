@@ -104,7 +104,7 @@ def is_database_resuming(error: ClientError) -> bool:
 class AuroraClient:
     """Use the configured Secrets Manager ARN to authenticate statements."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, session: boto3.Session | None = None) -> None:
         keys = ("region", "cluster_arn", "database_name", "secret_arn")
         value = os.environ.get("AURORA_CONNECTION", "")
         if value.startswith("/"):
@@ -133,7 +133,9 @@ class AuroraClient:
             "database": connection["database_name"],
             "secretArn": connection["secret_arn"],
         }
-        self._client = boto3.client(
+        # Local recovery may use a different role for Aurora and S3.
+        aws = session or boto3
+        self._client = aws.client(
             "rds-data",
             region_name=self._region,
             config=Config(
@@ -141,9 +143,14 @@ class AuroraClient:
             ),
         )
 
-        self._probe_client = boto3.client(
+        self._probe_client = aws.client(
             "rds-data", region_name=self._region, config=_PROBE_CONFIG
         )
+
+    @property
+    def database_identity(self) -> tuple[str, str]:
+        """Bind a recovery review to the configured cluster and database."""
+        return self._request["resourceArn"], self._request["database"]
 
     def _probe_once(self) -> str | None:
         """Return a retryable reason, or None only for a verified SELECT 1."""
@@ -212,8 +219,8 @@ class AuroraClient:
         return self._wait_for_resume(self._client.execute_statement, **request)
 
     @contextmanager
-    def transaction(self) -> Iterator[str]:
-        """Commit the transaction on success and attempt rollback on failure."""
+    def transaction(self, *, read_only: bool = False) -> Iterator[str]:
+        """Roll back inspections even on success. Commit normal writes only."""
         started = self._wait_for_resume(
             self._client.begin_transaction, **self._request
         )
@@ -224,8 +231,16 @@ class AuroraClient:
             "transactionId": transaction_id,
         }
         try:
+            if read_only:
+                self.execute_statement(
+                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+                    transaction_id=transaction_id,
+                )
             yield transaction_id
-            self._client.commit_transaction(**request)
+            if read_only:
+                self._client.rollback_transaction(**request)
+            else:
+                self._client.commit_transaction(**request)
         except BaseException:
             with suppress(BotoCoreError, ClientError):
                 self._client.rollback_transaction(**request)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
+from hashlib import sha256
 from typing import Any
 
 from book_keeper.statement_readers.exceptions import (
@@ -89,7 +91,9 @@ class StatementExtractionService:
                 result.transactions,
                 validated_empty=result.metadata.get("validated_empty") is True,
             )
-        return result
+        return replace(
+            result, pdf_sha256=sha256(statement_input.content).hexdigest()
+        )
 
     def _validate_locations(self, locations: list[str]) -> None:
         """Validate the top-level API input."""

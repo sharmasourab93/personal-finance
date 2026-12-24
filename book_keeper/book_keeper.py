@@ -9,6 +9,7 @@ from book_keeper.database_writer import AuroraWriter
 from book_keeper.database_writer.aurora_writer import (
     StatementBusyError,
     StatementPersistenceError,
+    StatementRevisionConflict,
 )
 from book_keeper.ingestion_models import MessageReceipt, StatementRevision
 from book_keeper.notifications import (
@@ -54,6 +55,7 @@ class MessageProcessingError(RuntimeError):
 
 
 PERMANENT_FAILURES = (
+    StatementRevisionConflict,
     InvalidStatementMessage,
     ExtractionError,
     InputLocationError,
@@ -76,7 +78,7 @@ class BookKeeper:
 
     def process_message(self, receipt: MessageReceipt, body: object) -> int:
         """Track the SQS delivery before decoding and processing its statements."""
-        token = self.database_writer.receive_message(receipt)
+        token = self.database_writer.receive_message(receipt, body)
         if token is None:
             return 0
 
@@ -95,6 +97,7 @@ class BookKeeper:
                 token,
                 "IN_PROGRESS",
                 validation_status="INVALID" if invalid else "VALID",
+                revisions=revisions,
             )
             processed = self._process_documents(revisions)
             if invalid:
@@ -169,7 +172,8 @@ class BookKeeper:
             result = self.statement_reader.extract_statement(
                 revision.location, version_id=revision.version_id
             )
-            self.database_writer.save_statement(claim, result)
+            if self.database_writer.save_statement(claim, result) is False:
+                return None
         except Exception as error:
             try:
                 self.database_writer.fail_statement(
@@ -221,6 +225,7 @@ def failure_code(error: Exception) -> str:
         cause = cause.__cause__
 
     reasons = (
+        (StatementRevisionConflict, "statement_revision_conflict"),
         (InvalidStatementMessage, "invalid_message"),
         (StatementBusyError, "statement_in_progress"),
         (StatementPersistenceError, "persistence_not_confirmed"),

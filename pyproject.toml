@@ -1,0 +1,23 @@
+[project]
+name = "personal-finance"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "black>=26.10.1",
+    "boto3>=1.43.114",
+    "google>=3.0.0",
+    "google-api-python-client>=2.201.0",
+    "google-auth>=2.0.0",
+    "google-auth-oauthlib>=1.5.0",
+    "googleapi>=0.1.0",
+    "isort>=9.0.2",
+    "pdfplumber==0.11.10",
+    "pypdf[crypto]>=6.0.0",
+    "pytesseract>=0.3.13",
+]
+
+[dependency-groups]
+email-reader-test = [
+    "pytest>=9.0",
+    "pytest-cov>=7.1",
+]

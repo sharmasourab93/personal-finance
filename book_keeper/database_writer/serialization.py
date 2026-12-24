@@ -60,7 +60,8 @@ def source_batches(
     return batches
 
 
-def encode_source_row(index: int, row: FinancialTransaction) -> str:
+def transaction_hash(row: FinancialTransaction) -> str:
+    """The existing transaction fingerprint is intentionally non-unique."""
     amount = format(row.amount, "f")
     canonical_amount = (
         amount.rstrip("0").rstrip(".") if "." in amount else amount
@@ -79,12 +80,34 @@ def encode_source_row(index: int, row: FinancialTransaction) -> str:
         ensure_ascii=False,
         separators=(",", ":"),
     )
+    return sha256(fingerprint.encode("utf-8")).hexdigest()
+
+
+def statement_fingerprint(rows: list[FinancialTransaction]) -> str | None:
+    """Match the migration's ordered digest without removing repeated rows."""
+    if not rows:
+        return None
+    digest = sha256()
+    for row in rows:
+        # Preserve corrections to fields outside the transaction hash.
+        values = (
+            transaction_hash(row),
+            row.posted_date,
+            row.reward_points,
+            row.metadata.get("balance"),
+            row.metadata.get("value_date"),
+            row.metadata.get("transaction_time"),
+        )
+        line = "|".join("" if v is None else str(v) for v in values)
+        digest.update((line + "\n").encode("utf-8"))
+    return digest.hexdigest()
+
+
+def encode_source_row(index: int, row: FinancialTransaction) -> str:
     return json.dumps(
         {
             "source_row_locator": str(index),
-            "transaction_hash": sha256(
-                fingerprint.encode("utf-8")
-            ).hexdigest(),
+            "transaction_hash": transaction_hash(row),
             "transaction_date": row.transaction_date,
             "posted_date": row.posted_date,
             "description": row.description,
