@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Choose the test areas for the unit test workflow. Run from the repository root.
+# Each area is a folder under tests/.
+set -euo pipefail
+
+# Manual runs and merges to dev test everything.
+files="pyproject.toml"
+if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+  # The checkout is a merge commit, and its first parent is the target branch.
+  files="$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)"
+fi
+
+areas=()
+while IFS= read -r file; do
+  case "$file" in
+    personal_finance/book_keeper/* | tests/book_keeper/* | \
+      .github/scripts/build-lambda.sh)
+      areas+=(book_keeper) ;;
+    personal_finance/email_reader/* | tests/email_reader/* | \
+      .github/scripts/build-email-reader-lambda.sh)
+      areas+=(email_reader) ;;
+    personal_finance/data-auto-deploy/* | tests/data_auto_deploy/* | \
+      .github/scripts/select-schema-files.py)
+      areas+=(data_auto_deploy) ;;
+    # Shared files and new folders test everything.
+    personal_finance/* | tests/* | pyproject.toml | \
+      .github/scripts/check-lambda-package.py | \
+      .github/scripts/select-test-areas.sh | \
+      .github/workflows/personal-finance-unittests.yml)
+      areas+=(book_keeper email_reader data_auto_deploy) ;;
+  esac
+done <<< "$files"
+
+selected="$(jq -cn '$ARGS.positional | unique' --args "${areas[@]}")"
+echo "areas=$selected" >> "$GITHUB_OUTPUT"
+echo "Selected: $selected"

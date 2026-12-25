@@ -31,51 +31,47 @@ from book_keeper.statement_readers.readers.bank_accounts import (
 from book_keeper.statement_readers.readers.credit_cards import (
     SbiCreditCardReader,
 )
-from book_keeper.statement_readers.utils.statement_pdf import ruled_bank_rows
-from tests.statement_readers.test_sbi_credit_card_reader import (
-    SUMMARY,
-    TRANSACTIONS,
-    sbi_context,
+from book_keeper.statement_readers.statement_extraction_service import (
+    StatementExtractionService,
 )
-from tests.statement_readers.test_statement_readers import context_for
+from book_keeper.statement_readers.utils.statement_pdf import ruled_bank_rows
+from tests.book_keeper.samples import (
+    SBI_CARD_SUMMARY,
+    SBI_CARD_TRANSACTIONS,
+    context_for,
+    context_of,
+    ruled_page,
+    sbi_card_context,
+)
 
 
 def icici_context():
     """Model words spanning two columns but separate text in each crop."""
-    context = context_for(
-        "ICICI BANK\nStatement of Transactions in Savings Account\n"
-        "WITHDRAWALS\nTotal: 2.00 5.00 97.00"
+    return context_of(
+        ruled_page(
+            "ICICI BANK\nStatement of Transactions in Savings Account\n"
+            "WITHDRAWALS\nTotal: 2.00 5.00 97.00",
+            [
+                "DATE",
+                "REF",
+                "PARTICULARS",
+                "DEPOSITS",
+                "WITHDRAWALS",
+                "BALANCE",
+            ],
+            [
+                ["01-09-2026", "", "B/F", "", "", "100.00"],
+                ["03-09-2026", "00123", "Debit", "", "5.00", "95.00"],
+                ["03-09-2026", "ABC", "Credit", "2.00", "", "97.00"],
+            ],
+            words=[
+                dict(x0=1, x1=48, top=13, bottom=20, text="01-09-2026"),
+                dict(x0=1, x1=75, top=33, bottom=40, text="03-09-202600123"),
+                dict(x0=1, x1=76, top=53, bottom=60, text="03-09-2026ABC"),
+                dict(x0=110, x1=160, top=53, bottom=60, text="03-09-2026"),
+            ],
+        )
     )
-    page = context.pdf_document.pdf.pages[0]
-    cells = [(x, 0, x + 50, 10) for x in range(0, 300, 50)]
-    table = Mock(rows=[Mock(cells=cells)])
-    table.extract.return_value = [
-        ["DATE", "REF", "PARTICULARS", "DEPOSITS", "WITHDRAWALS", "BALANCE"]
-    ]
-    page.find_tables.return_value = [table]
-    page.horizontal_edges = [{"x0": 0, "top": y} for y in (10, 30, 50, 70)]
-    page.extract_words.return_value = [
-        dict(x0=1, x1=48, top=13, bottom=20, text="01-09-2026"),
-        dict(x0=1, x1=75, top=33, bottom=40, text="03-09-202600123"),
-        dict(x0=1, x1=76, top=53, bottom=60, text="03-09-2026ABC"),
-        dict(x0=110, x1=160, top=53, bottom=60, text="03-09-2026"),
-    ]
-    values = [
-        ["01-09-2026", "", "B/F", "", "", "100.00"],
-        ["03-09-2026", "00123", "Debit", "", "5.00", "95.00"],
-        ["03-09-2026", "ABC", "Credit", "2.00", "", "97.00"],
-    ]
-
-    def crop(bounds):
-        left, top, _, _ = bounds
-        cell = Mock()
-        cell.extract_text.return_value = values[(top - 10) // 20][
-            int(left // 50)
-        ]
-        return cell
-
-    page.crop.side_effect = crop
-    return context
 
 
 class IciciJoinedDateTests(TestCase):
@@ -128,13 +124,13 @@ class IciciJoinedDateTests(TestCase):
 
 FEE = "12 Sep 26 ANNUAL FEE 100.00 D\n"
 TAX = "IGST DB @ 18.00% 18.00 D\n"
-WITH_TAX = SUMMARY.replace("20.00 0.00 20.00", "20.00 118.00 138.00")
+WITH_TAX = SBI_CARD_SUMMARY.replace("20.00 0.00 20.00", "20.00 118.00 138.00")
 
 
 class SbiTaxTests(TestCase):
     def test_first_purchase_preserves_printed_pre_cycle_date(self):
-        lines = TRANSACTIONS.replace("10 Sep 26", "31 Aug 26")
-        result = SbiCreditCardReader().read(sbi_context(lines))
+        lines = SBI_CARD_TRANSACTIONS.replace("10 Sep 26", "31 Aug 26")
+        result = SbiCreditCardReader().read(sbi_card_context(lines))
         purchase = result.transactions[1]
         self.assertEqual(purchase.transaction_date, date(2026, 8, 31))
         self.assertEqual(purchase.metadata["days_before_statement_period"], 1)
@@ -143,15 +139,15 @@ class SbiTaxTests(TestCase):
             StatementValidationError, "transaction totals"
         ):
             SbiCreditCardReader().read(
-                sbi_context(lines.replace("10.00 D", "11.00 D"))
+                sbi_card_context(lines.replace("10.00 D", "11.00 D"))
             )
 
     def test_pre_cycle_exception_is_limited_to_first_debit_after_header(self):
         for lines in (
-            TRANSACTIONS.replace("10 Sep 26", "30 Aug 26"),
-            TRANSACTIONS.replace("11 Sep 26", "31 Aug 26"),
-            TRANSACTIONS.replace("03 Sep 26", "31 Aug 26"),
-            TRANSACTIONS.replace(
+            SBI_CARD_TRANSACTIONS.replace("10 Sep 26", "30 Aug 26"),
+            SBI_CARD_TRANSACTIONS.replace("11 Sep 26", "31 Aug 26"),
+            SBI_CARD_TRANSACTIONS.replace("03 Sep 26", "31 Aug 26"),
+            SBI_CARD_TRANSACTIONS.replace(
                 "10 Sep 26 Synthetic merchant 10.00 D",
                 "31 Aug 26 Synthetic credit 10.00 C",
             ),
@@ -162,11 +158,11 @@ class SbiTaxTests(TestCase):
                     StatementValidationError, "outside statement period"
                 ),
             ):
-                SbiCreditCardReader().read(sbi_context(lines))
+                SbiCreditCardReader().read(sbi_card_context(lines))
 
     def test_separate_tax_debit_records_date_provenance(self):
         result = SbiCreditCardReader().read(
-            sbi_context(TRANSACTIONS + FEE + TAX, WITH_TAX)
+            sbi_card_context(SBI_CARD_TRANSACTIONS + FEE + TAX, WITH_TAX)
         )
         self.assertEqual(len(result.transactions), 5)
         fee, tax = result.transactions[-2:]
@@ -191,21 +187,23 @@ class SbiTaxTests(TestCase):
         ):
             with self.subTest(lines=lines), self.assertRaises(SbiCardTaxError):
                 SbiCreditCardReader().read(
-                    sbi_context(TRANSACTIONS + lines, WITH_TAX)
+                    sbi_card_context(SBI_CARD_TRANSACTIONS + lines, WITH_TAX)
                 )
 
     def test_undated_non_tax_row_and_credit_are_rejected(self):
         for line in ("Something else 18.00 D\n", TAX.replace(" D\n", " C\n")):
             with self.subTest(line=line), self.assertRaises(SbiCardRowError):
                 SbiCreditCardReader().read(
-                    sbi_context(TRANSACTIONS + FEE + line)
+                    sbi_card_context(SBI_CARD_TRANSACTIONS + FEE + line)
                 )
 
     def test_tax_row_must_still_reconcile_with_summary(self):
         with self.assertRaisesRegex(
             StatementValidationError, "transaction totals"
         ):
-            SbiCreditCardReader().read(sbi_context(TRANSACTIONS + FEE + TAX))
+            SbiCreditCardReader().read(
+                sbi_card_context(SBI_CARD_TRANSACTIONS + FEE + TAX)
+            )
 
 
 class DocumentClassificationTests(TestCase):
@@ -230,8 +228,9 @@ class DocumentClassificationTests(TestCase):
                 self.assertNotIn("renamed.pdf", str(caught.exception))
 
     def test_supported_statement_takes_priority_over_incidental_markers(self):
-        context = sbi_context(
-            summary="Terms of employment Salary Compensation\n" + SUMMARY
+        context = sbi_card_context(
+            summary="Terms of employment Salary Compensation\n"
+            + SBI_CARD_SUMMARY
         )
         self.assertIsInstance(
             build_default_service()._reader_registry.resolve(context),
@@ -268,7 +267,7 @@ class DocumentClassificationTests(TestCase):
                 writer = Mock(spec=AuroraWriter)
                 writer.receive_message.return_value = "owner"
                 writer.claim_statement.return_value = claim
-                reader = Mock()
+                reader = Mock(spec=StatementExtractionService)
                 reader.extract_statement.side_effect = error("private.pdf")
                 with self.assertLogs(
                     "book_keeper.book_keeper", "WARNING"

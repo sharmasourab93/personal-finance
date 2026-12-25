@@ -11,7 +11,10 @@ import pytest
 
 from email_reader.core.errors import EmailReaderError
 from email_reader.core.models import ExtractionResult
+from email_reader.email_discovery import EmailDiscovery
+from email_reader.email_extraction import EmailExtraction
 from email_reader.execution_context import ExecutionContext
+from email_reader.extraction_queue import ExtractionQueue
 
 _HANDLER = (
     Path(__file__).resolve().parents[2]
@@ -68,7 +71,7 @@ def test_cold_start_reuses_dynamodb_client_on_warm_invocations(
     session_factory = Mock()
     module = load_lambda(session_factory)
     session = session_factory.return_value
-    discovery = Mock()
+    discovery = Mock(spec=EmailDiscovery)
     event = {"event_type": "EMAIL_DISCOVERY", "label": "selected"}
     context = object()
     discovery.run.return_value = {"labels": []}
@@ -185,7 +188,7 @@ def test_explicit_discovery_is_used_without_runtime_factory(
     build = Mock()
     monkeypatch.setattr(lambda_module, "build_email_discovery", build)
     event = {"event_type": "EMAIL_DISCOVERY"}
-    discovery = Mock()
+    discovery = Mock(spec=EmailDiscovery)
     context = object()
 
     result = lambda_module.lambda_handler(
@@ -313,7 +316,7 @@ def test_queue_client_initialization_failure_does_not_acknowledge_stream(
 def test_stream_returns_first_failed_sequence_and_stops(
     lambda_module, stream_arn, stream_record, caplog, failure_stage, reason
 ):
-    queue = Mock()
+    queue = Mock(spec=ExtractionQueue)
     bad = stream_record(
         message_id="private-message", sequence="private-sequence"
     )
@@ -362,7 +365,7 @@ def test_stream_returns_first_failed_sequence_and_stops(
 def test_failed_record_requires_a_string_sequence(
     lambda_module, stream_arn, stream_record, caplog, sequence
 ):
-    queue = Mock()
+    queue = Mock(spec=ExtractionQueue)
     queue.send.side_effect = EmailReaderError("extraction_task_enqueue_failed")
 
     with pytest.raises(EmailReaderError) as failure:
@@ -381,7 +384,7 @@ def test_failed_record_requires_a_string_sequence(
 def test_non_mapping_record_after_valid_record_rejects_batch(
     lambda_module, stream_arn, stream_record
 ):
-    queue = Mock()
+    queue = Mock(spec=ExtractionQueue)
 
     with pytest.raises(EmailReaderError) as failure:
         lambda_module.lambda_handler(
@@ -399,7 +402,7 @@ def test_non_mapping_record_after_valid_record_rejects_batch(
 def test_unexpected_failure_propagates_without_logging_payload(
     lambda_module, stream_arn, stream_record, caplog
 ):
-    queue = Mock()
+    queue = Mock(spec=ExtractionQueue)
     original = RuntimeError("private-raw-exception")
     queue.send.side_effect = original
 
@@ -437,7 +440,7 @@ def test_queue_requires_configured_source_and_extractor(
 
 
 def test_queue_reports_only_failing_sqs_message_ids(lambda_module, caplog):
-    extraction = Mock()
+    extraction = Mock(spec=EmailExtraction)
     extraction.run.side_effect = [
         ExtractionResult((), error_code="pdf_password_invalid"),
         EmailReaderError("dynamodb_throttled"),
@@ -488,7 +491,7 @@ def test_queue_reports_only_failing_sqs_message_ids(lambda_module, caplog):
 def test_queue_rejects_invalid_tasks_without_provider_io(
     lambda_module, caplog, replacement
 ):
-    extraction = Mock()
+    extraction = Mock(spec=EmailExtraction)
     response = lambda_module.lambda_handler(
         {"Records": [sqs_record() | replacement]},
         None,
@@ -505,7 +508,7 @@ def test_queue_rejects_invalid_tasks_without_provider_io(
 def test_queue_cannot_acknowledge_a_record_without_sqs_message_id(
     lambda_module,
 ):
-    extraction = Mock()
+    extraction = Mock(spec=EmailExtraction)
     with pytest.raises(EmailReaderError, match="invalid_sqs_message_id"):
         lambda_module.lambda_handler(
             {"Records": [sqs_record(sqs_id=" ")]},

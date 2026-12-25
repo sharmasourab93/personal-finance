@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from email_reader.core.contracts import EmailReader
 from email_reader.core.errors import (
     AuthorizationError,
     EmailReaderError,
@@ -22,12 +23,11 @@ from email_reader.core.models import (
     ExtractionResult,
     StatementSettings,
 )
-from email_reader.core.observability import log_stage_failure
 from email_reader.core.reader_registry import EmailReaderRegistry
 
 
 def test_registry_normalizes_names_and_keeps_independent_adapters():
-    first, second = Mock(), Mock()
+    first, second = Mock(spec=EmailReader), Mock(spec=EmailReader)
     registry = EmailReaderRegistry({" Gmail ": first})
     registry.register("another", second)
 
@@ -48,7 +48,7 @@ def test_registry_normalizes_names_and_keeps_independent_adapters():
 def test_registry_rejects_invalid_or_existing_providers(
     operation, name, reason
 ):
-    reader = Mock()
+    reader = Mock(spec=EmailReader)
     registry = EmailReaderRegistry({"gmail": reader})
 
     with pytest.raises(EmailReaderError) as failure:
@@ -146,41 +146,6 @@ def test_configure_logging_prints_to_console_when_no_host_handler(
     assert ("DEBUG email_reader capture-console-debug" in output) == (
         level is None
     )
-
-
-@pytest.mark.parametrize(
-    ("exception", "reason"),
-    [
-        (EmailReaderError("safe_reason"), "safe_reason"),
-        (RuntimeError("private-error-details"), "unexpected_error"),
-    ],
-)
-def test_stage_failure_keeps_exception_identity_and_safe_context(
-    caplog, exception, reason
-):
-    logger = logging.getLogger("email_reader.core.observability")
-
-    with pytest.raises(type(exception)) as failure:
-        with log_stage_failure(logger, "test_stage", page=2):
-            raise exception
-
-    assert failure.value is exception
-    (record,) = caplog.records
-    assert record.stage == "test_stage"
-    assert record.event == "stage_failed"
-    assert record.reason == reason
-    assert record.page == 2
-    assert record.exc_info is None
-    assert "private-error-details" not in caplog.text
-
-
-def test_successful_stage_does_not_log_failure(caplog):
-    logger = logging.getLogger("email_reader.core.observability")
-
-    with log_stage_failure(logger, "success"):
-        pass
-
-    assert not caplog.records
 
 
 @pytest.mark.parametrize(

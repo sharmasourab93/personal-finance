@@ -33,21 +33,35 @@ python -m pip install -e . --group email-reader-test --group schema-test
 
 ## Run the tests
 
-The tests use fakes and mocks. They need no AWS or Gmail access.
+The tests use fakes and mocks. They need no AWS or Gmail access, and a test fails
+if it tries to use the network.
 
 ```shell
-python -m pytest --ignore=tests/email_reader/test_gmail_cli.py
+python -m pytest                      # everything
+python -m pytest tests/book_keeper    # one area
 ```
 
-- **Why one file is ignored:** `test_gmail_cli.py` imports two local Gmail
-  helpers that Git ignores, so test collection fails in a fresh clone without
-  this option.
+- **Not in a fresh clone:** `test_gmail_cli.py` tests two local Gmail helpers
+  that Git ignores. It is left out automatically when they are missing.
 - **Expected skips:** tests in `test_private_statements.py` that read real
   statements are off by default. Leave them off.
 - **Migration checks:** these are skipped if `pglast` is missing. The
   `schema-test` group installs it.
 
-No workflow runs the tests, so run them yourself before opening a pull request.
+### On GitHub
+
+The [test workflow](.github/workflows/personal-finance-unittests.yml) uses no AWS
+credentials and deploys nothing.
+
+| When | What runs |
+|---|---|
+| Pull request | The areas it changes. Shared files, such as `pyproject.toml`, run everything. |
+| Merge to `dev` | Everything |
+| Manual run | Everything |
+
+It also builds the BookKeeper and Email Reader Lambda packages after their tests.
+`tests-passed` gives the overall result. A new test area must be added to
+[`select-test-areas.sh`](.github/scripts/select-test-areas.sh).
 
 ## Code conventions
 
@@ -73,9 +87,10 @@ No workflow runs the tests, so run them yourself before opening a pull request.
    [`BankStatementBuilder`](personal_finance/book_keeper/statement_readers/readers/bank_accounts/bank_statement_builder.py).
 4. Export the reader from its package and register it in
    [`build_default_service`](personal_finance/book_keeper/statement_readers/api.py).
-5. Add tests with synthetic text. Cover a valid statement, a malformed row, a
-   total that does not match, and a similar document that must be rejected.
-   `test_statement_layouts.py`, under [`tests/`](tests), has examples.
+5. Add a synthetic sample to
+   [`test_reader_contract.py`](tests/book_keeper/test_reader_contract.py), which
+   runs the same checks on every reader. Add separate tests for anything specific
+   to the layout, and for a similar document that must be rejected.
 
 Keep an existing `reader_key` unchanged. It is stored with each transaction and
 is part of the transaction hash.
@@ -107,5 +122,6 @@ is part of the transaction hash.
 3. Describe what changed and why, how you tested it, and any effect on stored
    data or migrations.
 4. Update the documentation in the same pull request if behavior changes.
+5. Wait for `tests-passed` to succeed before merging.
 
 Only the maintainer runs deployment workflows.

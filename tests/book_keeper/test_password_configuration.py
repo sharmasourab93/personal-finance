@@ -15,7 +15,10 @@ from book_keeper.statement_readers.exceptions import EncryptedDocumentError
 
 class PasswordConfigurationTests(TestCase):
     def test_legacy_password_arguments_are_rejected(self):
-        for api, args in ((build_default_service, ()), (extract_transactions, ([],))):
+        for api, args in (
+            (build_default_service, ()),
+            (extract_transactions, ([],)),
+        ):
             for option in ("passwords", "config_path"):
                 with self.subTest(api=api.__name__, option=option):
                     with self.assertRaisesRegex(TypeError, option):
@@ -27,7 +30,9 @@ class PasswordConfigurationTests(TestCase):
             patch("pathlib.Path.is_file", return_value=True),
             patch("pathlib.Path.exists", return_value=True),
             patch("pathlib.Path.read_bytes", return_value=b"synthetic"),
-            patch("pdfplumber.open", side_effect=PDFPasswordIncorrect()) as opened,
+            patch(
+                "pdfplumber.open", side_effect=PDFPasswordIncorrect()
+            ) as opened,
         ):
             with self.assertRaises(EncryptedDocumentError):
                 extract_transactions(["statement.pdf"])

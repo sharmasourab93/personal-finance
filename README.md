@@ -18,17 +18,18 @@ repository root:
 
 ```shell
 python -m pip install -e . --group email-reader-test --group schema-test
-python -m pytest --ignore=tests/email_reader/test_gmail_cli.py
+python -m pytest
 ```
 
-The tests need no AWS or Gmail access. There is no local version of the full
-pipeline. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and explains the ignored
-test file.
+The tests need no AWS or Gmail access, and GitHub Actions runs them on pull
+requests. There is no local version of the full pipeline.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers setup and testing.
 
 ## Highlights
 
 - **Safe to retry:** repeated deliveries do not save a statement twice.
-- **Strict parsing:** unclear or unbalanced statements are rejected, not guessed.
+- **Strict parsing:** unclear statements are rejected, not guessed. Most readers
+  also compare transactions with the printed totals or balances.
 - **Careful with duplicates:** copies are linked to the original, and conflicting
   versions are rejected for review.
 - **Low idle cost:** the database can pause when nothing is running.
@@ -82,8 +83,8 @@ to the code.
 
 ## Limitations
 
-GitHub Actions does not run the test suite, and there are no alarms for failed
-messages. See the [full list](docs/architecture.md#known-limitations).
+There are no alarms for failed messages, and two ICICI card layouts are not
+compared with printed totals. See the [full list](docs/architecture.md#known-limitations).
 
 ## License
 

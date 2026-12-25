@@ -229,7 +229,7 @@ def test_bad_path_pages_are_not_cached_and_can_be_retried(ssm, pages, reason):
     ],
 )
 def test_statement_settings_accept_supported_formats(payload, expected):
-    secrets = Mock()
+    secrets = Mock(spec=SsmParameterSecretResolver)
     secrets.resolve.return_value = payload
     provider = ReferencedStatementSettingsProvider(secrets)
     reference = {"parameter": "/statement-settings"}
@@ -258,7 +258,7 @@ def test_statement_settings_accept_supported_formats(payload, expected):
     ],
 )
 def test_statement_settings_reject_malformed_entries(entry):
-    secrets = Mock()
+    secrets = Mock(spec=SsmParameterSecretResolver)
     secrets.resolve.return_value = {"selected": entry}
     provider = ReferencedStatementSettingsProvider(secrets)
 
@@ -271,7 +271,7 @@ def test_statement_settings_reject_malformed_entries(entry):
 
 
 def test_missing_password_reference_is_optional_until_password_required():
-    secrets = Mock()
+    secrets = Mock(spec=SsmParameterSecretResolver)
     provider = ReferencedPasswordProvider(secrets)
     assert provider.get_settings({}, "selected") == StatementSettings()
 
@@ -283,7 +283,7 @@ def test_missing_password_reference_is_optional_until_password_required():
 
 
 def test_password_only_provider_returns_password_from_current_settings():
-    secrets = Mock()
+    secrets = Mock(spec=SsmParameterSecretResolver)
     secrets.resolve.return_value = {"selected": ["value", "path"]}
 
     assert (

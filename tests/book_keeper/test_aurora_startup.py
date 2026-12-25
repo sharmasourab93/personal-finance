@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from botocore.exceptions import ClientError, ReadTimeoutError
 
+from aws_mocks import aws_client
 from book_keeper.database_writer import aurora_client
 
 _ENTRY = (
@@ -39,7 +40,9 @@ def aws_error(code, status=400):
 
 class AuroraStartupTests(TestCase):
     def setUp(self):
-        self.ssm, self.api, self.probe = Mock(), Mock(), Mock()
+        self.ssm = aws_client("ssm")
+        self.api = aws_client("rds-data")
+        self.probe = aws_client("rds-data")
         self.ssm.get_parameter.return_value = {
             "Parameter": {"Type": "SecureString", "Value": _CONFIG}
         }
@@ -172,7 +175,7 @@ class AuroraStartupTests(TestCase):
         self,
     ):
         entry = self.start()
-        context = Mock()
+        context = Mock(spec_set=["get_remaining_time_in_millis"])
         context.get_remaining_time_in_millis.return_value = 40_000
 
         def slow_read(**kwargs):
@@ -202,7 +205,7 @@ class AuroraStartupTests(TestCase):
 
     def test_late_success_leaves_the_batch_for_retry(self):
         entry = self.start()
-        context = Mock()
+        context = Mock(spec_set=["get_remaining_time_in_millis"])
         context.get_remaining_time_in_millis.return_value = 35_000
 
         def late_response(**kwargs):

@@ -13,6 +13,7 @@ from unittest.mock import Mock, call, patch
 from botocore.exceptions import ClientError, ReadTimeoutError
 from pdfminer.pdfdocument import PDFEncryptionError
 
+from aws_mocks import aws_client
 from book_keeper.book_keeper import BookKeeper
 from book_keeper.database_writer import AuroraWriter, aurora_client
 from book_keeper.database_writer.aurora_client import AuroraClient
@@ -42,7 +43,8 @@ from book_keeper.statement_readers.readers.credit_cards import (
 from book_keeper.statement_readers.statement_extraction_service import (
     StatementExtractionService,
 )
-from tests.statement_readers.test_statement_readers import SCAPIA, context_for
+from tests.book_keeper.fake_database import FakeDatabase
+from tests.book_keeper.samples import SCAPIA, context_for, document
 
 # Importing the Lambda initializes its client. Keep unit tests offline even if
 # the developer has configured a real AURORA_CONNECTION in the shell.
@@ -50,15 +52,9 @@ with patch.dict(os.environ, {"AURORA_CONNECTION": ""}):
     from book_keeper import lambda_handler as entry
 
 
-def document(key="statements/example.pdf", version="v1"):
-    return {
-        "eventSource": "aws:s3",
-        "eventName": "ObjectCreated:Put",
-        "s3": {
-            "bucket": {"name": "synthetic-bucket"},
-            "object": {"key": key, "versionId": version},
-        },
-    }
+RESUMING = ClientError(
+    {"Error": {"Code": "DatabaseResumingException"}}, "ExecuteStatement"
+)
 
 
 def event(*groups):
@@ -169,7 +165,7 @@ class IngestionTests(TestCase):
 
     def test_encrypted_pdf_fails_independently_and_next_pdf_is_saved(self):
         self.keeper.statement_reader = build_default_service()
-        client = Mock()
+        client = aws_client("s3")
         client.get_object.side_effect = [
             {"Body": BytesIO(b"locked")},
             {"Body": BytesIO(b"plain")},
@@ -420,7 +416,7 @@ class IngestionTests(TestCase):
         self,
     ):
         self.keeper.statement_reader = build_default_service()
-        client = Mock()
+        client = aws_client("s3")
         client.get_object.return_value = {"Body": BytesIO(b"synthetic-pdf")}
         pdf = context_for(SCAPIA).pdf_document.pdf
         with (
@@ -455,7 +451,8 @@ class ColdStartIngestionTests(TestCase):
             elapsed += seconds
             self.assertLess(elapsed, 120)
 
-        ssm, api, probe = Mock(), Mock(), Mock()
+        ssm, probe = aws_client("ssm"), aws_client("rds-data")
+        database = FakeDatabase()
         config = dict(
             region="ap-south-1",
             cluster_arn="db",
@@ -465,40 +462,25 @@ class ColdStartIngestionTests(TestCase):
         ssm.get_parameter.return_value = {
             "Parameter": {"Type": "SecureString", "Value": json.dumps(config)}
         }
-        ready = {"records": [[{"longValue": 1}]]}
 
         def check(**request):
             self.assertEqual(request["sql"], "SELECT 1")
-            self.assertFalse(api.method_calls)
+            self.assertFalse(database.calls)
             if probe.execute_statement.call_count == 1:
                 raise ReadTimeoutError(endpoint_url="offline")
             if elapsed < 75:
-                raise ClientError(
-                    {"Error": {"Code": "DatabaseResumingException"}},
-                    "ExecuteStatement",
-                )
-            return ready
+                raise RESUMING
+            return {"records": [[{"longValue": 1}]]}
 
         probe.execute_statement.side_effect = check
-        api.begin_transaction.return_value = {"transactionId": "tx"}
-        updated = {"numberOfRecordsUpdated": 1}
-        api.execute_statement.side_effect = [
-            {"records": [[{"stringValue": "IN_PROGRESS"}]]},
-            updated,
-            {"records": [[{"stringValue": "statement"}]]},
-            {"records": [[{"stringValue": "INSERT"}]]},
-            {"numberOfRecordsUpdated": 2},
-            updated,
-            updated,
-        ]
-        context = Mock()
+        context = Mock(spec_set=["get_remaining_time_in_millis"])
         context.get_remaining_time_in_millis.side_effect = lambda: int(
             (120 - elapsed) * 1000
         )
         statement = FederalCreditCardReader().read(context_for(SCAPIA))
         with (
             patch.dict(os.environ, {"AURORA_CONNECTION": "/test/connection"}),
-            patch("boto3.client", side_effect=[ssm, api, probe]),
+            patch("boto3.client", side_effect=[ssm, database, probe]),
             patch.object(aurora_client, "monotonic", lambda: elapsed),
             patch.object(aurora_client, "sleep", advance),
             patch.object(
@@ -517,53 +499,34 @@ class ColdStartIngestionTests(TestCase):
         self.assertEqual(response, {"processed_statements": 1})
         self.assertGreaterEqual(elapsed, 75)
         extract.assert_called_once()
-        inserts = [
-            sql.split()[2]
-            for request in api.execute_statement.call_args_list
-            if (sql := request.kwargs["sql"].strip()).startswith("INSERT INTO")
-        ]
-        self.assertEqual(
-            inserts,
-            [
-                "source.bookkeeper_messages",
-                "source.bookkeeper_tracker",
-                "source.source_tracker",
-            ],
-        )
-        api.begin_transaction.assert_called_once()
-        api.commit_transaction.assert_called_once()
-        api.rollback_transaction.assert_not_called()
+        self.assertEqual(database.statuses(), ["COMPLETED"])
+        self.assertEqual(len(database.rows), 2)
+        for operation in ("receive_message", "claim_statement", "insert_rows"):
+            self.assertEqual(database.calls[operation], 1)
+        self.assertEqual((database.commits, database.rollbacks), (1, 0))
 
 
 class WriterTests(TestCase):
     def setUp(self):
-        self.api = Mock()
-        self.api.begin_transaction.return_value = {"transactionId": "tx"}
-        config = {
-            "region": "ap-south-1",
-            "database_name": "test",
-            "cluster_arn": "db",
-            "secret_arn": "secret",
-        }
-        with (
-            patch.dict(os.environ, {"AURORA_CONNECTION": json.dumps(config)}),
-            patch("boto3.client", return_value=self.api),
-        ):
-            self.client = AuroraClient()
+        self.database = FakeDatabase()
+        self.client = self.database.connect()
         self.writer = AuroraWriter(self.client)
-        self.claim = StatementClaim("statement", "owner")
+        self.revision = StatementRevision("bucket", "private.pdf", "v1")
+        self.claim = self.writer.claim_statement(self.revision)
         self.result = FederalCreditCardReader().read(context_for(SCAPIA))
-        self.locked = {"records": [[{"stringValue": "INSERT"}]]}
-        self.saved = {"numberOfRecordsUpdated": 1}
 
-    @staticmethod
-    def params(operation):
-        return {
-            p["name"]: next(iter(p["value"].values()))
-            for p in operation.kwargs["parameters"]
-        }
+    @property
+    def statement(self):
+        return self.database.statements[self.claim.statement_uuid]
 
-    def test_all_ten_columns_and_raw_fields_saved_together(self):
+    def assert_nothing_saved(self):
+        self.assertEqual(self.database.rows, [])
+        self.assertEqual(self.statement["status"], "IN_PROGRESS")
+        self.assertEqual(
+            (self.database.commits, self.database.rollbacks), (0, 1)
+        )
+
+    def test_every_column_and_raw_fields_saved_together(self):
         t = replace(
             self.result.transactions[0],
             reference_number="00012",
@@ -576,23 +539,13 @@ class WriterTests(TestCase):
             },
         )
         result = replace(self.result, transactions=[t])
-        self.api.execute_statement.side_effect = [
-            self.locked,
-            self.saved,
-            self.saved,
-        ]
-        self.writer.save_statement(self.claim, result)
-        lock, insert, finish = self.api.execute_statement.call_args_list
-        self.assertTrue(
-            all(
-                c.kwargs["transactionId"] == "tx"
-                for c in (lock, insert, finish)
-            )
-        )
-        row = json.loads(self.params(insert)["rows"])[0]
+        self.assertTrue(self.writer.save_statement(self.claim, result))
+
+        (row,) = self.database.rows
         self.assertEqual(row["amount"], "123456789012345.12345")
         self.assertEqual(row["raw_fields"]["metadata"], t.metadata)
         for field, value in [
+            ("statement_uuid", self.claim.statement_uuid),
             ("reference_number", "00012"),
             ("running_balance", "-1.23"),
             ("value_date", "2026-09-11"),
@@ -600,17 +553,20 @@ class WriterTests(TestCase):
             ("source_page_number", 3),
         ]:
             self.assertEqual(row[field], value)
-            self.assertIn(field, insert.kwargs["sql"])
-        fields = self.params(finish)
-        self.assertEqual(fields["institution_code"], result.reader_key)
-        self.assertEqual(fields["statement_type"], result.source_type)
+        for field, value in [
+            ("status", "COMPLETED"),
+            ("institution_code", result.reader_key),
+            ("statement_type", result.source_type),
+            ("metadata", result.metadata),
+        ]:
+            self.assertEqual(self.statement[field], value)
         self.assertEqual(
-            [fields["period_start"], fields["period_end"]],
+            [self.statement["period_start"], self.statement["period_end"]],
             result.metadata["statement_period"],
         )
-        self.assertEqual(json.loads(fields["metadata"]), result.metadata)
-        self.api.commit_transaction.assert_called_once()
-        self.api.rollback_transaction.assert_not_called()
+        self.assertEqual(
+            (self.database.commits, self.database.rollbacks), (1, 0)
+        )
 
     def test_failure_requires_exactly_one_updated_claim(self):
         for response in (
@@ -619,29 +575,50 @@ class WriterTests(TestCase):
             {"numberOfRecordsUpdated": 2},
         ):
             with self.subTest(response=response):
-                self.api.execute_statement.return_value = response
+                self.database.fail("fail_statement", response=response)
                 with self.assertRaises(StatementPersistenceError):
                     self.writer.fail_statement(self.claim, "FAILED", "invalid")
-        self.api.execute_statement.return_value = self.saved
         self.writer.fail_statement(self.claim, "FAILED", "invalid")
-        sql = self.api.execute_statement.call_args.kwargs["sql"]
-        self.assertIn("claim_token = CAST(:token AS uuid)", sql)
-        self.assertIn("lease_expires_at > clock_timestamp()", sql)
+        self.assertEqual(self.statement["status"], "FAILED")
+        self.assertEqual(self.statement["error_code"], "invalid")
+
+    def test_only_the_current_owner_can_record_a_failure(self):
+        stranger = replace(self.claim, token="stranger")
+        with self.assertRaises(StatementPersistenceError):
+            self.writer.fail_statement(stranger, "FAILED", "invalid")
+        self.database.expire_leases()
+        with self.assertRaises(StatementPersistenceError):
+            self.writer.fail_statement(self.claim, "FAILED", "invalid")
+        self.assertEqual(self.statement["status"], "IN_PROGRESS")
+
+    def test_claim_is_exclusive_until_it_expires_or_fails(self):
+        with self.assertRaises(StatementBusyError):
+            self.writer.claim_statement(self.revision)
+        self.database.expire_leases()
+        second = self.writer.claim_statement(self.revision)
+        self.assertEqual(second.statement_uuid, self.claim.statement_uuid)
+        self.assertNotEqual(second.token, self.claim.token)
+        self.writer.fail_statement(second, "RETRYABLE_FAILED", "invalid")
+        third = self.writer.claim_statement(self.revision)
+        self.assertEqual(self.statement["attempts"], 3)
+
+        self.writer.save_statement(third, self.result)
+        self.assertIsNone(self.writer.claim_statement(self.revision))
 
     def test_lost_failure_update_preserves_the_original_reader_error(self):
+        self.database.expire_leases()
+
+        def read(*args, **kwargs):
+            self.database.expire_leases()
+            raise DocumentReadError("private")
+
         reader = Mock(spec=StatementExtractionService)
-        reader.extract_statement.side_effect = DocumentReadError("private")
-        self.api.execute_statement.return_value = {"numberOfRecordsUpdated": 0}
+        reader.extract_statement.side_effect = read
         with (
-            patch.object(
-                self.writer, "claim_statement", return_value=self.claim
-            ),
             self.assertLogs("book_keeper", level="WARNING") as logs,
             self.assertRaises(DocumentReadError),
         ):
-            BookKeeper(self.writer, reader).process_statement(
-                StatementRevision("bucket", "private.pdf", "v1")
-            )
+            BookKeeper(self.writer, reader).process_statement(self.revision)
         self.assertIn("statement_failure_write_failed", logs.output[0])
         self.assertNotIn("private", logs.output[0])
 
@@ -678,74 +655,68 @@ class WriterTests(TestCase):
         with self.assertRaises(StatementValidationError) as caught:
             self.writer.save_statement(self.claim, result)
         self.assertNotIn("private", str(caught.exception))
-        self.api.begin_transaction.assert_not_called()
-        self.api.execute_statement.assert_not_called()
+        self.assertEqual(self.database.calls["begin"], 0)
 
     def test_expired_claim_short_insert_or_failed_completion_rolls_back(self):
-        for responses in [
-            [{}],
-            [self.locked, self.saved],
-            [self.locked, {"numberOfRecordsUpdated": 2}, {}],
-        ]:
-            with self.subTest(responses=responses):
-                self.api.execute_statement.side_effect = responses
+        for operation, response in (
+            ("prepare_statement", {}),
+            ("insert_rows", {"numberOfRecordsUpdated": 1}),
+            ("complete_statement", {}),
+        ):
+            with self.subTest(operation=operation):
+                self.setUp()
+                self.database.fail(operation, response=response)
                 with self.assertRaises(StatementPersistenceError):
                     self.writer.save_statement(self.claim, self.result)
-                self.api.rollback_transaction.assert_called_once()
-                self.api.commit_transaction.assert_not_called()
-                self.api.reset_mock()
+                self.assert_nothing_saved()
 
-    def test_second_batch_failure_rolls_back_and_preserves_repeated_rows(self):
+    def test_repeated_rows_are_all_saved_across_batches(self):
         result = replace(
             self.result, transactions=[self.result.transactions[0]] * 101
         )
-        self.api.execute_statement.side_effect = [
-            self.locked,
-            {"numberOfRecordsUpdated": 100},
-            RuntimeError(),
-        ]
+        self.writer.save_statement(self.claim, result)
+        self.assertEqual(self.database.calls["insert_rows"], 2)
+        self.assertEqual(
+            [row["source_row_locator"] for row in self.database.rows],
+            [str(number) for number in range(1, 102)],
+        )
+        hashes = {row["transaction_hash"] for row in self.database.rows}
+        self.assertEqual(len(hashes), 1)
+
+    def test_second_batch_failure_rolls_back_the_first(self):
+        result = replace(
+            self.result, transactions=[self.result.transactions[0]] * 101
+        )
+        self.database.fail("insert_rows", on_call=2, error=RuntimeError())
         with self.assertRaises(RuntimeError):
             self.writer.save_statement(self.claim, result)
-        batches = [
-            json.loads(self.params(c)["rows"])
-            for c in self.api.execute_statement.call_args_list[1:]
-        ]
-        self.assertEqual([len(batch) for batch in batches], [100, 1])
-        self.assertEqual(batches[1][0]["source_row_locator"], "101")
-        self.assertEqual(
-            batches[0][0]["transaction_hash"],
-            batches[1][0]["transaction_hash"],
-        )
-        self.api.rollback_transaction.assert_called_once()
-        self.api.commit_transaction.assert_not_called()
+        self.assertEqual(self.database.calls["insert_rows"], 2)
+        self.assert_nothing_saved()
 
     def test_validated_empty_statement_with_no_period(self):
         result = replace(
             self.result, transactions=[], metadata={"validated_empty": True}
         )
-        self.api.execute_statement.side_effect = [self.locked, self.saved]
         self.writer.save_statement(self.claim, result)
-        fields = self.api.execute_statement.call_args.kwargs["parameters"]
-        periods = [
-            p["value"] for p in fields if p["name"].startswith("period_")
-        ]
-        self.assertEqual(periods, [{"isNull": True}] * 2)
-        self.api.commit_transaction.assert_called_once()
+        self.assertEqual(self.statement["status"], "COMPLETED")
+        self.assertIsNone(self.statement["period_start"])
+        self.assertIsNone(self.statement["period_end"])
+        self.assertEqual(self.database.calls["insert_rows"], 0)
 
     def test_resume_retries_only_outside_transaction(self):
-        resuming = ClientError(
-            {"Error": {"Code": "DatabaseResumingException"}},
-            "ExecuteStatement",
-        )
-        self.api.execute_statement.side_effect = [
-            resuming,
-            self.locked,
-            resuming,
-        ]
-        with patch("book_keeper.database_writer.aurora_client.sleep") as sleep:
-            self.assertEqual(
-                self.client.execute_statement("SELECT 1"), self.locked
-            )
-            with self.assertRaises(ClientError):
-                self.client.execute_statement("SELECT 1", transaction_id="tx")
+        self.database.fail("probe", error=RESUMING)
+        with patch.object(aurora_client, "sleep") as sleep:
+            response = self.client.execute_statement("SELECT 1")
+            self.assertEqual(response, {"records": [[{"longValue": 1}]]})
             sleep.assert_called_once_with(5)
+
+            self.database.fail("probe", error=RESUMING)
+            with (
+                self.assertRaises(ClientError),
+                self.client.transaction() as transaction_id,
+            ):
+                self.client.execute_statement(
+                    "SELECT 1", transaction_id=transaction_id
+                )
+            sleep.assert_called_once()
+        self.assertEqual(self.database.rollbacks, 1)

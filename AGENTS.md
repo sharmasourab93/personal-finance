@@ -33,8 +33,8 @@ and documentation disagree, trust the code and report the mismatch.
 | `personal_finance/book_keeper/` | Lambda that parses statement PDFs and writes to Aurora |
 | `personal_finance/data-auto-deploy/` | Migration runner and ordered SQL |
 | `infra/cfn/`, `infra/params/` | CloudFormation templates and their parameters |
-| `.github/scripts/`, `.github/workflows/` | Lambda builds and deployments |
-| `tests/` | Tests for each package |
+| `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
+| `tests/` | One folder for each area: `book_keeper`, `email_reader` and `data_auto_deploy` |
 
 These are not implemented: scheduled discovery, `sql/ledger/`, `sql/analytics/`
 and `book_keeper/receipt_readers/`. Do not describe them as working.
@@ -45,17 +45,20 @@ Run from the repository root with Python 3.14. Setup is in
 [CONTRIBUTING.md](CONTRIBUTING.md#set-up).
 
 ```shell
-# All tests. The ignored file imports local modules that are not in Git.
-python -m pytest --ignore=tests/email_reader/test_gmail_cli.py
+# All tests
+python -m pytest
 
 # By area
-python -m pytest tests/email_reader --ignore=tests/email_reader/test_gmail_cli.py
-python -m pytest tests/statement_readers
+python -m pytest tests/email_reader
+python -m pytest tests/book_keeper
 python -m pytest tests/data_auto_deploy
 ```
 
 If `test_migration_safety.py` is skipped, `pglast` is missing and the migration
-checks did not run. Report skipped tests. No workflow runs the test suite.
+checks did not run. Report skipped tests.
+
+`personal-finance-unittests.yml` runs the affected areas on pull requests, and
+everything on merges to `dev` and manual runs.
 
 ## Things that are easy to break
 
@@ -85,6 +88,16 @@ checks did not run. Report skipped tests. No workflow runs the test suite.
   BookKeeper timeout, and the queue visibility timeout at least six times that
   timeout.
 - Do not retry a database write that timed out. It may have succeeded.
+
+**Tests**
+- `tests/conftest.py` blocks network access. Mock external calls, and do not
+  weaken the block.
+- `tests/book_keeper/fake_database.py` copies the duplicate rules in migration
+  `0008`. If a new migration changes those rules, update both.
+- Do not add `__init__.py` to `tests/book_keeper/`. It would hide the real
+  `book_keeper` package.
+- A new test area also needs an entry in
+  `.github/scripts/select-test-areas.sh`.
 
 **Boundaries**
 - Only the Email Reader unlocks PDFs. BookKeeper expects unlocked files.

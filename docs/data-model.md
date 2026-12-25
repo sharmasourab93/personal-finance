@@ -119,7 +119,7 @@ hash and are both real, so the hash is indexed for searching but is not unique.
 | A statement and its rows are saved together or not at all | One database transaction |
 | Amounts are finite and not negative | Check constraint; `direction` holds debit or credit |
 | BookKeeper cannot change or delete saved rows | Database permissions for `bookkeeper_writer` |
-| Totals agree with the printed statement | Reader code only |
+| Totals agree with the printed statement | Reader code only, and [not for every layout](architecture.md#known-limitations) |
 
 Source: [migrations](../personal_finance/data-auto-deploy/sql/source),
 [aurora_writer.py](../personal_finance/book_keeper/database_writer/aurora_writer.py)

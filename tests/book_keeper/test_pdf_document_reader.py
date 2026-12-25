@@ -3,6 +3,7 @@
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+import pdfplumber
 from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pdfplumber.utils.exceptions import PdfminerException
 
@@ -11,7 +12,9 @@ from book_keeper.statement_readers.exceptions import (
     EncryptedDocumentError,
 )
 from book_keeper.statement_readers.models.statement_input import StatementInput
-from book_keeper.statement_readers.pdf.pdf_document_reader import PdfDocumentReader
+from book_keeper.statement_readers.pdf.pdf_document_reader import (
+    PdfDocumentReader,
+)
 
 
 class PdfDocumentReaderTests(TestCase):
@@ -20,8 +23,8 @@ class PdfDocumentReaderTests(TestCase):
         self.reader = PdfDocumentReader()
 
     def test_unencrypted_pdf_opens_once_without_credentials(self):
-        pdf = Mock()
-        pdf.doc.encryption = None
+        pdf = Mock(spec=pdfplumber.PDF)
+        pdf.doc = Mock(encryption=None)
         with patch("pdfplumber.open", return_value=pdf) as opened:
             with self.reader.open(self.statement) as document:
                 self.assertIs(document.pdf, pdf)
@@ -31,8 +34,8 @@ class PdfDocumentReaderTests(TestCase):
         pdf.close.assert_called_once()
 
     def test_rejects_encrypted_document_even_if_it_opens(self):
-        pdf = Mock()
-        pdf.doc.encryption = ("key", {})
+        pdf = Mock(spec=pdfplumber.PDF)
+        pdf.doc = Mock(encryption=("key", {}))
         with patch("pdfplumber.open", return_value=pdf):
             with self.assertRaises(EncryptedDocumentError):
                 self.reader.open(self.statement)
