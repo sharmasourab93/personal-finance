@@ -15,6 +15,7 @@ client_secret_*.apps.googleusercontent.com.json
 /personal_finance/email_reader/gmail/authorize.py
 /personal_finance/email_reader/gmail/local.py
 
+
 # Local interpreter and generated Python files.
 /pfin/
 *.egg-info/

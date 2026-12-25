@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(./financial_data/**)",
+      "Read(./**/config.json)",
+      "Read(./**/client_secret_*)",
+      "Read(./**/email_labels.seed.json)"
+    ]
+  }
+}
