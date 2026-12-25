@@ -10,11 +10,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
+import boto3
 import pytest
 from botocore.exceptions import ClientError
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import NameObject
 
+from aws_mocks import aws_client
 from email_reader.core.models import EmailAttachment, EmailMessage
 from email_reader.dynamodb import EmailReaderDynamoDBApi
 from email_reader.email_discovery import EmailDiscovery
@@ -98,12 +100,17 @@ def statement_pdf():
 
 @pytest.fixture
 def aws_clients():
-    return SimpleNamespace(dynamodb=Mock(), s3=Mock(), sqs=Mock(), ssm=Mock())
+    return SimpleNamespace(
+        **{
+            service: aws_client(service)
+            for service in ("dynamodb", "s3", "sqs", "ssm")
+        }
+    )
 
 
 @pytest.fixture
 def lambda_handler(aws_clients, monkeypatch):
-    session = Mock()
+    session = Mock(spec=boto3.Session)
     session.client.side_effect = lambda service, **kwargs: getattr(
         aws_clients, service
     )

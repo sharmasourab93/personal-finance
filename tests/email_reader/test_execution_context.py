@@ -6,6 +6,7 @@ from unittest.mock import Mock, call
 import boto3
 import pytest
 
+from aws_mocks import aws_client
 from email_reader import execution_context
 from email_reader.core.errors import AuthenticationError, EmailReaderError
 from email_reader.dynamodb import EmailReaderDynamoDBApi
@@ -46,7 +47,7 @@ def test_discovery_without_labels_needs_no_aws_or_gmail_client(
     dynamodb, mock_gmail
 ):
     dynamodb.get_items.return_value = []
-    session = Mock()
+    session = Mock(spec=boto3.Session)
     discovery = build_email_discovery(
         dynamodb=dynamodb, aws_session=session, environment=_SETTINGS
     )
@@ -72,8 +73,8 @@ def test_discovery_credentials_are_loaded_lazily_and_reused_per_connection(
         "DYNAMODB_LABELS_TABLE_NAME": "labels",
         "DYNAMODB_TABLE_NAME": "legacy-table",
     }
-    session = Mock()
-    ssm = session.client.return_value
+    session = Mock(spec=boto3.Session)
+    ssm = session.client.return_value = aws_client("ssm")
     if use_ssm:
         settings["GMAIL_CREDENTIALS_REFERENCE"] = "/test/oauth"
         ssm.get_parameter.return_value = {
@@ -155,8 +156,8 @@ def test_extraction_uses_one_ssm_client_and_skips_password_secret_for_no_pdf(
         "GMAIL_CREDENTIALS_REFERENCE": "/test/oauth",
         "STATEMENT_PASSWORDS_REFERENCE": "/test/statements",
     }
-    session = Mock()
-    ssm, s3 = Mock(), Mock()
+    session = Mock(spec=boto3.Session)
+    ssm, s3 = aws_client("ssm"), aws_client("s3")
     clients = {"ssm": ssm, "s3": s3}
     session.client.side_effect = clients.__getitem__
     ssm.get_parameter.return_value = {
@@ -223,12 +224,12 @@ def test_extraction_client_initialization_failure_is_sanitized(
     dynamodb, caplog, unavailable_service
 ):
     original = RuntimeError("private-service-endpoint")
-    session = Mock()
+    session = Mock(spec=boto3.Session)
 
     def connect(service):
         if service == unavailable_service:
             raise original
-        return Mock()
+        return aws_client(service)
 
     session.client.side_effect = connect
     with pytest.raises(RuntimeError) as failure:
@@ -249,7 +250,7 @@ def test_discovery_bound_reader_rejects_other_connections_before_secret_lookup(
 ):
     constructor = Mock()
     monkeypatch.setattr(execution_context, "EmailDiscovery", constructor)
-    session = Mock()
+    session = Mock(spec=boto3.Session)
     build_email_discovery(
         dynamodb=dynamodb,
         environment={

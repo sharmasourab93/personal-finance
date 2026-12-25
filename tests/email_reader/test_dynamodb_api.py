@@ -1,7 +1,6 @@
 """Unit tests for the low-level DynamoDB adapter."""
 
 from decimal import Decimal
-from unittest.mock import Mock
 
 import boto3
 import pytest
@@ -14,6 +13,7 @@ from botocore.exceptions import (
 )
 from botocore.stub import Stubber
 
+from aws_mocks import aws_client
 from email_reader.core.errors import (
     DynamoDBConditionFailedError,
     DynamoDBError,
@@ -46,7 +46,7 @@ def wire_db():
 
 @pytest.fixture
 def fake_db():
-    client = Mock()
+    client = aws_client("dynamodb")
     return DynamoDBApi(client), client
 
 

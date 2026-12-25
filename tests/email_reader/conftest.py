@@ -1,38 +1,16 @@
-"""Shared fixtures for the offline email reader tests."""
+"""Shared fixtures for the email reader tests."""
 
-import os
-import socket
-from unittest.mock import patch
+from pathlib import Path
 
 import pytest
 
+_GMAIL = (
+    Path(__file__).resolve().parents[2] / "personal_finance/email_reader/gmail"
+)
 
-@pytest.fixture(autouse=True)
-def offline(monkeypatch):
-    """Fail the test if an SDK attempts to contact a real network service."""
-    attempts = []
-
-    def reject_network(*args, **kwargs):
-        attempts.append(True)
-        raise AssertionError("Email reader unit tests must mock network I/O")
-
-    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "synthetic-test-key")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "synthetic-test-secret")
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
-    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
-    monkeypatch.delenv("AWS_PROFILE", raising=False)
-    monkeypatch.delenv("AWS_DEFAULT_PROFILE", raising=False)
-    for name in ("getaddrinfo", "create_connection"):
-        monkeypatch.setattr(socket, name, reject_network)
-    # Patching the methods on the existing class also protects imported SDKs.
-    with (
-        patch.object(socket.socket, "connect", reject_network),
-        patch.object(socket.socket, "connect_ex", reject_network),
-    ):
-        yield
-    assert not attempts, "A test attempted to use the network"
+# These command modules are kept out of Git, so a fresh clone cannot test them.
+if not all((_GMAIL / name).is_file() for name in ("authorize.py", "local.py")):
+    collect_ignore = ["test_gmail_cli.py"]
 
 
 @pytest.fixture

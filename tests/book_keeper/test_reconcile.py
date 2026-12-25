@@ -5,6 +5,7 @@ from copy import deepcopy
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from book_keeper.database_writer.aurora_client import AuroraClient
 from book_keeper.reconcile import (
     ReconciliationBlocked,
     preview,
@@ -39,7 +40,9 @@ def pairs():
 
 class ReconcileTests(TestCase):
     def setUp(self):
-        self.client = Mock(database_identity=("dev", "book_keeper"))
+        self.client = Mock(
+            spec=AuroraClient, database_identity=("dev", "book_keeper")
+        )
         self.query = self.enterContext(patch("book_keeper.reconcile._query"))
         self.query.return_value = pairs()
         self.plan = preview(self.client, "tx")

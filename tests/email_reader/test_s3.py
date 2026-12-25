@@ -7,6 +7,8 @@ from unittest.mock import Mock, call
 import pytest
 from botocore.exceptions import ClientError
 
+from aws_mocks import aws_client
+from email_reader.core.contracts import PdfValidator
 from email_reader.core.errors import PdfProcessingError, StorageError
 from email_reader.s3 import S3Api, s3_api
 
@@ -23,8 +25,8 @@ def error(code, operation="PutObject"):
 
 @pytest.fixture
 def adapter(monkeypatch):
-    client = Mock()
-    validator = Mock()
+    client = aws_client("s3")
+    validator = Mock(spec=PdfValidator)
     sleep = Mock()
     monkeypatch.setattr(s3_api, "time", SimpleNamespace(sleep=sleep))
     return S3Api(client, validator), client, validator, sleep

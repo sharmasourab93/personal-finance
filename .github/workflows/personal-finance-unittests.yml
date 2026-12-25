@@ -1,0 +1,103 @@
+name: Unit Tests For Personal Finance Repository
+
+# Pull requests run the areas they change. Merges to dev and manual runs run
+# everything. No step uses AWS credentials or repository secrets.
+on:
+  pull_request:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Select tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      areas: ${{ steps.select.outputs.areas }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # A pull request is checked out as a merge commit. Its first parent
+          # is the target branch, so the comparison covers the whole request.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Select affected areas
+        id: select
+        run: bash .github/scripts/select-test-areas.sh
+
+  tests:
+    name: Test ${{ matrix.area }}
+    needs: select
+    if: needs.select.outputs.areas != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        area: ${{ fromJSON(needs.select.outputs.areas) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check -e . --group email-reader-test --group schema-test
+
+      - name: Run tests
+        env:
+          AREA: ${{ matrix.area }}
+        run: python -m pytest "tests/$AREA" tests/test_isolation.py -ra
+
+      - name: Confirm the tests left the repository unchanged
+        if: always()
+        run: |
+          changes="$(git status --porcelain)"
+          if [[ -n "$changes" ]]; then
+            echo "::error::The tests changed files in the repository."
+            echo "$changes"
+            exit 1
+          fi
+
+      - name: Build and verify the BookKeeper package
+        if: matrix.area == 'book_keeper'
+        run: |
+          bash .github/scripts/build-lambda.sh
+          python -I -S .github/scripts/check-lambda-package.py book-keeper
+
+      - name: Build and verify the Email Reader package
+        if: matrix.area == 'email_reader'
+        run: |
+          bash .github/scripts/build-email-reader-lambda.sh
+          python -I -S .github/scripts/check-lambda-package.py email-reader
+
+  # Require only this check in the branch rule. It always reports a result.
+  tests-passed:
+    name: tests-passed
+    needs: [select, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any check failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::At least one selected check did not pass."
+          exit 1

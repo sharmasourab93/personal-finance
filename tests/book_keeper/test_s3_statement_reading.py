@@ -2,10 +2,11 @@
 
 from io import BytesIO
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from botocore.exceptions import ClientError
 
+from aws_mocks import aws_client
 from book_keeper.statement_readers.api import extract_transactions
 from book_keeper.statement_readers.exceptions import (
     DocumentNotFoundError,
@@ -15,7 +16,7 @@ from book_keeper.statement_readers.exceptions import (
 from book_keeper.statement_readers.storage.s3_document_store import (
     S3DocumentStore,
 )
-from tests.statement_readers.test_statement_readers import SCAPIA, context_for
+from tests.book_keeper.samples import SCAPIA, context_for
 
 
 class S3StatementReadingTests(TestCase):
@@ -25,7 +26,7 @@ class S3StatementReadingTests(TestCase):
         self.bucket = "synthetic-statements"
         self.key = "pfin-sourab/statements/credit card/statement + copy.pdf"
         self.location = f"s3://{self.bucket}/{self.key}"
-        self.client = Mock()
+        self.client = aws_client("s3")
         self.client.get_object.return_value = {
             "Body": BytesIO(b"synthetic-pdf-bytes")
         }

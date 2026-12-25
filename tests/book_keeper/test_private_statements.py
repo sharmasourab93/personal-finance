@@ -1,6 +1,6 @@
 """Opt-in integration checks against private PDFs, with sanitized assertions.
 
-Run from the repo root: python -m tests.statement_readers.test_private_statements
+Run from the repo root: python -m tests.book_keeper.test_private_statements
 Set STATEMENT_PASSWORDS to the Email Reader JSON for encrypted fixtures.
 No private PDF bytes, passwords, balances, or transaction text are stored here.
 """
@@ -27,7 +27,6 @@ from book_keeper.statement_readers.models.statement_input import StatementInput
 from book_keeper.statement_readers.pdf.pdf_document_reader import (
     PdfDocumentReader,
 )
-
 from email_reader.core.errors import PdfProcessingError
 from email_reader.file_processor.pdf_processor import PdfProcessor
 
@@ -388,10 +387,15 @@ class PrivateStatementTests(unittest.TestCase):
             str(self.paths[name]) for name in EXPECTED if name in self.paths
         ]
         try:
-            with patch.object(
-                Path, "read_bytes", lambda path: self.unlocked[path]
-            ), patch.object(
-                Path, "read_text", side_effect=AssertionError("Config read")
+            with (
+                patch.object(
+                    Path, "read_bytes", lambda path: self.unlocked[path]
+                ),
+                patch.object(
+                    Path,
+                    "read_text",
+                    side_effect=AssertionError("Config read"),
+                ),
             ):
                 output = extract_transactions(paths)
         except Exception as exc:
@@ -412,8 +416,9 @@ class PrivateStatementTests(unittest.TestCase):
 
     def test_local_bob_without_password_configuration(self) -> None:
         path = self.paths["BOB"]
-        with patch.dict(os.environ, {}, clear=True), patch.object(
-            Path, "read_bytes", return_value=self.unlocked[path]
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(Path, "read_bytes", return_value=self.unlocked[path]),
         ):
             result = extract_transactions([str(path)])
         self.assertEqual(len(result["bob_bank_account"]), EXPECTED["BOB"][1])

@@ -21,7 +21,7 @@ from book_keeper.statement_readers.readers.credit_cards.icici_credit_card_reader
 from book_keeper.statement_readers.registry.reader_registry import (
     ReaderRegistry,
 )
-from tests.statement_readers.test_statement_readers import context_for
+from tests.book_keeper.samples import context_for
 
 
 class LegacyHdfcTests(TestCase):

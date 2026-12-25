@@ -11,6 +11,9 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import boto3
+
+from aws_mocks import aws_client
 from book_keeper.database_writer.aurora_client import AuroraClient
 from book_keeper.recover import RecoveryBlocked, Target, main, recover
 from book_keeper.statement_readers.models.financial_transaction import (
@@ -18,6 +21,9 @@ from book_keeper.statement_readers.models.financial_transaction import (
 )
 from book_keeper.statement_readers.models.statement_result import (
     StatementResult,
+)
+from book_keeper.statement_readers.statement_extraction_service import (
+    StatementExtractionService,
 )
 
 
@@ -34,8 +40,8 @@ class RecoveryTests(TestCase):
             database_name="db",
             secret_arn="secret",
         )
-        session = Mock()
-        self.api = session.client.return_value
+        session = Mock(spec=boto3.Session)
+        self.api = session.client.return_value = aws_client("rds-data")
         self.api.begin_transaction.return_value = {"transactionId": "tx"}
         self.api.execute_statement.side_effect = self.query
         with patch.dict(os.environ, AURORA_CONNECTION=json.dumps(config)):
@@ -52,7 +58,7 @@ class RecoveryTests(TestCase):
             "on",
         ]
         self.target = Target(uuid4(), "sbi_bank_account", 2)
-        self.reader = Mock()
+        self.reader = Mock(spec=StatementExtractionService)
         location = "s3://bucket/private.pdf"
         row = FinancialTransaction(
             location,

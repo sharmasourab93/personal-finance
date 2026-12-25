@@ -4,7 +4,7 @@ from io import BytesIO
 from unittest.mock import Mock
 
 import pytest
-from pypdf import PdfReader, PdfWriter
+from pypdf import PageObject, PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
 from pypdf.generic import DecodedStreamObject
 from pypdf.xmp import XmpInformation
@@ -192,11 +192,13 @@ def test_corrupt_lazy_page_content_has_safe_error(
                 raise PdfReadError(_PARSER_SECRET)
 
         contents = BrokenOperations()
-    page = Mock()
+    page = Mock(spec=PageObject)
     page.get_contents.return_value = contents
     monkeypatch.setattr(
         "pypdf.PdfReader",
-        Mock(return_value=Mock(is_encrypted=False, pages=[page])),
+        Mock(
+            return_value=Mock(spec=PdfReader, is_encrypted=False, pages=[page])
+        ),
     )
 
     with pytest.raises(PdfProcessingError) as caught:
@@ -208,7 +210,7 @@ def test_corrupt_lazy_page_content_has_safe_error(
 
 
 def test_pdf_decrypt_exception_is_sanitized(processor, monkeypatch, caplog):
-    reader = Mock(is_encrypted=True)
+    reader = Mock(spec=PdfReader, is_encrypted=True)
     reader.decrypt.side_effect = PdfReadError(_PARSER_SECRET)
     monkeypatch.setattr("pypdf.PdfReader", Mock(return_value=reader))
 
@@ -225,7 +227,7 @@ def test_output_writer_failure_is_sanitized(
     processor, make_pdf, monkeypatch, caplog
 ):
     encrypted = make_pdf(algorithm="AES-256")
-    writer = Mock()
+    writer = Mock(spec=PdfWriter)
     writer.write.side_effect = OSError(_PARSER_SECRET)
     monkeypatch.setattr("pypdf.PdfWriter", Mock(return_value=writer))
 
@@ -284,7 +286,7 @@ def test_rewritten_bytes_are_reopened_and_validated(
     processor, make_pdf, monkeypatch, caplog
 ):
     encrypted = make_pdf(algorithm="AES-256")
-    writer = Mock()
+    writer = Mock(spec=PdfWriter)
     writer.write.return_value = None
     monkeypatch.setattr("pypdf.PdfWriter", Mock(return_value=writer))
 

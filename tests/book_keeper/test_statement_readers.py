@@ -25,38 +25,7 @@ from book_keeper.statement_readers.readers.credit_cards.federal_credit_card_read
 from book_keeper.statement_readers.readers.credit_cards.hdfc_credit_card_reader import (
     HdfcCreditCardReader,
 )
-
-
-def context_for(
-    text: str, tables: list | None = None, words: list | None = None
-) -> StatementContext:
-    """Construct an opened-document double using only synthetic content."""
-
-    page = Mock()
-    page.extract_text.return_value = text
-    page.extract_tables.return_value = tables or []
-    page.extract_words.return_value = words or []
-    page.filter.return_value = page
-    page.dedupe_chars.return_value = page
-    pdf = Mock(pages=[page])
-    pdf.doc.encryption = None
-    return StatementContext(
-        StatementInput("renamed.pdf", b""), Mock(pdf=pdf)
-    )
-
-
-SCAPIA = """Scapia Federal Credit Card
-XXXXXXXXXXXX1234 01 Sep 2026 - 30 Sep 2026
-Previous balance ₹100.00
-Payments and refunds -₹100.00
-Transactions +₹120.00
-Cash withdrawal +₹0.00
-Fees and interest +₹0.00
-New balance ₹120.00
-Your Transactions
-10-09-2026 · 10:30 Synthetic merchant ₹120.00
-11-09-2026 · 09:15 Synthetic payment Payment +₹100.00
-"""
+from tests.book_keeper.samples import SCAPIA, context_for
 
 
 class StatementReaderTests(TestCase):
