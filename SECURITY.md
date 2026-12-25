@@ -22,8 +22,7 @@ its location, not its value.
 
 ## What is sensitive here
 
-- Statement PDFs, email content and the transactions or transaction statements 
-  extracted from them
+- Statement PDFs, email content and the transactions extracted from them
 - Account and card references, balances and statement passwords
 - Gmail OAuth credentials, AWS credentials and database logins
 - AWS account IDs, resource IDs and endpoints

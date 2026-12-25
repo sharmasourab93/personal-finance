@@ -41,4 +41,4 @@ a user.
 - [Database template](../../infra/cfn/book-keeper-aurora.yml) and
   [settings](../../infra/params/aurora-bookkeeper.json)
 - [Readiness logic](../../personal_finance/book_keeper/database_writer/aurora_client.py)
-  and [tests](../../tests/statement_readers/test_aurora_startup.py)
+  and `test_aurora_startup.py` under [tests](../../tests)

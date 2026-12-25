@@ -51,7 +51,7 @@ PostgreSQL, CloudFormation and GitHub Actions.
 
 The Email Reader finds new messages, unlocks their PDFs and stores them in S3.
 Each new statement notifies BookKeeper, which checks the transactions and saves
-them to Aurora Postgres Database.
+them to Aurora PostgreSQL.
 
 ```mermaid
 flowchart TD

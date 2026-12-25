@@ -71,7 +71,7 @@ Events carry references, not statement content.
 
 ## 4. High-level design
 
-This view shows the components and network. The [README](../README.md#how-it-works)
+This view shows the components and network. The [README](../README.md#how-it-works-in-brief)
 has the step-by-step data flow.
 
 ```mermaid

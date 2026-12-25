@@ -27,10 +27,9 @@ tables or building readers.
    and one bank or card issuer for a pilot. Review the open decisions below
    before changing the database.
 
-The 24 December 2026 dev review found **3,696 confirmed source rows** and
-**541 investment or pension email candidates**. These are historical counts.
-The candidates were identified from email metadata and could include notices
-or repeated deliveries. Refresh both counts before measuring coverage.
+Count the confirmed source rows and the investment or pension email candidates
+before measuring coverage. Earlier candidates were identified from email
+metadata and could include notices or repeated deliveries.
 
 Keep raw email bodies, statements, account identifiers and credentials out of
 Git, logs and shared reports. Use the existing Email Reader password mechanism

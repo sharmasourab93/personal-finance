@@ -75,8 +75,7 @@ No workflow runs the tests, so run them yourself before opening a pull request.
    [`build_default_service`](personal_finance/book_keeper/statement_readers/api.py).
 5. Add tests with synthetic text. Cover a valid statement, a malformed row, a
    total that does not match, and a similar document that must be rejected.
-   [`test_statement_layouts.py`](tests/statement_readers/test_statement_layouts.py)
-   has examples.
+   `test_statement_layouts.py`, under [`tests/`](tests), has examples.
 
 Keep an existing `reader_key` unchanged. It is stored with each transaction and
 is part of the transaction hash.
@@ -103,7 +102,8 @@ is part of the transaction hash.
 ## Open a pull request
 
 1. Create a branch from `dev` and target `dev`.
-2. Keep the pull request to one change.
+2. Keep the pull request to one change. Start its title with the type of change,
+   such as `feat:`, `fix:`, `docs:`, `ci:` or `chore:`.
 3. Describe what changed and why, how you tested it, and any effect on stored
    data or migrations.
 4. Update the documentation in the same pull request if behavior changes.
