@@ -8,6 +8,26 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Test workflow and stronger tests (#15, 2026-12-25)
+
+#### Added
+
+- A workflow that runs the affected tests on pull requests, and all tests on
+  merges to `dev` and manual runs. It also builds both Lambda packages.
+- A block on network access in every test.
+- The same set of checks for all eight statement readers, and an in-memory
+  database for BookKeeper tests.
+
+#### Changed
+
+- Renamed `tests/statement_readers` to `tests/book_keeper`.
+- Tests now run from a fresh clone without extra options.
+
+#### Removed
+
+- Two unused modules: `credit_card_transactions.py` in BookKeeper and
+  `observability.py` in the Email Reader.
+
 ### Project documentation (#14, 2026-12-25)
 
 #### Added

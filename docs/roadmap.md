@@ -13,6 +13,7 @@ What has been built, and what comes next. Plans have no dates and can change.
 | December 2026 | Aurora database and migrations (#10, #11) | Added a relational store with controlled schema changes |
 | December 2026 | Statement saving and duplicate detection (#12) | Completed the path from email to database, and made repeats safe |
 | December 2026 | Repository restructure and documentation (#13, #14) | Made the project easier to navigate and review |
+| December 2026 | Test workflow and stronger tests (#15) | Shows whether a change breaks the tests before it is merged |
 
 The [changelog](../CHANGELOG.md) has the details.
 
@@ -23,7 +24,8 @@ The [changelog](../CHANGELOG.md) has the details.
 - Send an alert when a message reaches a dead-letter queue.
 
 **Make changes safer**
-- Run the tests on every pull request, and make them pass from a fresh clone.
+- Compare every ICICI card layout with its printed totals, and check card
+  transaction dates against the statement period.
 - Stop the migration runner after the first failure.
 - Send permanent failures to review without five attempts.
 - Replace stored AWS keys in GitHub with short-lived credentials.

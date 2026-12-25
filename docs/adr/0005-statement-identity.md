@@ -44,4 +44,4 @@ Conflicts become frequent, or a bank is found to reuse filenames.
 
 - [Migration 0008](../../personal_finance/data-auto-deploy/sql/source/0008_statement_identity_and_message_trace.sql)
 - [Database writer](../../personal_finance/book_keeper/database_writer/aurora_writer.py)
-  and `test_statement_identity.py` under [tests](../../tests)
+  and [tests](../../tests/book_keeper/test_statement_identity.py)

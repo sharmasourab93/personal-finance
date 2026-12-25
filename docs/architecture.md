@@ -12,8 +12,8 @@ running cost.
 |---|---|---|
 | F1 | Find new messages in selected Gmail labels | Deployed, Tested |
 | F2 | Unlock password-protected PDFs and store them | Deployed, Tested |
-| F3 | Read statements from HDFC, ICICI, SBI and Bank of Baroda accounts, and HDFC, ICICI, SBI and Federal (Scapia) credit cards | Deployed, Tested except Bank of Baroda |
-| F4 | Check extracted transactions against the figures printed on the statement | Deployed, Tested |
+| F3 | Read statements from HDFC, ICICI, SBI and Bank of Baroda accounts, and HDFC, ICICI, SBI and Federal (Scapia) credit cards | Deployed, Tested |
+| F4 | Check extracted transactions against the figures printed on the statement | Deployed, Tested; [some checks are missing](#known-limitations) |
 | F5 | Save each statement and its transactions once | Deployed, Tested |
 | F6 | Detect copies, and flag conflicting versions for review | Deployed, Tested |
 | F7 | Apply database changes in order and only once | Deployed, Tested |
@@ -29,7 +29,7 @@ AWS, Gmail or a real PostgreSQL database.
 
 | ID | Quality | How the design meets it |
 |---|---|---|
-| N1 | **Correctness:** reject data that looks wrong | Exactly one reader must match, and totals must agree. Amounts are saved as exact decimals. |
+| N1 | **Correctness:** reject data that looks wrong | Exactly one reader must match, and unclear rows are rejected. Totals or balances are compared where the reader supports it. Amounts are saved as exact decimals. |
 | N2 | **Idempotency:** repeated delivery changes nothing | Conditional writes in DynamoDB, and claims and unique indexes in Aurora |
 | N3 | **Reliability:** a failure does not lose work | Queues, limited retries and dead-letter queues |
 | N4 | **Isolation:** one bad document does not block others | One extraction task or statement message per invocation, and one database transaction per statement |
@@ -223,6 +223,10 @@ storage, messaging and the database, then the two Lambdas.
   [migration runner](../personal_finance/data-auto-deploy/deploy.py) that records
   checksums, takes a lock and rejects statements that would delete stored data.
 
+The [test workflow](../.github/workflows/personal-finance-unittests.yml) is
+separate and deploys nothing. It runs the affected tests on each pull request, and
+all of them after a merge to `dev`.
+
 Security controls and gaps are in the [security policy](../SECURITY.md).
 
 ## 8. Trade-offs
@@ -241,8 +245,12 @@ The reasoning is in the [decision records](adr/README.md), which also cover the
 ## Known limitations
 
 - **No alarms or dashboards.** Failures must be found by checking queues and logs.
-- **No automated test runs.** GitHub Actions checks that the Lambda packages can
-  be imported but does not run the test suite.
+- **Some reader checks are missing.** Two of the three ICICI card layouts are not
+  compared with printed totals, and that reader does not check the closing
+  balance. The HDFC and ICICI card readers accept dates outside the statement
+  period.
+- **Tests do not use a real database.** Migration syntax is checked, but how the
+  SQL behaves on PostgreSQL is not.
 - **Permanent failures are retried** like temporary ones.
 - **A failed migration does not stop later ones** in the same run.
 - **The NAT instance is a single point of failure.**
