@@ -1,0 +1,42 @@
+name: Architecture proposal
+description: Propose a change to the design, data model or infrastructure.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Open this before writing any code. Issues are public, so do not include financial data, credentials, AWS account IDs or endpoints.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What does the current design prevent or make difficult?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the change and the components it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Include keeping the current design, and why you prefer this proposal.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact and risks
+      description: Cover stored data, migrations, security, cost, failure handling and rollback where they apply.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: This proposal contains no personal, financial or credential data.
+          required: true

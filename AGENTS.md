@@ -1,0 +1,101 @@
+# Agent guide
+
+Personal finance ingestion: Gmail statements are extracted, validated and saved
+to Aurora PostgreSQL. The pipeline runs against real financial data. When code
+and documentation disagree, trust the code and report the mismatch.
+
+## Hard rules
+
+- **Never open private files.** This covers `financial_data/`, any
+  `config.json`, `client_secret_*` files and `email_labels.seed.json`. Do not
+  set `PERSONAL_FINANCE_PRIVATE_TESTS`.
+- **Never write sensitive values** to code, fixtures, logs, documents or
+  commits. This includes account references, balances, transaction text, email
+  addresses, credentials, AWS account IDs, resource IDs and endpoints.
+- **Do not deploy or call AWS or Gmail without explicit approval.** This
+  includes dispatching workflows and running `deploy.py`,
+  `book_keeper.recover`, `book_keeper.reconcile` or `aurora-tunnel.py`.
+- **Do not commit, push or merge unless asked.** A push to `dev`, `qa` or
+  `main` that changes `personal_finance/data-auto-deploy/sql/**/*.sql` runs
+  migrations on a live database.
+- **Never edit an applied migration.** Add a new numbered file.
+- **Use `Decimal` for money.** The float conversion in
+  `FinancialTransaction.to_dict` is for the API payload only. Database writes
+  use `serialization.py`, which keeps exact values.
+- **Readers fail closed.** Raise on unknown layouts, unrecognized rows and
+  totals that do not match. Never skip a row or guess a value.
+
+## Repository map
+
+| Path | Contents |
+|---|---|
+| `personal_finance/email_reader/` | Lambda for Gmail discovery, stream dispatch and extraction |
+| `personal_finance/book_keeper/` | Lambda that parses statement PDFs and writes to Aurora |
+| `personal_finance/data-auto-deploy/` | Migration runner and ordered SQL |
+| `infra/cfn/`, `infra/params/` | CloudFormation templates and their parameters |
+| `.github/scripts/`, `.github/workflows/` | Lambda builds and deployments |
+| `tests/` | Tests for each package |
+
+These are not implemented: scheduled discovery, `sql/ledger/`, `sql/analytics/`
+and `book_keeper/receipt_readers/`. Do not describe them as working.
+
+## Commands
+
+Run from the repository root with Python 3.14. Setup is in
+[CONTRIBUTING.md](CONTRIBUTING.md#set-up).
+
+```shell
+# All tests. The ignored file imports local modules that are not in Git.
+python -m pytest --ignore=tests/email_reader/test_gmail_cli.py
+
+# By area
+python -m pytest tests/email_reader --ignore=tests/email_reader/test_gmail_cli.py
+python -m pytest tests/statement_readers
+python -m pytest tests/data_auto_deploy
+```
+
+If `test_migration_safety.py` is skipped, `pglast` is missing and the migration
+checks did not run. Report skipped tests. No workflow runs the test suite.
+
+## Things that are easy to break
+
+**Imports and packaging**
+- `personal_finance/` is the source root. Import `book_keeper...` and
+  `email_reader...`, never `personal_finance.book_keeper...`.
+- The BookKeeper ZIP is flattened. The import code at the top of its
+  `lambda_handler.py` restores the package name, so keep it first.
+- Lambda dependencies come from each package's `requirements.txt`, not
+  `pyproject.toml`.
+- `except A, B:` without parentheses is valid in Python 3.14. Do not "fix" it.
+
+**Statement identity**
+- `transaction_hash` can legitimately repeat. Do not make it unique or use it
+  to remove rows. A row is identified by its statement and
+  `source_row_locator`.
+- Do not change `transaction_hash`, `statement_fingerprint` or an existing
+  `reader_key` without a migration plan. Stored rows depend on them, and
+  migration `0008` contains a matching SQL version of the fingerprint.
+- `CONFLICT` from `source.prepare_statement` means a person must review the
+  statement. Do not resolve it automatically.
+
+**Delivery and timing**
+- SQS and DynamoDB Streams can deliver more than once. Keep handlers safe to
+  repeat.
+- Keep the statement lease (3 minutes, in `aurora_writer.py`) longer than the
+  BookKeeper timeout, and the queue visibility timeout at least six times that
+  timeout.
+- Do not retry a database write that timed out. It may have succeeded.
+
+**Boundaries**
+- Only the Email Reader unlocks PDFs. BookKeeper expects unlocked files.
+- Log fixed reason codes. New exceptions in BookKeeper need an entry in
+  `failure_code`, and a decision on whether they belong in
+  `PERMANENT_FAILURES`.
+
+## Making changes
+
+- Agree on a plan before changing architecture, schema or behavior.
+- Keep changes small and leave unrelated formatting alone.
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md) to add a reader or migration.
+- Update the documentation and [CHANGELOG.md](CHANGELOG.md) with the change.
+- Report what you ran, what was skipped and what you could not verify.
