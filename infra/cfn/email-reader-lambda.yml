@@ -78,7 +78,7 @@ Resources:
       # Lambda rejects a value below its own timeout, so keep this just above it.
       # It applies after a crash or timeout. The function shortens it to 45
       # seconds for a task that it reports as failed.
-      VisibilityTimeout: 45
+      VisibilityTimeout: 960
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt ExtractionDeadLetterQueue.Arn
         maxReceiveCount: 2
