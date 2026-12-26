@@ -1077,6 +1077,7 @@ def notification_pipeline(lambda_handler, aws_clients, monkeypatch):
         messages.list.return_value.execute.return_value = {
             "messages": [{"id": "email-id"}]
         }
+        pipeline.messages = messages
         messages.get.side_effect = pipeline.gmail_message
         monkeypatch.setattr(
             GmailReader, "get_client", Mock(return_value=client)
@@ -1237,5 +1238,84 @@ def test_notification_with_a_file_is_registered_for_review(
     assert pipeline.extract()["batchItemFailures"]
     assert pipeline.row["extraction_error"] == {
         "S": "unsupported_notification_attachment"
+    }
+    assert pipeline.objects == {}
+
+
+def test_sbi_failed_registration_can_replay_with_html_and_generic_logo(
+    notification_pipeline,
+):
+    label = "Bank/SBI/Transactions"
+    sample = SAMPLES[label]
+    pipeline = notification_pipeline(label, subject="Remittance advice")
+    original = pipeline.gmail_message
+
+    def multipart(**request):
+        gmail = original(**request)
+        payload = gmail.execute.return_value["payload"]
+        html = (
+            sample.content.replace(">Sender<", ">By<") + '<img src="cid:logo">'
+        )
+        payload["parts"] = [
+            {
+                "mimeType": "multipart/alternative",
+                "parts": [
+                    {
+                        "mimeType": "text/plain",
+                        "body": {
+                            "data": base64.urlsafe_b64encode(
+                                b"Flattened text"
+                            ).decode()
+                        },
+                    },
+                    {
+                        "mimeType": "text/html",
+                        "body": {
+                            "data": base64.urlsafe_b64encode(
+                                html.encode()
+                            ).decode()
+                        },
+                    },
+                ],
+            },
+            {
+                "mimeType": "application/octet-stream",
+                "filename": "icon.png",
+                "body": {"attachmentId": "unused"},
+                "headers": [
+                    {"name": "Content-Disposition", "value": "inline"},
+                    {"name": "Content-ID", "value": "<logo>"},
+                ],
+            },
+        ]
+        return gmail
+
+    pipeline.messages.get.side_effect = multipart
+    pipeline.discover()
+    assert pipeline.row["has_attachment"] == {"BOOL": False}
+    pipeline.row["extraction_status"] = {"S": "FAILED"}
+    pipeline.row["has_attachment"] = {"BOOL": True}
+    assert pipeline.extract() == {"batchItemFailures": []}
+    assert pipeline.status == "COMPLETED"
+    assert pipeline.row["has_attachment"] == {"BOOL": False}
+    (upload,) = pipeline.objects.values()
+    assert json.loads(upload["Body"])["body"] == expected_body(sample)
+    pipeline.messages.attachments.assert_not_called()
+    assert pipeline.extract() == {"batchItemFailures": []}
+    pipeline.aws.s3.put_object.assert_called_once()
+
+
+def test_beneficiary_confirmation_is_final_without_an_upload(
+    notification_pipeline,
+):
+    pipeline = notification_pipeline(
+        "Bank/SBI/Transactions",
+        content="NEFT transaction has been credited to beneficiary bank.",
+    )
+    pipeline.discover()
+    assert pipeline.extract() == {"batchItemFailures": []}
+    assert pipeline.status == "EXCLUDED"
+    assert pipeline.row["exclusion_reason"] == {
+        "S": "beneficiary_credit_confirmation"
     }
     assert pipeline.objects == {}

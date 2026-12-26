@@ -223,9 +223,16 @@ class EmailExtraction:
             reader = self._readers.resolve(registration.provider)
 
             stage = "read_message"
-            message = reader.read_message(
-                identity["connection_id"], identity["message_id"]
-            )
+            if registration.processing_type == "NOTIFICATION":
+                message = reader.read_message(
+                    identity["connection_id"],
+                    identity["message_id"],
+                    notification=True,
+                )
+            else:
+                message = reader.read_message(
+                    identity["connection_id"], identity["message_id"]
+                )
             if message.message_id != identity["message_id"]:
                 raise EmailReaderError("message_identity_mismatch")
 

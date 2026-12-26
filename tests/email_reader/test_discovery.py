@@ -913,7 +913,9 @@ def test_registered_messages_use_no_gmail_quota(
     result = discovery.run(_NOTIFICATIONS)
 
     reader.get_message_metadata.assert_called_once_with(_CONNECTION, "new")
-    reader.read_message.assert_called_once_with(_CONNECTION, "new")
+    reader.read_message.assert_called_once_with(
+        _CONNECTION, "new", notification=True
+    )
     assert result["labels"][0] == {
         "label_id": "bank",
         "registered": 1,

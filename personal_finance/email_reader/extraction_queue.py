@@ -9,6 +9,7 @@ from email_reader.core.models import EmailIdentity
 
 _EVENT_TYPE = "EMAIL_EXTRACTION"
 _IDENTITY_KEYS = ("connection_id", "message_id")
+_RETRY_SECONDS = 45
 
 
 class ExtractionQueue:
@@ -31,6 +32,24 @@ class ExtractionQueue:
             )
         except Exception:
             raise EmailReaderError("extraction_task_enqueue_failed") from None
+
+    def retry_soon(self, receipt_handle: object) -> bool:
+        """Make a failed task visible again before the queue's own timeout.
+
+        Return False if SQS keeps the longer timeout. The task is still
+        retried, only later.
+        """
+        if not isinstance(receipt_handle, str) or not receipt_handle:
+            return False
+        try:
+            self._client.change_message_visibility(
+                QueueUrl=self._url,
+                ReceiptHandle=receipt_handle,
+                VisibilityTimeout=_RETRY_SECONDS,
+            )
+        except Exception:
+            return False
+        return True
 
 
 def read_extraction_task(

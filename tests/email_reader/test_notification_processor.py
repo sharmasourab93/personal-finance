@@ -320,3 +320,139 @@ def test_labels_are_exact_and_only_hdfc_layouts_are_shared():
     templates = {label: notification_template(label) for label in SAMPLES}
     assert len(templates) == 8
     assert len({id(value) for value in templates.values()}) == 7
+
+
+def test_sbi_credit_by_is_the_sender_and_sender_bank_is_not():
+    body = (
+        "Your account has been credited for NEFT received\n"
+        "Credited to your A/c\tXX0000\nAmount (INR)\t500.25\n"
+        "UTR No.\tTEST000001\nDate\t01/02/2026\n"
+        "By\tEXAMPLE EMPLOYER\nSender Bank\tEXAMPLE BANK"
+    )
+    result = extract_notification(_SBI_NEFT, body)
+    assert result["description"] == "EXAMPLE EMPLOYER"
+    assert result["account_reference"] == "XX0000"
+    assert result["direction"] == "credit"
+    assert result["transaction_date"] == "2026-02-01"
+    assert failure(_SBI_NEFT, body.replace("By\tEXAMPLE EMPLOYER", "")) == (
+        "unrecognized_notification_layout"
+    )
+
+
+def test_sbi_outgoing_uses_source_account_not_beneficiary():
+    body = (
+        "NEFT transaction\nA/c debited\tXX0000\nDate\t31/12/26\n"
+        "UTR No\tTEST000001\nBeneficiary name\tEXAMPLE PAYEE\n"
+        "Beneficiary A/c No\tXX1111\nAmount remitted\tINR 1,200.00"
+    )
+    result = extract_notification(_SBI_NEFT, body)
+    assert result["direction"] == "debit"
+    assert result["account_reference"] == "XX0000"
+    assert result["reference_number"] == "TEST000001"
+    assert result["description"] == "EXAMPLE PAYEE"
+    assert result["amount"] == "1200.00"
+    assert result["transaction_date"] == "2026-12-31"
+    assert result["source_comments"] == "NEFT"
+    assert (
+        failure(_SBI_NEFT, body + "\n" + body)
+        == "ambiguous_notification_event"
+    )
+    assert failure(_SBI_NEFT, body.replace("A/c debited", "A/c")) == (
+        "unrecognized_notification_layout"
+    )
+
+
+def test_sbi_confirmation_is_not_an_incoming_credit():
+    body = (
+        "NEFT transaction has been credited to beneficiary bank\n"
+        "UTR No\tTEST000001\nDate\t31/12/2026\n"
+        "Beneficiary Name\tEXAMPLE PAYEE\nAmount credited\tINR 500.00"
+    )
+    with pytest.raises(NotificationExcludedError) as exc:
+        extract_notification(_SBI_NEFT, body)
+    assert exc.value.code == "beneficiary_credit_confirmation"
+    assert failure(_SBI_NEFT, body + "\n" + text(_SBI_NEFT)) == (
+        "ambiguous_notification_event"
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "description"),
+    [
+        (
+            "Your A/c XX0000 debited INR 500.00 on 31/12/26 transferred "
+            "to EXAMPLE PAYEE. Avl Balance INR 1,234.00.",
+            "EXAMPLE PAYEE",
+        ),
+        (
+            "Your A/c XX0000 has debit by transfer of Rs.500.00 on "
+            "31/12/26. Bal Rs.1,234.00.",
+            "debit by transfer",
+        ),
+    ],
+)
+def test_sbi_transfer_ignores_balance(body, description):
+    result = extract_notification(_SBI_NEFT, body)
+    assert result["description"] == description
+    assert result["running_balance"] is None
+    assert result["amount"] == "500.00"
+    assert result["direction"] == "debit"
+    assert result["source_comments"] is None
+    assert result["transaction_date"] == "2026-12-31"
+    assert (
+        failure(_SBI_NEFT, body + "\n" + body)
+        == "ambiguous_notification_event"
+    )
+
+
+@pytest.mark.parametrize("label", [_SBI, _SBI_NEFT])
+def test_sbi_standing_instruction_under_either_label(label):
+    body = (
+        "AC XX0000 debited for SI fund transfer Rs.500.00 to "
+        "AC XX1111 on 31.12.26 Ref No. 00000001 by SBI."
+    )
+    result = extract_notification(label, body)
+    assert result["description"] == "AC XX1111"
+    assert result["transaction_date"] == "2026-12-31"
+    assert result["reference_number"] == "00000001"
+    assert result["source_comments"] == "Standing instruction"
+    assert result["amount"] == "500.00"
+    assert result["direction"] == "debit"
+    assert extract_notification(label, text(_SBI)) == expected_body(
+        SAMPLES[_SBI]
+    )
+
+
+def test_sbi_plain_only_credit_requires_bounded_sender():
+    body = (
+        "NEFT credit received Credited to your A/c XX0000 Amount INR 123.45 "
+        "UTR No. TEST000001 Date 01/02/2026 By EXAMPLE SENDER Sender Bank EXAMPLE"
+    )
+    result = extract_notification(_SBI_NEFT, body)
+    assert result["direction"] == "credit"
+    assert result["description"] == "EXAMPLE SENDER"
+    assert result["account_reference"] == "XX0000"
+    assert result["reference_number"] == "TEST000001"
+    assert result["amount"] == "123.45"
+    assert failure(_SBI_NEFT, body.split(" Sender Bank")[0]) == (
+        "unrecognized_notification_layout"
+    )
+    assert (
+        failure(_SBI_NEFT, body + " " + body) == "ambiguous_notification_event"
+    )
+
+
+def test_sbi_transfer_cannot_use_balance_as_payee():
+    body = "A/c XX0000 debited INR 50 on 01/02/26 transferred to Avl Balance INR 100."
+    assert failure(_SBI_NEFT, body) == "unrecognized_notification_layout"
+
+
+def test_sbi_subject_validation_still_rejects_unrelated_messages():
+    with pytest.raises(EmailReaderError) as exc:
+        check_notification_source(
+            _SBI_NEFT,
+            sender=SAMPLES[_SBI_NEFT].sender,
+            subject="Newsletter",
+            body=text(_SBI_NEFT),
+        )
+    assert exc.value.code == "unsupported_notification_subject"

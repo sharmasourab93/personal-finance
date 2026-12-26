@@ -29,6 +29,7 @@ _BODY_ERROR_CODES = (
     "invalid_message_body",
 )
 _LIMIT_CODES = (
+    "gmail_rate_limited",
     "gmail_access_denied_or_rate_limited",
     "gmail_temporarily_unavailable",
 )
@@ -96,7 +97,11 @@ class _DiscoveryReader(Protocol):
         ...
 
     def read_message(
-        self, connection_id: str, message_id: str
+        self,
+        connection_id: str,
+        message_id: str,
+        *,
+        notification: bool = False,
     ) -> EmailMessage:
         """Describe attachments and tell inline images from real files."""
         ...
@@ -336,7 +341,7 @@ class EmailDiscovery:
         """Observe downloadable files, or return None if one is a PDF."""
         try:
             message = self._reader.read_message(
-                self._connection_id, message_id
+                self._connection_id, message_id, notification=True
             )
         except EmailReaderError as error:
             # Extraction reads the body again and records its failure.

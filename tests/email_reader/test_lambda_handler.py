@@ -485,6 +485,45 @@ def test_queue_reports_only_failing_sqs_message_ids(lambda_module, caplog):
     assert "private-sdk-detail" not in caplog.text
 
 
+@pytest.mark.parametrize("sqs_error", [None, RuntimeError("private-detail")])
+def test_only_a_failed_task_is_released_for_a_quick_retry(
+    lambda_module, monkeypatch, caplog, sqs_error
+):
+    monkeypatch.setenv("EMAIL_EXTRACTION_QUEUE_ARN", _QUEUE_ARN)
+    monkeypatch.setenv("EMAIL_EXTRACTION_QUEUE_URL", _QUEUE_URL)
+    client = Mock()
+    client.change_message_visibility.side_effect = sqs_error
+    lambda_module._build_extraction_queue.cache_clear()
+    monkeypatch.setattr(
+        lambda_module, "_AWS_SESSION", Mock(client=Mock(return_value=client))
+    )
+    extraction = Mock(spec=EmailExtraction)
+    extraction.run.side_effect = [
+        None,
+        EmailReaderError("gmail_temporarily_unavailable"),
+    ]
+    monkeypatch.setattr(
+        lambda_module, "build_email_extraction", Mock(return_value=extraction)
+    )
+    records = [
+        sqs_record(name) | {"receiptHandle": f"private-{name}"}
+        for name in ("done", "failed")
+    ]
+
+    response = lambda_module.lambda_handler({"Records": records}, None)
+
+    # SQS still retries the task if the shorter timeout cannot be set.
+    assert response == {"batchItemFailures": [{"itemIdentifier": "failed"}]}
+    client.change_message_visibility.assert_called_once_with(
+        QueueUrl=_QUEUE_URL,
+        ReceiptHandle="private-failed",
+        VisibilityTimeout=45,
+    )
+    assert ("retry was not shortened" in caplog.text) is bool(sqs_error)
+    assert "private-" not in caplog.text
+    lambda_module._build_extraction_queue.cache_clear()
+
+
 @pytest.mark.parametrize(
     "replacement",
     [

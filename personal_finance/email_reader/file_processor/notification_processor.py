@@ -227,9 +227,25 @@ class NotificationProcessor:
 
     def extract(self, body: str) -> dict[str, Any]:
         """Require exactly one recognized, completed financial event."""
-        text = self.prepare(body)
-        events = len(self.cue.findall(text))
-        if not events or not all(rule.search(text) for rule in self.evidence):
+        return self._extract_event(
+            self.prepare(body),
+            self.cue,
+            self.patterns,
+            self.optional_patterns,
+            self.evidence,
+        )
+
+    def _extract_event(
+        self,
+        text: str,
+        cue: re.Pattern[str],
+        patterns: tuple[re.Pattern[str], ...],
+        optional_patterns: tuple[re.Pattern[str], ...] = (),
+        evidence: tuple[re.Pattern[str], ...] = (),
+    ) -> dict[str, Any]:
+        """Apply the same ambiguity and validation checks to each layout."""
+        events = len(cue.findall(text))
+        if not events or not all(rule.search(text) for rule in evidence):
             reason = _exclusion_reason(text)
             if reason is not None:
                 raise NotificationExcludedError(reason)
@@ -242,9 +258,9 @@ class NotificationProcessor:
             raise EmailReaderError("ambiguous_notification_event")
 
         values: dict[str, str | None] = {}
-        for rule in self.patterns:
+        for rule in patterns:
             values |= self._single_match(rule, text, required=True)
-        for rule in self.optional_patterns:
+        for rule in optional_patterns:
             values |= self._single_match(rule, text, required=False)
         self.normalize(values)
         self._reject_other_events(text)
@@ -352,41 +368,160 @@ class HdfcUpdate(HdfcCCExpense):
 
 
 class SbiTransactions(NotificationProcessor):
-    """Read the SBI table for a NEFT credit."""
+    """Distinguish incoming credits, outgoing transfers and status notices."""
 
     institution_code = "sbi_bank_account"
     statement_type = "bank_account"
     direction = "credit"
     source_comments = "NEFT"
     sender_domains = ("sbi.co.in", "sbi.bank.in")
-    date_formats = ("%d/%m/%Y",)
+    subject = re.compile(
+        NotificationProcessor.subject.pattern
+        + r"|\b(?:remittance|intimation|standing\s+instruction)\b",
+        re.I,
+    )
+    date_formats = ("%d/%m/%Y", "%d/%m/%y")
     cue = _pattern(r"^(?:Transaction |Credit(?:ed)? )?Amount\b")
-    evidence = (_pattern(r"\bNEFT\b"), _pattern(r"\bcredit(?:ed)?\b"))
+    _neft = _pattern(r"\bNEFT\b")
+    _credit = _pattern(r"\bcredit(?:ed)?\b")
+    evidence = (_neft, _credit)
+    _date_row = _pattern(
+        r"^(?:Transaction |Credit |Debit )?Date[\s:]*"
+        r"(?P<date>\d{1,2}/\d{1,2}/(?:\d{4}|\d{2}))(?!\d)"
+    )
+    _reference = _pattern(
+        r"^(?:NEFT )?UTR(?: (?:No|Number))?[.\s:]*"
+        r"(?P<reference>(?=[A-Z]*\d)[A-Z0-9]{6,30})\s*$"
+    )
+    _amount_row = (
+        r"[\s:(]*(?P<currency>INR|Rs\.?|\u20b9)[\s:)]*" + _AMOUNT + r"\s*$"
+    )
     patterns = (
+        _pattern(r"^(?:Transaction |Credit(?:ed)? )?Amount" + _amount_row),
+        _date_row,
         _pattern(
-            r"^(?:Transaction |Credit(?:ed)? )?Amount[\s:(]*"
-            r"(?P<currency>INR|Rs\.?|\u20b9)[\s:)]*" + _AMOUNT + r"\s*$"
-        ),
-        _pattern(
-            r"^(?:Transaction |Credit )?Date[\s:]*"
-            r"(?P<date>\d{1,2}/\d{1,2}/\d{4})(?!\d)"
-        ),
-        _pattern(
-            r"^(?:Sender|Remitter|Remitted by|Received from)(?: Name)?[\s:]*"
-            + _ROW_VALUE
+            r"^(?:(?:Sender(?! Bank\b)|Remitter|Remitted by|Received from)"
+            r"(?: Name)?\b|By(?=[\t:\n]|\s+:))[\s:]*" + _ROW_VALUE
         ),
     )
-    optional_patterns = (
-        _pattern(
-            r"(?:^(?:Beneficiary |Credited |Your )?|\byour )(?:A/c|Account)"
-            r"(?: (?:No|Number))?[.\s:]*" + _ACCOUNT
-        ),
-        _pattern(
-            r"^(?:NEFT )?UTR(?: (?:No|Number))?[.\s:]*"
-            r"(?P<reference>(?=[A-Z]*\d)[A-Z0-9]{6,30})\s*$"
-        ),
+    _credited_account = _pattern(
+        r"(?:^(?:Beneficiary |Credited (?:to )?|Your )?|\byour )"
+        r"(?:A/c|Account)(?: (?:No|Number))?[.\s:]*" + _ACCOUNT
+    )
+    optional_patterns = (_credited_account, _reference)
+    # Plain-only copies lose all table boundaries. Require the complete
+    # ordered sequence, including the field after the remitter's name.
+    _flat_amount = _pattern(r"\bAmount\b")
+    _flat_credit = _pattern(
+        r"\bAmount[\s:(]*(?P<currency>INR|Rs\.?|\u20b9)[\s:)]*"
+        + _AMOUNT
+        + r" UTR(?: (?:No|Number))?[.\s:]*"
+        r"(?P<reference>(?=[A-Z]*\d)[A-Z0-9]{6,30}) Date[\s:]*"
+        r"(?P<date>\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})) "
+        r"(?:Remitted )?By[\s:]+" + _DESCRIPTION + r" Sender Bank\b"
+    )
+    _outgoing = _pattern(r"^(?:A/c|Account)(?: No\.?)? Debited\b")
+    _outgoing_rows = (
+        _pattern(r"^Amount (?P<remitted>Remitted)" + _amount_row),
+        _date_row,
+        _pattern(r"^Beneficiary Name[\s:]*" + _ROW_VALUE),
+    )
+    _debited_account = _pattern(_outgoing.pattern + r"[\s:]*" + _ACCOUNT)
+    _confirmation = _pattern(
+        r"\bhas been (?:successfully )?credited to (?:the )?beneficiary\b"
+    )
+    _debit = _pattern(r"\b(?:debited|debit by transfer)\b")
+    _source = r"\b(?:A/c|Account|AC)(?: No\.?)?\s*" + _ACCOUNT
+    _date = r" on (?P<date>\d{1,2}/\d{1,2}/(?:\d{4}|\d{2}))(?!\d)"
+    _transfer = _pattern(
+        _source
+        + r" (?:is |has been )?(?P<transfer>debited) (?:by |with )?"
+        + _MONEY
+        + _date
+        + r"(?: at (?P<time>\d{1,2}:\d{2}(?::\d{2})?))?"
+        r"[,.;]?\s*(?:and )?transferred to "
+        r"(?!(?:(?:Avl|Avbl|Available) )?Bal(?:ance)?\b)"
+        + _DESCRIPTION
+        + r"(?=[.,;]?\s+(?:(?:Avl|Avbl|Available) )?Bal(?:ance)?\b|"
+        + _END
+        + ")"
+    )
+    _legacy_transfer = _pattern(
+        _source
+        + r" has (?:a )?(?P<description>(?P<transfer>debit by transfer)) "
+        r"(?:of )?" + _MONEY + _date
     )
     _heading = _pattern(r"\b(?:Amount|UTR|Date|Sender|Remitter|Account|A/c)\b")
+
+    def extract(self, body: str) -> dict[str, Any]:
+        """Select the layout from positive evidence before reading values."""
+        text = self.prepare(body)
+        is_neft = self._neft.search(text)
+        debits = len(self._debit.findall(text))
+        if is_neft and self._confirmation.search(text):
+            # This is delivery of an earlier payment, not a second movement.
+            if (
+                debits
+                or len(self.cue.findall(text)) > 1
+                or len(self._confirmation.findall(text)) > 1
+                or re.search(
+                    r"\b(?:your account has been credited|NEFT credit received)\b",
+                    text,
+                    re.I,
+                )
+                or _reports(text, _REVERSED)
+                or _reports(text, _UNSUCCESSFUL)
+            ):
+                raise EmailReaderError("ambiguous_notification_event")
+            raise NotificationExcludedError("beneficiary_credit_confirmation")
+
+        if not debits:
+            if "\n" not in text and "\t" not in text:
+                return self._extract_event(
+                    text,
+                    self._flat_amount,
+                    (self._flat_credit,),
+                    (self._credited_account,),
+                    self.evidence,
+                )
+            return self._extract_event(
+                text,
+                self.cue,
+                self.patterns,
+                self.optional_patterns,
+                self.evidence,
+            )
+        if debits > 1 or self._credit.search(text):
+            raise EmailReaderError("ambiguous_notification_event")
+
+        if is_neft:
+            return self._extract_event(
+                text,
+                self.cue,
+                self._outgoing_rows,
+                (self._debited_account, self._reference),
+                (self._outgoing,),
+            )
+        if re.search(
+            r"\b(?:SI|standing\s+instruction)\s+(?:fund\s+)?transfer\b",
+            text,
+            re.I,
+        ):
+            return SbiNotification().extract(text)
+        rule = (
+            self._legacy_transfer
+            if re.search(r"\bdebit by transfer\b", text, re.I)
+            else self._transfer
+        )
+        return self._extract_event(text, self._debit, (rule,))
+
+    def normalize(self, values: dict[str, str | None]) -> None:
+        """Derive direction and payment mode from the matched layout."""
+        super().normalize(values)
+        if "remitted" in values or "transfer" in values:
+            self.fields["direction"] = "debit"
+        if "transfer" in values:
+            self.fields["source_comments"] = None
 
     def prepare(self, body: str) -> str:
         """Turn a heading row and its value row into labelled lines."""
@@ -449,7 +584,18 @@ class SbiNotification(NotificationProcessor):
     statement_type = "bank_account"
     source_comments = "Standing instruction"
     sender_domains = ("sbi.co.in", "sbi.bank.in")
-    date_formats = ("%d.%m.%y",)
+    date_formats = ("%d.%m.%y", "%d.%m.%Y")
+    _instruction_first = _pattern(
+        r"\b(?:AC|A/c|Account)\s*"
+        + _ACCOUNT
+        + r" (?:is |has been )?debited for (?:SI|Standing Instruction) "
+        r"(?:fund )?transfer (?:of )?"
+        + _MONEY
+        + r" to "
+        + _DESCRIPTION
+        + r" on (?P<date>\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2}))"
+        r"[.,;]?\s+Ref(?:erence)?(?: No)?[.:\s]*(?P<reference>[A-Z0-9]*\d[A-Z0-9]*)\b"
+    )
     cue = _pattern(r"\bdebited (?:by|for|with)\b")
     patterns = (
         _pattern(
@@ -457,7 +603,7 @@ class SbiNotification(NotificationProcessor):
             + _ACCOUNT
             + r" (?:(?:is|was|has been) )?debited (?:by|for|with) "
             + _MONEY
-            + r" on (?P<date>\d{1,2}\.\d{1,2}\.\d{2})(?!\d)"
+            + r" on (?P<date>\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2}))(?!\d)"
             r"(?: (?:towards|through|via|by|for))? "
             r"(?:SI|Standing Instruction) (?:fund )?transfer to "
             + _DESCRIPTION
@@ -465,6 +611,15 @@ class SbiNotification(NotificationProcessor):
             r"[\s.:#-]*(?P<reference>(?=[A-Z]*\d)[A-Z0-9]+)|" + _END + ")"
         ),
     )
+
+    def extract(self, body: str) -> dict[str, Any]:
+        if re.search(
+            r"\bdebited\s+for\s+(?:SI|standing\s+instruction)\b", body, re.I
+        ):
+            return self._extract_event(
+                body, self.cue, (self._instruction_first,)
+            )
+        return super().extract(body)
 
 
 class IciciNotification(NotificationProcessor):
