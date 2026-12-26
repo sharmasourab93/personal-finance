@@ -7,6 +7,7 @@ from typing import Any
 from email_reader.core.errors import EmailReaderError
 from email_reader.core.models import EmailIdentity
 
+_EVENT_TYPE = "EMAIL_EXTRACTION"
 _IDENTITY_KEYS = ("connection_id", "message_id")
 
 
@@ -23,7 +24,10 @@ class ExtractionQueue:
         try:
             self._client.send_message(
                 QueueUrl=self._url,
-                MessageBody=json.dumps(identity, separators=(",", ":")),
+                MessageBody=json.dumps(
+                    {"event_type": _EVENT_TYPE, **identity},
+                    separators=(",", ":"),
+                ),
             )
         except Exception:
             raise EmailReaderError("extraction_task_enqueue_failed") from None
@@ -50,6 +54,9 @@ def read_extraction_task(
         not isinstance(identity.get(key), str) or not identity[key].strip()
         for key in _IDENTITY_KEYS
     ):
+        raise EmailReaderError("invalid_extraction_task")
+    # Tasks queued by earlier versions carry only the identity.
+    if identity.get("event_type", _EVENT_TYPE) != _EVENT_TYPE:
         raise EmailReaderError("invalid_extraction_task")
     return {
         "connection_id": identity["connection_id"],

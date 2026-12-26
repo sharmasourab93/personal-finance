@@ -539,3 +539,47 @@ def test_cursor_tracking_is_scoped_to_each_scan(email_db):
 
     assert api.get_items(_TABLE) == [{"value": 1}]
     assert api.get_items(_TABLE) == [{"value": 2}]
+
+
+def test_load_reads_the_registered_type_and_receipt(repository):
+    repo, backing = repository
+    details = {
+        "processing_type": "NOTIFICATION",
+        "thread_id": "thread",
+        "received_at_utc": "2026-12-31T19:00:00.000+00:00",
+        "received_at_local": "2027-01-01T00:30:00.000+05:30",
+    }
+    backing.get_email.return_value = {"selected_label": "label", **details}
+
+    assert repo.load(_IDENTITY) == ExtractionRegistration(
+        "gmail", "label", None, **details
+    )
+
+
+@pytest.mark.parametrize("processing_type", ["OTHER", "pdf", 1, [], True])
+def test_load_rejects_an_unknown_processing_type(repository, processing_type):
+    repo, backing = repository
+    backing.get_email.return_value = {"processing_type": processing_type}
+
+    with pytest.raises(EmailReaderError, match="invalid_processing_type"):
+        repo.load(_IDENTITY)
+
+
+def test_save_records_a_fixed_exclusion_reason(repository):
+    repo, backing = repository
+
+    repo.save(
+        _IDENTITY,
+        ExtractionResult(
+            (), has_attachment=False, exclusion_reason="kyc_notice"
+        ),
+        expected_status="FAILED",
+    )
+
+    assert backing.update_fields.call_args.args[2] == {
+        "extraction_status": "EXCLUDED",
+        "extraction_objects": [],
+        "extraction_error": None,
+        "exclusion_reason": "kyc_notice",
+        "has_attachment": False,
+    }

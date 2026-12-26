@@ -110,17 +110,21 @@ def email_json_destination(
     bucket: str,
     prefix: str | None,
     identity: EmailIdentity,
-    processed_at: datetime,
+    month: datetime,
 ) -> Destination:
-    """Address one transaction email by its processing month and identity."""
+    """Address one transaction email by month and message identity.
+
+    The month is the local receipt time for notifications and the first
+    processing time for older registrations.
+    """
     parent = _statement_prefix(prefix)
     source = json.dumps(
         (identity["connection_id"], identity["message_id"]),
         separators=(",", ":"),
     )
     message_key = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    month = _MONTHS[processed_at.month - 1]
-    key = f"{parent}transactions/{processed_at.year:04d}/{month}/{message_key}.json"
+    folder = f"transactions/{month.year:04d}/{_MONTHS[month.month - 1]}"
+    key = f"{parent}{folder}/{message_key}.json"
     if len(key.encode("utf-8")) > _MAX_S3_KEY_BYTES:
         raise EmailReaderError("invalid_statement_s3_prefix")
     return {"bucket": bucket, "key": key}

@@ -1,10 +1,11 @@
 """Exercise adapter composition with synthetic Google and AWS transports."""
 
 import base64
+import hashlib
 import importlib.util
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from email_reader.core.models import EmailAttachment, EmailMessage
 from email_reader.dynamodb import EmailReaderDynamoDBApi
 from email_reader.email_discovery import EmailDiscovery
 from email_reader.gmail import GmailReader
+from notification_samples import SAMPLES, expected_body
 
 _STREAM_ARN = "arn:aws:dynamodb:ap-south-1:123456789012:table/EmailTransactions/stream/fixture"
 _QUEUE_ARN = "arn:aws:sqs:ap-south-1:123456789012:fixture-extraction"
@@ -689,6 +691,7 @@ def test_stream_dispatch_and_sqs_delivery_export_once(
     queued = aws_clients.sqs.send_message.call_args.kwargs
     assert queued["QueueUrl"] == _QUEUE_URL
     assert json.loads(queued["MessageBody"]) == {
+        "event_type": "EMAIL_EXTRACTION",
         "connection_id": "default",
         "message_id": "email-id",
     }
@@ -745,6 +748,8 @@ def test_lambda_discovery_registers_only_pdf_metadata(
                 "connection_id": {"S": "default"},
                 "label_id": {"S": "watched"},
                 "Label_Name": {"S": _LABEL},
+                "is_pdf": {"BOOL": True},
+                "is_email_notif": {"BOOL": False},
                 "PdfProcessed": {"BOOL": True},
                 "pdf_max_timestamp": {"N": "2000"},
             }
@@ -815,7 +820,8 @@ def test_lambda_discovery_registers_only_pdf_metadata(
     item = aws_clients.dynamodb.put_item.call_args.kwargs["Item"]
     assert item["message_id"] == {"S": "statement"}
     assert item["subject"] == {"S": "fixture"}
-    assert item["has_attachment"] == {"BOOL": False}
+    assert item["has_attachment"] == {"BOOL": True}
+    assert item["processing_type"] == {"S": "PDF"}
     assert "payload" not in item
     aws_clients.dynamodb.update_item.assert_called_once()
 
@@ -826,13 +832,15 @@ def test_discovery_integrates_gmail_pagination_and_metadata_projection():
     store.get_items.return_value = [
         {
             "label_id": "bank",
-            "Label_Name": "Bank",
+            "Label_Name": "Bank/ICICI",
+            "is_pdf": False,
+            "is_email_notif": True,
             "Processed": False,
             "connection_id": "account",
         },
         {
             "label_id": "foreign",
-            "Label_Name": "Bank",
+            "Label_Name": "Bank/ICICI",
             "connection_id": "other",
         },
     ]
@@ -849,23 +857,27 @@ def test_discovery_integrates_gmail_pagination_and_metadata_projection():
         ),
         Mock(execute=Mock(return_value={"messages": [{"id": "m2"}]})),
     ]
-    messages.get.side_effect = [
-        Mock(
-            execute=Mock(
-                return_value={
-                    "id": identifier,
-                    "threadId": "thread",
-                    "historyId": "100",
-                    "labelIds": ["bank"],
-                    "internalDate": timestamp,
-                    "payload": {
-                        "body": {"data": "never persist payload bytes"}
-                    },
-                }
-            )
+    timestamps = {"m1": "3000", "m2": "2000"}
+    messages.get.side_effect = lambda **request: Mock(
+        execute=Mock(
+            return_value={
+                "id": request["id"],
+                "threadId": "thread",
+                "historyId": "100",
+                "labelIds": ["bank"],
+                "internalDate": timestamps[request["id"]],
+                "payload": {
+                    "mimeType": "text/html",
+                    "body": {"data": "never persist payload bytes"},
+                },
+            }
         )
-        for identifier, timestamp in (("m1", "3000"), ("m2", "2000"))
-    ]
+    )
+    client.users.return_value.labels.return_value.list.return_value = Mock(
+        execute=Mock(
+            return_value={"labels": [{"id": "bank", "name": "Bank/ICICI"}]}
+        )
+    )
     discovery = EmailDiscovery(
         dynamodb=store,
         reader=GmailReader(Mock(get_client=Mock(return_value=client))),
@@ -874,7 +886,7 @@ def test_discovery_integrates_gmail_pagination_and_metadata_projection():
         connection_id="account",
     )
 
-    result = discovery.run({})
+    result = discovery.run({"has_attachment": False})
 
     assert result["labels"] == [
         {
@@ -894,14 +906,19 @@ def test_discovery_integrates_gmail_pagination_and_metadata_projection():
         call(**list_parameters),
         call(**list_parameters, pageToken="p2"),
     ]
-    assert [read.kwargs["format"] for read in messages.get.call_args_list] == [
-        "metadata",
-        "metadata",
+    # The structure is read to rule out PDFs, then to rule out other files.
+    assert [
+        (read.kwargs["id"], read.kwargs["format"])
+        for read in messages.get.call_args_list
+    ] == [
+        (identifier, projection)
+        for identifier in ("m1", "m2")
+        for projection in ("full", "metadata", "full")
     ]
-    assert [read.kwargs["id"] for read in messages.get.call_args_list] == [
-        "m1",
-        "m2",
-    ]
+    assert all(
+        "body" not in read.kwargs["fields"]
+        for read in messages.get.call_args_list
+    )
     assert [
         registration.args[0]
         for registration in store.insert_email.call_args_list
@@ -915,8 +932,311 @@ def test_discovery_integrates_gmail_pagination_and_metadata_projection():
         {"connection_id": "account", "label_id": "bank"},
         {"Processed": True, "max_timestamp": 3000},
         conditions={
-            "Label_Name": "Bank",
+            "Label_Name": "Bank/ICICI",
             "Processed": False,
             "max_timestamp": None,
         },
     )
+
+
+_RECEIVED = datetime(2026, 12, 31, 19, 0, tzinfo=timezone.utc)
+_INDIA = timezone(timedelta(hours=5, minutes=30))
+_CLOCK = datetime(2027, 2, 1, 7, 0, tzinfo=timezone.utc)
+
+
+class NotificationPipeline:
+    """Connect discovery to extraction through in-memory AWS state."""
+
+    def __init__(self, handler, aws, sample, label):
+        self.handler, self.aws, self.sample = handler, aws, sample
+        self.row = None
+        self.objects = {}
+        self.extra_parts = []
+        self.settings = {label: ["", "fixture/route/"]}
+        aws.dynamodb.scan.return_value = {
+            "Items": [
+                {
+                    "connection_id": {"S": "default"},
+                    "label_id": {"S": "watched"},
+                    "Label_Name": {"S": label},
+                    "is_pdf": {"BOOL": False},
+                    "is_email_notif": {"BOOL": True},
+                }
+            ],
+            "Count": 1,
+            "ScannedCount": 1,
+        }
+        aws.dynamodb.put_item.side_effect = self.put_item
+        aws.dynamodb.get_item.side_effect = lambda **_: {"Item": self.row}
+        aws.dynamodb.update_item.side_effect = self.update_item
+        aws.s3.put_object.side_effect = self.put_object
+        aws.s3.head_object.side_effect = lambda Bucket, Key: self.objects[Key]
+        aws.ssm.get_parameter.side_effect = lambda **_: parameter_response(
+            self.settings
+        )
+
+    def put_item(self, **request):
+        if self.row is not None:
+            raise ClientError(
+                {"Error": {"Code": "ConditionalCheckFailedException"}},
+                "PutItem",
+            )
+        self.row = dict(request["Item"])
+        return {}
+
+    def update_item(self, **request):
+        if request["TableName"] != "EmailTransactions":
+            return {}
+        names = request["ExpressionAttributeNames"]
+        values = request["ExpressionAttributeValues"]
+        for alias, name in names.items():
+            if alias.startswith("#field"):
+                self.row[name] = values[alias.replace("#field", ":value")]
+        return {}
+
+    def put_object(self, **request):
+        if request["Key"] in self.objects:
+            raise ClientError(
+                {"Error": {"Code": "PreconditionFailed"}}, "PutObject"
+            )
+        self.objects[request["Key"]] = request
+        return {}
+
+    def gmail_message(self, **request):
+        body = {
+            "mimeType": self.sample.mime_type,
+            "body": {
+                "data": base64.urlsafe_b64encode(
+                    self.sample.content.encode()
+                ).decode()
+            },
+        }
+        payload = {
+            "mimeType": "multipart/mixed",
+            "headers": [
+                {"name": "From", "value": self.sample.sender},
+                {"name": "To", "value": "account@example.net"},
+                {"name": "Subject", "value": self.sample.subject},
+            ],
+            "parts": [body, *self.extra_parts],
+        }
+        return Mock(
+            execute=Mock(
+                return_value={
+                    "id": "email-id",
+                    "threadId": "thread-id",
+                    "historyId": "1",
+                    "labelIds": ["watched"],
+                    "internalDate": str(int(_RECEIVED.timestamp() * 1000)),
+                    "payload": payload,
+                }
+            )
+        )
+
+    def discover(self):
+        return self.handler(
+            {"event_type": "EMAIL_DISCOVERY", "has_attachment": False}, None
+        )
+
+    def extract(self):
+        """Pass the insert through the stream and deliver its SQS task."""
+        self.handler({"Records": [stream_record()]}, None)
+        body = self.aws.sqs.send_message.call_args.kwargs["MessageBody"]
+        return self.handler({"Records": [queue_record(body=body)]}, None)
+
+    @property
+    def status(self):
+        return self.row["extraction_status"]["S"]
+
+
+@pytest.fixture
+def notification_pipeline(lambda_handler, aws_clients, monkeypatch):
+    monkeypatch.setenv("DYNAMODB_LABELS_TABLE_NAME", "Labels")
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = _CLOCK
+    monkeypatch.setattr("email_reader.email_extraction.datetime", clock)
+    # Fix the runtime timezone, which Lambda reads from TZ.
+    monkeypatch.setattr(
+        "email_reader.email_discovery._received_times",
+        lambda _: tuple(
+            _RECEIVED.astimezone(zone).isoformat(timespec="milliseconds")
+            for zone in (timezone.utc, _INDIA)
+        ),
+    )
+
+    def build(label, **changes):
+        sample = SAMPLES[label]._replace(**changes)
+        pipeline = NotificationPipeline(
+            lambda_handler, aws_clients, sample, label
+        )
+        client = Mock()
+        users = client.users.return_value
+        users.labels.return_value.list.return_value.execute.return_value = {
+            "labels": [{"id": "watched", "name": label}]
+        }
+        messages = users.messages.return_value
+        messages.list.return_value.execute.return_value = {
+            "messages": [{"id": "email-id"}]
+        }
+        messages.get.side_effect = pipeline.gmail_message
+        monkeypatch.setattr(
+            GmailReader, "get_client", Mock(return_value=client)
+        )
+        return pipeline
+
+    return build
+
+
+@pytest.mark.parametrize("label", SAMPLES)
+def test_notification_reaches_its_receipt_month_as_version_3(
+    notification_pipeline, label, caplog
+):
+    caplog.set_level(logging.DEBUG, logger="email_reader")
+    pipeline = notification_pipeline(label)
+    sample = pipeline.sample
+
+    pipeline.discover()
+    assert pipeline.row["processing_type"] == {"S": "NOTIFICATION"}
+    assert pipeline.row["has_attachment"] == {"BOOL": False}
+    assert pipeline.extract() == {"batchItemFailures": []}
+
+    message_key = hashlib.sha256(b'["default","email-id"]').hexdigest()
+    key = f"fixture/route/transactions/2027/Jan/{message_key}.json"
+    assert list(pipeline.objects) == [key]
+    stored = pipeline.objects[key]["Body"].decode()
+    assert json.loads(stored) == {
+        "schema_version": 3,
+        "provider": "gmail",
+        "processing_type": "NOTIFICATION",
+        "message_id": "email-id",
+        "thread_id": "thread-id",
+        "selected_label": label,
+        "from": sample.sender.rpartition("<")[2].rstrip(">"),
+        "to": ["account@example.net"],
+        "subject": sample.subject,
+        "received_at_utc": "2026-12-31T19:00:00.000+00:00",
+        "received_at_local": "2027-01-01T00:30:00.000+05:30",
+        "processed_at": "2027-02-01T07:00:00.000+00:00",
+        "body": expected_body(sample),
+    }
+    assert pipeline.status == "COMPLETED"
+    for private in (
+        sample.fields["description"],
+        sample.fields["amount"],
+        sample.subject,
+        label,
+        "email-id",
+        "fixture/route",
+    ):
+        assert private not in caplog.text
+
+    # Another scan and another delivery change nothing.
+    pipeline.discover()
+    assert pipeline.extract() == {"batchItemFailures": []}
+    pipeline.aws.s3.put_object.assert_called_once()
+
+
+def test_notification_retry_keeps_its_reservation_after_a_route_change(
+    notification_pipeline,
+):
+    pipeline = notification_pipeline("Bank/ICICI/ICICI-CC")
+    pipeline.discover()
+    pipeline.aws.s3.put_object.side_effect = [
+        ClientError({"Error": {"Code": "SlowDown"}}, "PutObject")
+    ]
+    assert pipeline.extract()["batchItemFailures"]
+    assert "extraction_status" not in pipeline.row
+    reserved = pipeline.row["mail_export"]
+
+    pipeline.settings = {"Bank/ICICI/ICICI-CC": ["", "another/route/"]}
+    pipeline.aws.s3.put_object.side_effect = pipeline.put_object
+
+    assert pipeline.extract() == {"batchItemFailures": []}
+    assert pipeline.row["mail_export"] == reserved
+    assert [key.split("/")[1] for key in pipeline.objects] == ["route"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "status", "field", "reason"),
+    [
+        (
+            {"content": "Please update your KYC."},
+            "EXCLUDED",
+            "exclusion_reason",
+            "kyc_notice",
+        ),
+        (
+            {"content": "A new layout with INR 5 debited."},
+            "FAILED",
+            "extraction_error",
+            "unrecognized_notification_layout",
+        ),
+        (
+            {"sender": "alerts@example.com"},
+            "FAILED",
+            "extraction_error",
+            "unsupported_notification_issuer",
+        ),
+    ],
+)
+def test_notification_without_a_transaction_writes_no_json(
+    notification_pipeline, changes, status, field, reason
+):
+    pipeline = notification_pipeline("Bank/HDFC/CCExpense", **changes)
+    pipeline.discover()
+
+    response = pipeline.extract()
+
+    # Unknown layouts reach the dead-letter queue. Known exclusions do not.
+    assert bool(response["batchItemFailures"]) is (status == "FAILED")
+    assert pipeline.status == status
+    assert pipeline.row[field] == {"S": reason}
+    assert "mail_export" not in pipeline.row
+    assert pipeline.objects == {}
+    if status == "EXCLUDED":
+        assert pipeline.extract() == {"batchItemFailures": []}
+        assert pipeline.objects == {}
+
+
+@pytest.mark.parametrize(
+    ("settings", "reason"),
+    [
+        ({}, "statement_route_not_configured"),
+        (
+            {"Bank/SBI": {"s3_prefix": "a/../b"}},
+            "invalid_statement_s3_prefix",
+        ),
+    ],
+)
+def test_notification_without_a_valid_route_is_saved_as_failed(
+    notification_pipeline, settings, reason
+):
+    pipeline = notification_pipeline("Bank/SBI")
+    pipeline.settings = settings
+    pipeline.discover()
+
+    assert pipeline.extract()["batchItemFailures"]
+    assert pipeline.row["extraction_error"] == {"S": reason}
+    assert "mail_export" not in pipeline.row
+    assert pipeline.objects == {}
+
+
+def test_notification_with_a_file_is_registered_for_review(
+    notification_pipeline,
+):
+    pipeline = notification_pipeline("Bank/SBI")
+    pipeline.extra_parts = [
+        {
+            "mimeType": "text/calendar",
+            "filename": "invite.ics",
+            "body": {"attachmentId": "file"},
+        }
+    ]
+    pipeline.discover()
+    assert pipeline.row["has_attachment"] == {"BOOL": True}
+
+    assert pipeline.extract()["batchItemFailures"]
+    assert pipeline.row["extraction_error"] == {
+        "S": "unsupported_notification_attachment"
+    }
+    assert pipeline.objects == {}

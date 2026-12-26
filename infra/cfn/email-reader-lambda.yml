@@ -208,6 +208,9 @@ Resources:
         TargetArn: !GetAtt DeadLetterQueue.Arn
       Environment:
         Variables:
+          # Receipt months follow Indian time. This form of UTC+05:30 does not
+          # depend on time zone files in the runtime.
+          TZ: "IST-5:30"
           DYNAMODB_LABELS_TABLE_NAME: !Ref LabelsTableName
           DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME: !Ref TransactionsTableName
           GMAIL_CONNECTION_ID: !Ref GmailConnectionId
