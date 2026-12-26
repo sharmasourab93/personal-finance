@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
+from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Protocol
 
 from email_reader.core.errors import DiscoveryError, EmailReaderError
@@ -21,6 +22,21 @@ logger = logging.getLogger(__name__)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _MIN_REMAINING_TIME_MS = 10_000
 _UNAVAILABLE_MESSAGE_CODES = ("message_not_found", "message_label_mismatch")
+# Codes raised for a body part, which is read only after ruling out files.
+_BODY_ERROR_CODES = (
+    "attachment_not_found",
+    "invalid_attachment_encoding",
+    "invalid_message_body",
+)
+_LIMIT_CODES = (
+    "gmail_access_denied_or_rate_limited",
+    "gmail_temporarily_unavailable",
+)
+# Gmail allows 6,000 units a minute. Registering an alert costs about 80 and
+# extracting it at the same time costs about 60, so leave room for both.
+_SECONDS_PER_MESSAGE = 1.6
+_LIMIT_WAIT_SECONDS = 60
+_LIMIT_WAITS = 3
 _FLAGS = ("is_pdf", "is_email_notif")
 
 
@@ -79,12 +95,6 @@ class _DiscoveryReader(Protocol):
         """Fetch discovery metadata if the message has a PDF."""
         ...
 
-    def get_message(
-        self, connection_id: str, message_id: str, *, label: str
-    ) -> Mapping[str, Any]:
-        """Report whether the message has any file, including inline images."""
-        ...
-
     def read_message(
         self, connection_id: str, message_id: str
     ) -> EmailMessage:
@@ -97,6 +107,12 @@ class _DiscoveryStore(Protocol):
 
     def get_items(self, table_name: str) -> Iterable[Mapping[str, Any]]:
         """Read configured labels across all pages."""
+        ...
+
+    def get_email(
+        self, table_name: str, connection_id: str, message_id: str
+    ) -> Mapping[str, Any] | None:
+        """Read one registered message."""
         ...
 
     def insert_email(
@@ -284,26 +300,51 @@ class EmailDiscovery:
             return None
         return self._resolve_prefix(label_name)
 
-    def _has_file(
-        self, message_id: str, label_name: str, check_time: Callable[[], None]
-    ) -> bool:
-        """Observe downloadable files while ignoring embedded images."""
-        check_time()
-        summary = self._reader.get_message(
-            self._connection_id, message_id, label=label_name
+    @staticmethod
+    def _within_limits[T](request: Callable[[], T], context: object) -> T:
+        """Wait for the next quota minute when Gmail limits requests."""
+        for _ in range(_LIMIT_WAITS):
+            try:
+                return request()
+            except EmailReaderError as error:
+                if error.code not in _LIMIT_CODES:
+                    raise
+                remaining = getattr(
+                    context, "get_remaining_time_in_millis", None
+                )
+                needed = _LIMIT_WAIT_SECONDS * 1000 + _MIN_REMAINING_TIME_MS
+                if callable(remaining) and remaining() < needed:
+                    raise
+                logger.warning(
+                    "Waiting for Gmail request quota [seconds=%s]",
+                    _LIMIT_WAIT_SECONDS,
+                    extra={"event": "gmail_quota_wait"},
+                )
+                sleep(_LIMIT_WAIT_SECONDS)
+        return request()
+
+    def _registered_timestamp(self, message_id: str) -> int | None:
+        """Find an earlier registration without using Gmail quota."""
+        row = self._dynamodb.get_email(
+            self._transactions_table, self._connection_id, message_id
         )
-        if not summary["has_attachments"]:
-            return False
-        check_time()
+        if row is None or row.get("internal_date_ms") is None:
+            return None
+        return _timestamp_ms(row["internal_date_ms"])
+
+    def _has_file(self, message_id: str) -> bool | None:
+        """Observe downloadable files, or return None if one is a PDF."""
         try:
             message = self._reader.read_message(
                 self._connection_id, message_id
             )
         except EmailReaderError as error:
-            # The reader decodes a body only after ruling out real files.
-            if error.code == "invalid_message_body":
+            # Extraction reads the body again and records its failure.
+            if error.code in _BODY_ERROR_CODES:
                 return False
             raise
+        if any(attachment.is_pdf for attachment in message.attachments):
+            return None
         return message.has_attachment
 
     def _message_record(
@@ -315,22 +356,25 @@ class EmailDiscovery:
         has_attachment: bool,
         labels: Mapping[str, Mapping[str, Any]],
         check_time: Callable[[], None],
+        context: object,
     ) -> dict[str, Any] | None:
         """Translate one matching message into its metadata-only record."""
         try:
-            message = self._reader.get_pdf_message_metadata(
-                self._connection_id,
-                message_id,
-                label_id,
-                check_time=check_time,
-            )
-            # Each scan leaves the other type of message to the other scan.
-            if (message is not None) != has_attachment:
-                return None
-            if message is None:
-                check_time()
-                message = self._reader.get_message_metadata(
-                    self._connection_id, message_id
+            if has_attachment:
+                message = self._reader.get_pdf_message_metadata(
+                    self._connection_id,
+                    message_id,
+                    label_id,
+                    check_time=check_time,
+                )
+                if message is None:
+                    return None
+            else:
+                message = self._within_limits(
+                    lambda: self._reader.get_message_metadata(
+                        self._connection_id, message_id
+                    ),
+                    context,
                 )
         except EmailReaderError as error:
             if error.code in _UNAVAILABLE_MESSAGE_CODES:
@@ -347,16 +391,22 @@ class EmailDiscovery:
             raise EmailReaderError("invalid_gmail_response")
         if label_id not in label_ids:
             return None
-        has_file = has_attachment
+        has_file: bool | None = has_attachment
         if not has_attachment:
             if not self._wins_overlap(label_id, label_ids, labels):
                 return None
             try:
-                has_file = self._has_file(message_id, label_name, check_time)
+                check_time()
+                has_file = self._within_limits(
+                    lambda: self._has_file(message_id), context
+                )
             except EmailReaderError as error:
                 if error.code in _UNAVAILABLE_MESSAGE_CODES:
                     return None
                 raise
+            if has_file is None:
+                # The PDF scan registers this message.
+                return None
             if has_file:
                 # Register it so extraction records a visible failure.
                 logger.warning(
@@ -461,6 +511,17 @@ class EmailDiscovery:
             ):
                 stage = "read_message_metadata"
                 self._check_time(context)
+                started = monotonic()
+                known = (
+                    None
+                    if has_attachment
+                    else self._registered_timestamp(reference["id"])
+                )
+                if known is not None:
+                    skipped += 1
+                    latest = known if latest is None else max(latest, known)
+                    stage = "list_messages"
+                    continue
                 record = self._message_record(
                     reference["id"],
                     label_id,
@@ -468,6 +529,7 @@ class EmailDiscovery:
                     has_attachment=has_attachment,
                     labels=labels,
                     check_time=check_time,
+                    context=context,
                 )
                 if record is None or (
                     cutoff is not None and record["internal_date_ms"] < cutoff
@@ -490,6 +552,9 @@ class EmailDiscovery:
                     latest = (
                         timestamp if latest is None else max(latest, timestamp)
                     )
+                if not has_attachment:
+                    pause = _SECONDS_PER_MESSAGE - (monotonic() - started)
+                    sleep(max(0.0, pause))
                 stage = "list_messages"
 
             # A concurrent label change invalidates the checkpoint write.

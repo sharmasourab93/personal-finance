@@ -71,6 +71,7 @@ def store():
     store = Mock(spec_set=EmailReaderDynamoDBApi)
     store.get_items.return_value = [label()]
     store.insert_email.return_value = True
+    store.get_email.return_value = None
     return store
 
 
@@ -80,8 +81,17 @@ def reader():
     reader.iter_messages.return_value = iter([{"id": "message-1"}])
     reader.get_message_metadata.return_value = message()
     reader.get_pdf_message_metadata.return_value = None
-    reader.get_message.return_value = {"has_attachments": False}
+    reader.read_message.return_value = EmailMessage("message-1", ())
     return reader
+
+
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch):
+    """Record waits instead of sleeping."""
+    sleep = Mock()
+    monkeypatch.setattr("email_reader.email_discovery.sleep", sleep)
+    monkeypatch.setattr("email_reader.email_discovery.monotonic", lambda: 0.0)
+    return sleep
 
 
 @pytest.fixture
@@ -321,6 +331,7 @@ def test_projection_is_metadata_only_and_checkpoint_is_last(
     }
     assert store.method_calls == [
         call.get_items(_LABELS_TABLE),
+        call.get_email(_TRANSACTIONS_TABLE, _CONNECTION, "message-1"),
         call.insert_email(_TRANSACTIONS_TABLE, stored),
         call.update_fields(
             _LABELS_TABLE,
@@ -551,9 +562,9 @@ def test_throttled_insert_leaves_its_checkpoint_uncommitted_and_continues(
         ([9999], 0, 0, "load_labels"),
         ([10000, 9999], 0, 0, "prepare_label"),
         ([10000, 10000, 9999], 0, 0, "read_message_metadata"),
-        ([10000] * 3 + [9999], 0, 0, "read_message_metadata"),
-        ([10000] * 5 + [9999], 1, 0, "register_email"),
-        ([10000] * 6 + [9999], 1, 1, "update_checkpoint"),
+        ([10000] * 3 + [9999], 1, 0, "read_message_metadata"),
+        ([10000] * 4 + [9999], 1, 0, "register_email"),
+        ([10000] * 5 + [9999], 1, 1, "update_checkpoint"),
     ],
 )
 def test_deadline_reserves_time_before_reads_writes_and_checkpoints(
@@ -756,7 +767,8 @@ def test_ineligible_requested_label_is_rejected(
 def test_notification_scan_leaves_pdf_messages_to_the_pdf_scan(
     discovery, store, reader
 ):
-    reader.get_pdf_message_metadata.return_value = message()
+    pdf = EmailAttachment("1", "statement.pdf", "application/pdf")
+    reader.read_message.return_value = EmailMessage("message-1", (pdf,))
 
     result = discovery.run(_NOTIFICATIONS)
 
@@ -787,7 +799,6 @@ def test_pdf_registration_records_its_type_and_attachment(
 def test_embedded_images_are_not_recorded_as_attachments(
     discovery, store, reader, attachment, expected
 ):
-    reader.get_message.return_value = {"has_attachments": True}
     reader.read_message.return_value = EmailMessage("message-1", (attachment,))
 
     discovery.run(_NOTIFICATIONS)
@@ -888,3 +899,68 @@ def test_unrelated_labels_need_one_template_and_route(
         store.insert_email.call_args.args[1]["selected_label"]
         == _NAMES[winner]
     )
+
+
+def test_registered_messages_use_no_gmail_quota(
+    discovery, store, reader, pauses
+):
+    reader.iter_messages.return_value = iter([{"id": "old"}, {"id": "new"}])
+    reader.get_message_metadata.return_value = message("new", 2000)
+    store.get_email.side_effect = lambda table, connection, message_id: (
+        {"internal_date_ms": Decimal(3000)} if message_id == "old" else None
+    )
+
+    result = discovery.run(_NOTIFICATIONS)
+
+    reader.get_message_metadata.assert_called_once_with(_CONNECTION, "new")
+    reader.read_message.assert_called_once_with(_CONNECTION, "new")
+    assert result["labels"][0] == {
+        "label_id": "bank",
+        "registered": 1,
+        "skipped": 1,
+        "max_timestamp": 3000,
+    }
+    assert pauses.call_args_list == [call(1.6)]
+
+
+@pytest.mark.parametrize(
+    "request_name", ["get_message_metadata", "read_message"]
+)
+def test_rate_limited_request_waits_and_continues(
+    discovery, store, reader, pauses, request_name
+):
+    request = getattr(reader, request_name)
+    request.side_effect = [
+        GmailReaderError("gmail_access_denied_or_rate_limited"),
+        request.return_value,
+    ]
+
+    discovery.run(_NOTIFICATIONS)
+
+    store.insert_email.assert_called_once()
+    assert pauses.call_args_list == [call(60), call(1.6)]
+
+
+@pytest.mark.parametrize(("remaining", "waits"), [(900_000, 3), (69_999, 0)])
+def test_rate_limit_waits_are_bounded(
+    discovery, store, reader, pauses, remaining, waits
+):
+    reader.get_message_metadata.side_effect = GmailReaderError(
+        "gmail_access_denied_or_rate_limited"
+    )
+    context = SimpleNamespace(get_remaining_time_in_millis=lambda: remaining)
+
+    with pytest.raises(DiscoveryError):
+        discovery.run(_NOTIFICATIONS, context)
+
+    assert pauses.call_count == waits
+    store.update_fields.assert_not_called()
+
+
+def test_unreadable_body_is_left_to_extraction(discovery, store, reader):
+    reader.read_message.side_effect = GmailReaderError("invalid_message_body")
+
+    discovery.run(_NOTIFICATIONS)
+
+    stored = store.insert_email.call_args.args[1]
+    assert stored["has_attachment"] is False

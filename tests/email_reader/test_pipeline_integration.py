@@ -826,8 +826,12 @@ def test_lambda_discovery_registers_only_pdf_metadata(
     aws_clients.dynamodb.update_item.assert_called_once()
 
 
-def test_discovery_integrates_gmail_pagination_and_metadata_projection():
+def test_discovery_integrates_gmail_pagination_and_metadata_projection(
+    monkeypatch,
+):
+    monkeypatch.setattr("email_reader.email_discovery.sleep", Mock())
     store = Mock(spec_set=EmailReaderDynamoDBApi)
+    store.get_email.return_value = None
     store.insert_email.return_value = True
     store.get_items.return_value = [
         {
@@ -873,11 +877,6 @@ def test_discovery_integrates_gmail_pagination_and_metadata_projection():
             }
         )
     )
-    client.users.return_value.labels.return_value.list.return_value = Mock(
-        execute=Mock(
-            return_value={"labels": [{"id": "bank", "name": "Bank/ICICI"}]}
-        )
-    )
     discovery = EmailDiscovery(
         dynamodb=store,
         reader=GmailReader(Mock(get_client=Mock(return_value=client))),
@@ -906,19 +905,16 @@ def test_discovery_integrates_gmail_pagination_and_metadata_projection():
         call(**list_parameters),
         call(**list_parameters, pageToken="p2"),
     ]
-    # The structure is read to rule out PDFs, then to rule out other files.
+    # Two reads per message keep a long scan within Gmail's quota.
     assert [
         (read.kwargs["id"], read.kwargs["format"])
         for read in messages.get.call_args_list
     ] == [
         (identifier, projection)
         for identifier in ("m1", "m2")
-        for projection in ("full", "metadata", "full")
+        for projection in ("metadata", "full")
     ]
-    assert all(
-        "body" not in read.kwargs["fields"]
-        for read in messages.get.call_args_list
-    )
+    client.users.return_value.labels.assert_not_called()
     assert [
         registration.args[0]
         for registration in store.insert_email.call_args_list
@@ -967,7 +963,9 @@ class NotificationPipeline:
             "ScannedCount": 1,
         }
         aws.dynamodb.put_item.side_effect = self.put_item
-        aws.dynamodb.get_item.side_effect = lambda **_: {"Item": self.row}
+        aws.dynamodb.get_item.side_effect = lambda **_: (
+            {} if self.row is None else {"Item": self.row}
+        )
         aws.dynamodb.update_item.side_effect = self.update_item
         aws.s3.put_object.side_effect = self.put_object
         aws.s3.head_object.side_effect = lambda Bucket, Key: self.objects[Key]
@@ -1055,6 +1053,7 @@ def notification_pipeline(lambda_handler, aws_clients, monkeypatch):
     clock = Mock(wraps=datetime)
     clock.now.return_value = _CLOCK
     monkeypatch.setattr("email_reader.email_extraction.datetime", clock)
+    monkeypatch.setattr("email_reader.email_discovery.sleep", Mock())
     # Fix the runtime timezone, which Lambda reads from TZ.
     monkeypatch.setattr(
         "email_reader.email_discovery._received_times",
