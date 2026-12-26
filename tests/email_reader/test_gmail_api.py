@@ -489,3 +489,29 @@ def test_labels_rejects_malformed_collection(gmail):
     with pytest.raises(GmailReaderError) as error:
         reader.get_labels("account")
     assert error.value.code == "invalid_gmail_response"
+
+
+@pytest.mark.parametrize(
+    ("provider_reason", "expected"),
+    [
+        ("userRateLimitExceeded", "gmail_rate_limited"),
+        ("rateLimitExceeded", "gmail_rate_limited"),
+        ("insufficientPermissions", "gmail_access_denied"),
+        ("domainPolicy", "gmail_access_denied"),
+        ("unknown", "gmail_access_denied_or_rate_limited"),
+    ],
+)
+def test_gmail_403_reports_only_known_reason_codes(
+    gmail, caplog, provider_reason, expected
+):
+    reader, users = gmail
+    failure = RuntimeError("PRIVATE-response")
+    failure.resp = SimpleNamespace(status=403)
+    failure.error_details = [
+        {"reason": provider_reason, "message": "PRIVATE-detail"}
+    ]
+    users.messages.return_value.get.return_value.execute.side_effect = failure
+    with pytest.raises(GmailReaderError) as raised:
+        reader.get_message_metadata("fixture", "fixture")
+    assert raised.value.code == expected
+    assert "PRIVATE-" not in caplog.text

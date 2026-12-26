@@ -7,13 +7,21 @@ import json
 import logging
 from datetime import datetime, timezone
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from email_reader.core.errors import EmailReaderError, StorageError
+from email_reader.core.errors import (
+    EmailReaderError,
+    NotificationExcludedError,
+    StorageError,
+)
 from email_reader.core.models import EmailIdentity, ExtractionResult
 from email_reader.core.routing import (
     email_json_destination,
     email_pdf_destination,
+)
+from email_reader.file_processor.notification_processor import (
+    check_notification_source,
+    extract_notification,
 )
 
 if TYPE_CHECKING:
@@ -47,12 +55,18 @@ logger = logging.getLogger(__name__)
 # timeout, and persistence failures propagate to the caller for redelivery.
 _TERMINAL_DOCUMENT_ERRORS = frozenset(
     {
+        "ambiguous_notification_event",
         "attachment_not_found",
         "empty_pdf",
         "invalid_attachment_filename",
         "invalid_email_provider",
         "invalid_message_body",
         "invalid_message_timestamp",
+        "invalid_notification_amount",
+        "invalid_notification_date",
+        "invalid_notification_field",
+        "invalid_notification_registration",
+        "invalid_notification_time",
         "invalid_pdf",
         "invalid_statement_configuration",
         "invalid_statement_s3_prefix",
@@ -60,12 +74,19 @@ _TERMINAL_DOCUMENT_ERRORS = frozenset(
         "message_body_unavailable",
         "pdf_password_invalid",
         "pdf_password_unavailable",
+        "processing_type_mismatch",
         "statement_route_not_configured",
         "unreadable_pdf",
+        "unrecognized_notification_layout",
         "unsupported_email_provider",
+        "unsupported_notification_attachment",
+        "unsupported_notification_issuer",
+        "unsupported_notification_label",
+        "unsupported_notification_subject",
     }
 )
 _MIN_REMAINING_TIME_MS = 10_000
+_FINAL_STATUSES = frozenset({"COMPLETED", "NO_PDF", "EXCLUDED"})
 
 
 def _log_extraction_failure(stage: str, error: Exception) -> None:
@@ -114,7 +135,7 @@ class EmailExtraction:
     ) -> ExtractionResult | None:
         """Load a registered email, export its documents, and commit the outcome.
 
-        A completed extraction or a previous no-PDF result is final. A failed
+        A completed, no-PDF, or excluded result is final. A failed
         extraction remains eligible on redelivery after correction. Return
         None for missing or finalized registrations.
         """
@@ -128,7 +149,7 @@ class EmailExtraction:
         }
         check_time = partial(self._check_time, context)
 
-        # A prior success or no-PDF result requires no provider I/O.
+        # A final result requires no provider I/O.
         try:
             check_time()
             registration = self._repository.load(identity)
@@ -136,10 +157,7 @@ class EmailExtraction:
             _log_extraction_failure("load_registration", error)
             raise
 
-        if registration is None or registration.status in {
-            "COMPLETED",
-            "NO_PDF",
-        }:
+        if registration is None or registration.status in _FINAL_STATUSES:
             reason = (
                 "registration_missing"
                 if registration is None
@@ -176,13 +194,13 @@ class EmailExtraction:
             "Email extraction outcome saved [outcome=%s, stored_pdfs=%s, reason=%s]",
             result.status,
             stored_pdfs,
-            result.error_code,
+            result.error_code or result.exclusion_reason,
             extra={
                 "event": "extraction_outcome_saved",
                 "outcome": result.status,
                 "stored_pdfs": stored_pdfs,
                 "stored_json": stored_json,
-                "reason": result.error_code,
+                "reason": result.error_code or result.exclusion_reason,
             },
         )
         return result
@@ -205,37 +223,57 @@ class EmailExtraction:
             reader = self._readers.resolve(registration.provider)
 
             stage = "read_message"
-            message = reader.read_message(
-                identity["connection_id"], identity["message_id"]
-            )
+            if registration.processing_type == "NOTIFICATION":
+                message = reader.read_message(
+                    identity["connection_id"],
+                    identity["message_id"],
+                    notification=True,
+                )
+            else:
+                message = reader.read_message(
+                    identity["connection_id"], identity["message_id"]
+                )
             if message.message_id != identity["message_id"]:
                 raise EmailReaderError("message_identity_mismatch")
 
             has_attachment = message.has_attachment
-            if not has_attachment:
+            pdfs = [part for part in message.attachments if part.is_pdf]
+            self._check_processing_type(registration, message, pdfs)
+            if registration.processing_type == "NOTIFICATION":
+                stage = "export_notification"
+                documents.append(
+                    self._export_notification(
+                        identity, registration, message, check_time
+                    )
+                )
+            elif not has_attachment:
                 stage = "export_mail"
                 documents.append(
                     self._export_mail(
                         identity, registration, message, check_time
                     )
                 )
-            else:
-                pdfs = [part for part in message.attachments if part.is_pdf]
-                if pdfs:
-                    stage = "load_statement_settings"
-                    check_time()
-                    settings = self._settings_for(registration)
-                    stage = "export_attachment"
-                    for attachment in pdfs:
-                        documents.append(
-                            self._exporter.export(
-                                reader,
-                                identity,
-                                attachment,
-                                settings=settings,
-                                check_time=check_time,
-                            )
+            elif pdfs:
+                stage = "load_statement_settings"
+                check_time()
+                settings = self._settings_for(registration)
+                stage = "export_attachment"
+                for attachment in pdfs:
+                    documents.append(
+                        self._exporter.export(
+                            reader,
+                            identity,
+                            attachment,
+                            settings=settings,
+                            check_time=check_time,
                         )
+                    )
+        except NotificationExcludedError as error:
+            return ExtractionResult(
+                (),
+                has_attachment=has_attachment,
+                exclusion_reason=error.code,
+            )
         except Exception as error:
             # The PDF exporter logs the exact I/O step and the outcome records
             # terminal failures after persistence. Log earlier stages here.
@@ -255,6 +293,21 @@ class EmailExtraction:
         return ExtractionResult(
             tuple(documents), has_attachment=has_attachment
         )
+
+    @staticmethod
+    def _check_processing_type(
+        registration: ExtractionRegistration,
+        message: EmailMessage,
+        pdfs: list[EmailAttachment],
+    ) -> None:
+        """Never reroute a message to the other type's exporter."""
+        expected = registration.processing_type
+        if (expected == "PDF" and not pdfs) or (
+            expected == "NOTIFICATION" and pdfs
+        ):
+            raise EmailReaderError("processing_type_mismatch")
+        if expected == "NOTIFICATION" and message.has_attachment:
+            raise EmailReaderError("unsupported_notification_attachment")
 
     def _settings_for(
         self, registration: ExtractionRegistration
@@ -286,6 +339,34 @@ class EmailExtraction:
         check_time()
         return self._mail_exporter.export(message, export)
 
+    def _export_notification(
+        self,
+        identity: EmailIdentity,
+        registration: ExtractionRegistration,
+        message: EmailMessage,
+        check_time: Callable[[], None],
+    ) -> Destination:
+        """Validate the transaction before reserving its receipt-month key."""
+        document, received = self._mail_exporter.compose_notification(
+            registration, message
+        )
+        export = registration.mail_export
+        if export is None:
+            check_time()
+            settings = self._settings_for(registration)
+            export = self._mail_exporter.prepare(
+                identity,
+                settings.s3_prefix,
+                datetime.now(timezone.utc),
+                month=received,
+            )
+            check_time()
+            self._repository.reserve_mail_export(
+                identity, export, expected_status=registration.status
+            )
+        check_time()
+        return self._mail_exporter.store(document, export)
+
     @staticmethod
     def _check_time(context: object) -> None:
         """Reserve time to attempt I/O and the final status write."""
@@ -314,12 +395,14 @@ class MailTextExporter:
         identity: EmailIdentity,
         prefix: str | None,
         processed_at: datetime,
+        *,
+        month: datetime | None = None,
     ) -> MailExport:
         """Build a single timestamp and destination for the reservation."""
         return {
             "processed_at": processed_at.isoformat(timespec="milliseconds"),
             "destination": email_json_destination(
-                self._bucket, prefix, identity, processed_at
+                self._bucket, prefix, identity, month or processed_at
             ),
         }
 
@@ -328,6 +411,68 @@ class MailTextExporter:
         document = self._processor.process(
             message, processed_at=export["processed_at"]
         )
+        return self.store(document, export)
+
+    def compose_notification(
+        self, registration: ExtractionRegistration, message: EmailMessage
+    ) -> tuple[dict[str, Any], datetime]:
+        """Build the version 3 document and return its local receipt time."""
+        label = registration.password_alias
+        if label is None:
+            raise EmailReaderError("statement_route_not_configured")
+        content = message.content
+        if content is None:
+            raise EmailReaderError("message_body_unavailable")
+        received = self._local_receipt(registration)
+        document = {
+            "schema_version": 3,
+            "provider": registration.provider,
+            "processing_type": "NOTIFICATION",
+            "message_id": message.message_id,
+            "thread_id": registration.thread_id,
+            "selected_label": label,
+            **self._processor.headers(content),
+            "received_at_utc": registration.received_at_utc,
+            "received_at_local": registration.received_at_local,
+            "body": self._processor.notification_text(content),
+        }
+        check_notification_source(
+            label,
+            sender=content.sender,
+            subject=content.subject,
+            body=document["body"],
+        )
+        document["body"] = extract_notification(
+            label=label, body=document["body"]
+        )
+        return document, received
+
+    @staticmethod
+    def _local_receipt(registration: ExtractionRegistration) -> datetime:
+        """Require a thread and two offset-aware views of one receipt time."""
+        try:
+            utc = datetime.fromisoformat(registration.received_at_utc or "")
+            local = datetime.fromisoformat(
+                registration.received_at_local or ""
+            )
+        except ValueError:
+            raise EmailReaderError(
+                "invalid_notification_registration"
+            ) from None
+        if (
+            not registration.thread_id
+            or utc.utcoffset() is None
+            or local.utcoffset() is None
+            or utc != local
+        ):
+            raise EmailReaderError("invalid_notification_registration")
+        return local
+
+    def store(
+        self, document: dict[str, Any], export: MailExport
+    ) -> Destination:
+        """Write the document with the reserved timestamp and key."""
+        document["processed_at"] = export["processed_at"]
         destination = export["destination"]
         self._storage.put_metadata(document, destination)
         logger.debug("Transaction email JSON stored")

@@ -75,11 +75,13 @@ Resources:
       QueueName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-extraction"
       SqsManagedSseEnabled: true
       MessageRetentionPeriod: 345600
-      # Allow six times the Lambda timeout for throttling and retries.
-      VisibilityTimeout: 5400
+      # Lambda rejects a value below its own timeout, so keep this just above it.
+      # It applies after a crash or timeout. The function shortens it to 45
+      # seconds for a task that it reports as failed.
+      VisibilityTimeout: 960
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt ExtractionDeadLetterQueue.Arn
-        maxReceiveCount: 5
+        maxReceiveCount: 2
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -137,6 +139,7 @@ Resources:
                 Action:
                   - sqs:SendMessage
                   - sqs:ReceiveMessage
+                  - sqs:ChangeMessageVisibility
                   - sqs:DeleteMessage
                   - sqs:GetQueueAttributes
                 Resource: !GetAtt ExtractionQueue.Arn
@@ -208,6 +211,9 @@ Resources:
         TargetArn: !GetAtt DeadLetterQueue.Arn
       Environment:
         Variables:
+          # Receipt months follow Indian time. This form of UTC+05:30 does not
+          # depend on time zone files in the runtime.
+          TZ: "IST-5:30"
           DYNAMODB_LABELS_TABLE_NAME: !Ref LabelsTableName
           DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME: !Ref TransactionsTableName
           GMAIL_CONNECTION_ID: !Ref GmailConnectionId
@@ -264,6 +270,9 @@ Resources:
       FunctionName: !Ref LambdaFunction
       EventSourceArn: !GetAtt ExtractionQueue.Arn
       BatchSize: 1
+      # Throttled tasks would use up their two attempts without running.
+      ScalingConfig:
+        MaximumConcurrency: 2
       FunctionResponseTypes: [ReportBatchItemFailures]
 
 Outputs:

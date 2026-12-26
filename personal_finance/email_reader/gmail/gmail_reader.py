@@ -34,6 +34,7 @@ from email_reader.gmail.authentication import (
 from email_reader.gmail.message_content import (
     BODY_TYPES,
     disposition,
+    image_references,
     message_content,
     part_headers,
 )
@@ -764,7 +765,11 @@ class GmailReader(EmailReader):
             yield normalized
 
     def read_message(
-        self, connection_id: str, message_id: str
+        self,
+        connection_id: str,
+        message_id: str,
+        *,
+        notification: bool = False,
     ) -> EmailMessage:
         """Read attachment descriptors and exportable content from one payload."""
 
@@ -774,13 +779,32 @@ class GmailReader(EmailReader):
             message = EmailMessage(
                 message_id=message_id, attachments=attachments
             )
-            if message.has_attachment:
+            # Some issuers mark embedded logos as generic binary files.
+            # Never inspect the body if any real download or PDF is present.
+            candidates = [a for a in attachments if not a.is_inline]
+            if candidates and (
+                not notification
+                or any(not a.reference.get("inline_cid") for a in candidates)
+            ):
                 return message
             content = message_content(
                 payload,
                 partial(self._read_body_part, connection_id, message_id),
+                prefer_html=notification,
             )
-            return replace(message, content=content)
+            if candidates:
+                if content is None:
+                    return message
+                referenced = image_references(content)
+                if any(
+                    a.reference["inline_cid"] not in referenced
+                    for a in candidates
+                ):
+                    return message
+                attachments = tuple(
+                    replace(a, is_inline=True) for a in attachments
+                )
+            return replace(message, attachments=attachments, content=content)
         except GmailReaderError:
             raise
         except EmailReaderError as error:
@@ -818,6 +842,15 @@ class GmailReader(EmailReader):
                     or bool(headers.get("content-id"))
                 )
             )
+            inline_cid = None
+            if (
+                media_type == "application/octet-stream"
+                and part_disposition == "inline"
+                and filename.lower().endswith(
+                    (".png", ".jpg", ".jpeg", ".gif")
+                )
+            ):
+                inline_cid = headers.get("content-id", "").strip().strip("<>")
             # Use the tree path when Gmail omits the part identifier.
             stable_identity = str(payload.get("partId") or path)
             yield EmailAttachment(
@@ -828,6 +861,7 @@ class GmailReader(EmailReader):
                 reference={
                     "attachment_id": attachment_id,
                     "data": body.get("data"),
+                    "inline_cid": inline_cid,
                 },
                 is_inline=is_inline,
             )
@@ -1007,6 +1041,26 @@ class GmailReader(EmailReader):
         if type(error).__name__ == "RefreshError":
             return "oauth_refresh_failed"
         status = getattr(getattr(error, "resp", None), "status", None)
+        if status == 403:
+            # Use only known SDK reasons. Never log the provider response.
+            details = getattr(error, "error_details", None)
+            if isinstance(details, list):
+                reasons = [
+                    item.get("reason")
+                    for item in details
+                    if isinstance(item, Mapping)
+                ]
+                if any(
+                    reason
+                    in ("forbidden", "insufficientPermissions", "domainPolicy")
+                    for reason in reasons
+                ):
+                    return "gmail_access_denied"
+                if any(
+                    reason in ("userRateLimitExceeded", "rateLimitExceeded")
+                    for reason in reasons
+                ):
+                    return "gmail_rate_limited"
         if status == 404:
             return missing_code
         if isinstance(status, int) and status >= 500:

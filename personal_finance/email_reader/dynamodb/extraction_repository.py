@@ -42,11 +42,23 @@ class DynamoDBExtractionRepository:
         status = row.get("extraction_status")
         if status is not None and not isinstance(status, str):
             raise EmailReaderError("invalid_extraction_status")
+
+        processing_type = row.get("processing_type")
+        if processing_type not in (None, "PDF", "NOTIFICATION"):
+            raise EmailReaderError("invalid_processing_type")
+
+        details = {
+            name: value if isinstance(value := row.get(name), str) else None
+            for name in ("thread_id", "received_at_utc", "received_at_local")
+        }
+
         return ExtractionRegistration(
             provider=provider if isinstance(provider, str) else None,
             password_alias=label if isinstance(label, str) and label else None,
             status=status,
             mail_export=self._mail_export(row.get("mail_export")),
+            processing_type=processing_type,
+            **details,
         )
 
     @staticmethod
@@ -101,8 +113,13 @@ class DynamoDBExtractionRepository:
             "extraction_objects": list(result.documents),
             "extraction_error": result.error_code,
         }
+
+        if result.exclusion_reason is not None:
+            fields["exclusion_reason"] = result.exclusion_reason
+
         if result.has_attachment is not None:
             fields["has_attachment"] = result.has_attachment
+
         self._dynamodb.update_fields(
             self._table,
             identity,

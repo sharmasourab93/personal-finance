@@ -143,6 +143,7 @@ def _run_extraction_queue(
     context: object,
     extraction: EmailExtraction,
     queue_arn: str,
+    queue: ExtractionQueue | None,
 ) -> dict[str, list[dict[str, str]]]:
     """Report failed tasks so SQS can retry them or move them to the DLQ."""
     failures = []
@@ -175,6 +176,11 @@ def _run_extraction_queue(
             reason,
         )
         failures.append({"itemIdentifier": message_id})
+        if queue is None or not queue.retry_soon(record.get("receiptHandle")):
+            logger.warning(
+                "Email extraction retry was not shortened [record_index=%d]",
+                record_index,
+            )
 
     return {"batchItemFailures": failures}
 
@@ -234,9 +240,14 @@ def lambda_handler(
             )
             if extraction is None:
                 raise EmailReaderError("extraction_not_configured")
+            if execution is not None:
+                queue = execution.extraction_queue
+            else:
+                url = os.environ.get("EMAIL_EXTRACTION_QUEUE_URL")
+                queue = _build_extraction_queue(url) if url else None
             stage = "run_extraction_queue_batch"
             return _run_extraction_queue(
-                records, context, extraction, queue_arn
+                records, context, extraction, queue_arn, queue
             )
 
         stage = "validate_stream"

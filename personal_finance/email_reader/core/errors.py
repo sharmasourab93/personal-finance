@@ -54,6 +54,10 @@ class PdfProcessingError(EmailReaderError):
     """A sanitized PDF failure whose fixed code is safe to persist or log."""
 
 
+class NotificationExcludedError(EmailReaderError):
+    """A recognized message that does not report a completed transaction."""
+
+
 class StorageError(EmailReaderError):
     """A sanitized storage failure without AWS response or content details."""
 
@@ -96,6 +100,7 @@ __all__ = [
     "EmailReaderError",
     "ExtractionError",
     "GmailReaderError",
+    "NotificationExcludedError",
     "PdfProcessingError",
     "PersistenceNotConfiguredError",
     "StorageError",

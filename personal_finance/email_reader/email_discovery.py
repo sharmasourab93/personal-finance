@@ -7,13 +7,38 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
-from typing import Any, Protocol
+from time import monotonic, sleep
+from typing import TYPE_CHECKING, Any, Protocol
 
 from email_reader.core.errors import DiscoveryError, EmailReaderError
+from email_reader.file_processor.notification_processor import (
+    notification_template,
+)
+
+if TYPE_CHECKING:
+    from email_reader.core.models import EmailMessage
 
 logger = logging.getLogger(__name__)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _MIN_REMAINING_TIME_MS = 10_000
+_UNAVAILABLE_MESSAGE_CODES = ("message_not_found", "message_label_mismatch")
+# Codes raised for a body part, which is read only after ruling out files.
+_BODY_ERROR_CODES = (
+    "attachment_not_found",
+    "invalid_attachment_encoding",
+    "invalid_message_body",
+)
+_LIMIT_CODES = (
+    "gmail_rate_limited",
+    "gmail_access_denied_or_rate_limited",
+    "gmail_temporarily_unavailable",
+)
+# Gmail allows 6,000 units a minute. Registering an alert costs about 80 and
+# extracting it at the same time costs about 60, so leave room for both.
+_SECONDS_PER_MESSAGE = 1.6
+_LIMIT_WAIT_SECONDS = 60
+_LIMIT_WAITS = 3
+_FLAGS = ("is_pdf", "is_email_notif")
 
 
 def _log_discovery_failure(
@@ -71,12 +96,28 @@ class _DiscoveryReader(Protocol):
         """Fetch discovery metadata if the message has a PDF."""
         ...
 
+    def read_message(
+        self,
+        connection_id: str,
+        message_id: str,
+        *,
+        notification: bool = False,
+    ) -> EmailMessage:
+        """Describe attachments and tell inline images from real files."""
+        ...
+
 
 class _DiscoveryStore(Protocol):
     """Provide the persistence operations needed to register a label scan."""
 
     def get_items(self, table_name: str) -> Iterable[Mapping[str, Any]]:
         """Read configured labels across all pages."""
+        ...
+
+    def get_email(
+        self, table_name: str, connection_id: str, message_id: str
+    ) -> Mapping[str, Any] | None:
+        """Read one registered message."""
         ...
 
     def insert_email(
@@ -157,6 +198,29 @@ def _message_headers(message: Mapping[str, Any]) -> dict[str, str]:
     return headers
 
 
+def _is_valid_label(row: Mapping[str, Any]) -> bool:
+    """Require identifiers and explicit Boolean flags without guessing."""
+    return all(
+        isinstance(value := row.get(name), str) and value.strip()
+        for name in ("label_id", "Label_Name")
+    ) and all(isinstance(row.get(name), bool) for name in _FLAGS)
+
+
+def _is_eligible(row: Mapping[str, Any], *, has_attachment: bool) -> bool:
+    """Match the label's flag, and its template for notifications."""
+    if has_attachment:
+        return row.get("is_pdf") is True
+    return (
+        row.get("is_email_notif") is True
+        and notification_template(row.get("Label_Name")) is not None
+    )
+
+
+def _is_ancestor(parent: str, child: str) -> bool:
+    """Compare whole path segments, so A/B is not a parent of A/BC."""
+    return child.startswith(parent + "/")
+
+
 class EmailDiscovery:
     """Coordinate label scans for one connection through injected ports."""
 
@@ -168,8 +232,13 @@ class EmailDiscovery:
         labels_table: str,
         transactions_table: str,
         connection_id: str,
+        resolve_prefix: Callable[[str], str | None] | None = None,
     ) -> None:
-        """Bind a reader and store to one connection and distinct tables."""
+        """Bind a reader and store to one connection and distinct tables.
+
+        ``resolve_prefix`` returns a label's S3 prefix. It is called only
+        when a message carries several unrelated notification labels.
+        """
         if (
             any(
                 not isinstance(value, str) or not value.strip()
@@ -183,6 +252,7 @@ class EmailDiscovery:
         self._labels_table = labels_table
         self._transactions_table = transactions_table
         self._connection_id = connection_id
+        self._resolve_prefix = resolve_prefix
 
     @staticmethod
     def _check_time(context: object) -> None:
@@ -191,6 +261,97 @@ class EmailDiscovery:
         if callable(remaining) and remaining() < _MIN_REMAINING_TIME_MS:
             raise EmailReaderError("insufficient_execution_time")
 
+    def _wins_overlap(
+        self,
+        label_id: str,
+        message_label_ids: list[str],
+        labels: Mapping[str, Mapping[str, Any]],
+    ) -> bool:
+        """Decide whether this label routes a message with several labels.
+
+        A child wins over its parent. Unrelated labels must share a template
+        and an S3 prefix, and then the first exact name wins.
+        """
+        present = {
+            key: labels[key] for key in message_label_ids if key in labels
+        }
+        if not all(_is_valid_label(row) for row in present.values()):
+            raise EmailReaderError("invalid_label_configuration")
+        names = {
+            key: row["Label_Name"]
+            for key, row in present.items()
+            if _is_eligible(row, has_attachment=False)
+        }
+        leaves = {
+            key: name
+            for key, name in names.items()
+            if not any(_is_ancestor(name, other) for other in names.values())
+        }
+        if len(leaves) > 1:
+            templates = [notification_template(n) for n in leaves.values()]
+            if any(value is not templates[0] for value in templates):
+                raise EmailReaderError("conflicting_notification_labels")
+            prefixes = {
+                (self._prefix(name) or "").rstrip("/")
+                for name in leaves.values()
+            }
+            if len(prefixes) != 1 or "" in prefixes:
+                raise EmailReaderError("conflicting_notification_labels")
+        return label_id == min(leaves, key=lambda key: (leaves[key], key))
+
+    def _prefix(self, label_name: str) -> str | None:
+        """Read a route only when an overlap needs it."""
+        if self._resolve_prefix is None:
+            return None
+        return self._resolve_prefix(label_name)
+
+    @staticmethod
+    def _within_limits[T](request: Callable[[], T], context: object) -> T:
+        """Wait for the next quota minute when Gmail limits requests."""
+        for _ in range(_LIMIT_WAITS):
+            try:
+                return request()
+            except EmailReaderError as error:
+                if error.code not in _LIMIT_CODES:
+                    raise
+                remaining = getattr(
+                    context, "get_remaining_time_in_millis", None
+                )
+                needed = _LIMIT_WAIT_SECONDS * 1000 + _MIN_REMAINING_TIME_MS
+                if callable(remaining) and remaining() < needed:
+                    raise
+                logger.warning(
+                    "Waiting for Gmail request quota [seconds=%s]",
+                    _LIMIT_WAIT_SECONDS,
+                    extra={"event": "gmail_quota_wait"},
+                )
+                sleep(_LIMIT_WAIT_SECONDS)
+        return request()
+
+    def _registered_timestamp(self, message_id: str) -> int | None:
+        """Find an earlier registration without using Gmail quota."""
+        row = self._dynamodb.get_email(
+            self._transactions_table, self._connection_id, message_id
+        )
+        if row is None or row.get("internal_date_ms") is None:
+            return None
+        return _timestamp_ms(row["internal_date_ms"])
+
+    def _has_file(self, message_id: str) -> bool | None:
+        """Observe downloadable files, or return None if one is a PDF."""
+        try:
+            message = self._reader.read_message(
+                self._connection_id, message_id, notification=True
+            )
+        except EmailReaderError as error:
+            # Extraction reads the body again and records its failure.
+            if error.code in _BODY_ERROR_CODES:
+                return False
+            raise
+        if any(attachment.is_pdf for attachment in message.attachments):
+            return None
+        return message.has_attachment
+
     def _message_record(
         self,
         message_id: str,
@@ -198,7 +359,9 @@ class EmailDiscovery:
         label_name: str,
         *,
         has_attachment: bool,
+        labels: Mapping[str, Mapping[str, Any]],
         check_time: Callable[[], None],
+        context: object,
     ) -> dict[str, Any] | None:
         """Translate one matching message into its metadata-only record."""
         try:
@@ -212,13 +375,14 @@ class EmailDiscovery:
                 if message is None:
                     return None
             else:
-                message = self._reader.get_message_metadata(
-                    self._connection_id, message_id
+                message = self._within_limits(
+                    lambda: self._reader.get_message_metadata(
+                        self._connection_id, message_id
+                    ),
+                    context,
                 )
         except EmailReaderError as error:
-            if error.code == "message_not_found" or (
-                has_attachment and error.code == "message_label_mismatch"
-            ):
+            if error.code in _UNAVAILABLE_MESSAGE_CODES:
                 return None
             raise
 
@@ -232,6 +396,28 @@ class EmailDiscovery:
             raise EmailReaderError("invalid_gmail_response")
         if label_id not in label_ids:
             return None
+        has_file: bool | None = has_attachment
+        if not has_attachment:
+            if not self._wins_overlap(label_id, label_ids, labels):
+                return None
+            try:
+                check_time()
+                has_file = self._within_limits(
+                    lambda: self._has_file(message_id), context
+                )
+            except EmailReaderError as error:
+                if error.code in _UNAVAILABLE_MESSAGE_CODES:
+                    return None
+                raise
+            if has_file is None:
+                # The PDF scan registers this message.
+                return None
+            if has_file:
+                # Register it so extraction records a visible failure.
+                logger.warning(
+                    "Notification has an unsupported attachment",
+                    extra={"event": "notification_attachment_review"},
+                )
 
         thread_id = message.get("threadId")
         history_id = message.get("historyId")
@@ -263,7 +449,8 @@ class EmailDiscovery:
             "received_at_local": received_at_local,
             "estimated_size_bytes": size,
             "is_read": "UNREAD" not in label_ids,
-            "has_attachment": False,
+            "processing_type": "PDF" if has_attachment else "NOTIFICATION",
+            "has_attachment": has_file,
             "sender": headers.get("from", ""),
             "recipient": headers.get("to", ""),
             "subject": headers.get("subject", ""),
@@ -278,6 +465,7 @@ class EmailDiscovery:
         label_index: int,
         *,
         has_attachment: bool,
+        labels: Mapping[str, Mapping[str, Any]],
     ) -> dict[str, Any]:
         """Register all eligible messages before committing a label scan."""
         # A filtered scan cannot establish progress for messages it excluded.
@@ -293,10 +481,7 @@ class EmailDiscovery:
             processed = row.get(processed_field, False)
             saved_timestamp = row.get(timestamp_field)
             if (
-                not isinstance(label_id, str)
-                or not label_id.strip()
-                or not isinstance(label_name, str)
-                or not label_name.strip()
+                not _is_valid_label(row)
                 or not isinstance(processed, bool)
                 or (timestamp_field in row and saved_timestamp is None)
             ):
@@ -331,12 +516,25 @@ class EmailDiscovery:
             ):
                 stage = "read_message_metadata"
                 self._check_time(context)
+                started = monotonic()
+                known = (
+                    None
+                    if has_attachment
+                    else self._registered_timestamp(reference["id"])
+                )
+                if known is not None:
+                    skipped += 1
+                    latest = known if latest is None else max(latest, known)
+                    stage = "list_messages"
+                    continue
                 record = self._message_record(
                     reference["id"],
                     label_id,
                     label_name,
                     has_attachment=has_attachment,
+                    labels=labels,
                     check_time=check_time,
+                    context=context,
                 )
                 if record is None or (
                     cutoff is not None and record["internal_date_ms"] < cutoff
@@ -359,6 +557,9 @@ class EmailDiscovery:
                     latest = (
                         timestamp if latest is None else max(latest, timestamp)
                     )
+                if not has_attachment:
+                    pause = _SECONDS_PER_MESSAGE - (monotonic() - started)
+                    sleep(max(0.0, pause))
                 stage = "list_messages"
 
             # A concurrent label change invalidates the checkpoint write.
@@ -415,9 +616,9 @@ class EmailDiscovery:
     def run(
         self, event: Mapping[str, Any], context: object = None
     ) -> dict[str, Any]:
-        """Scan the connection's watched labels or one requested label."""
+        """Scan the connection's eligible labels or one requested label."""
         selected = event.get("label")
-        has_attachment = event.get("has_attachment", False)
+        has_attachment = event.get("has_attachment")
         if (
             event.get("connection_id", self._connection_id)
             != self._connection_id
@@ -435,14 +636,48 @@ class EmailDiscovery:
 
         try:
             self._check_time(context)
-            rows = [
+            configured = [
                 row
                 for row in self._dynamodb.get_items(self._labels_table)
                 if row.get("connection_id") == self._connection_id
-                and (selected is None or row.get("Label_Name") == selected)
+            ]
+            # Keep every label for overlap checks, even in a one-label run.
+            labels = {
+                row["label_id"]: row
+                for row in configured
+                if isinstance(row.get("label_id"), str)
+            }
+            candidates = [
+                row
+                for row in configured
+                if selected is None or row.get("Label_Name") == selected
+            ]
+            if selected is not None and not candidates:
+                raise EmailReaderError("label_not_configured")
+            # Invalid labels stay in the scan so that they fail visibly.
+            rows = [
+                row
+                for row in candidates
+                if not _is_valid_label(row)
+                or _is_eligible(row, has_attachment=has_attachment)
             ]
             if selected is not None and not rows:
-                raise EmailReaderError("label_not_configured")
+                raise EmailReaderError("label_not_eligible")
+            unsupported = sum(
+                row.get("is_email_notif") is True
+                and notification_template(row.get("Label_Name")) is None
+                for row in candidates
+            )
+            if unsupported and not has_attachment:
+                logger.warning(
+                    "Notification labels without a template skipped "
+                    "[labels=%s]",
+                    unsupported,
+                    extra={
+                        "event": "unsupported_labels_skipped",
+                        "labels": unsupported,
+                    },
+                )
         except Exception as error:
             _log_discovery_failure("load_labels", error)
             raise
@@ -464,6 +699,7 @@ class EmailDiscovery:
                         context,
                         label_index,
                         has_attachment=has_attachment,
+                        labels=labels,
                     )
                 )
             except EmailReaderError as error:

@@ -22,6 +22,7 @@ from email_reader.core.errors import (
 )
 from email_reader.core.models import (
     EmailAttachment,
+    EmailContent,
     EmailMessage,
     ExtractionRegistration,
     ExtractionResult,
@@ -110,6 +111,7 @@ def test_rejects_mismatched_connection_before_loading_registration(
         (None, "registration_missing"),
         (ExtractionRegistration("gmail", _LABEL, "COMPLETED"), "COMPLETED"),
         (ExtractionRegistration("gmail", _LABEL, "NO_PDF"), "NO_PDF"),
+        (ExtractionRegistration("gmail", _LABEL, "EXCLUDED"), "EXCLUDED"),
     ],
 )
 def test_missing_or_final_registration_does_no_provider_io(
@@ -535,3 +537,65 @@ def test_later_transport_failure_reuses_destinations_on_retry(
         ),
         expected_status=None,
     )
+
+
+@pytest.mark.parametrize(
+    ("processing_type", "attachments", "reason"),
+    [
+        ("PDF", (), "processing_type_mismatch"),
+        ("PDF", (_NON_PDF,), "processing_type_mismatch"),
+        ("NOTIFICATION", (_PDF,), "processing_type_mismatch"),
+        ("NOTIFICATION", (_NON_PDF,), "unsupported_notification_attachment"),
+    ],
+)
+def test_registered_type_is_never_rerouted(
+    extraction, ports, processing_type, attachments, reason
+):
+    ports.repository.load.return_value = ExtractionRegistration(
+        "gmail", _LABEL, None, processing_type=processing_type
+    )
+    ports.reader.read_message.return_value = EmailMessage(
+        _IDENTITY["message_id"], attachments
+    )
+
+    result = extraction.run(**_IDENTITY)
+
+    assert (result.status, result.error_code) == ("FAILED", reason)
+    assert ports.storage.mock_calls == ports.settings.mock_calls == []
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {},
+        {"thread_id": "thread"},
+        {
+            "thread_id": "thread",
+            "received_at_utc": "2026-12-31T19:00:00",
+            "received_at_local": "2026-12-31T19:00:00",
+        },
+        {
+            "thread_id": "thread",
+            "received_at_utc": "2026-12-31T19:00:00+00:00",
+            "received_at_local": "2026-12-31T19:00:00+05:30",
+        },
+        {
+            "received_at_utc": "2026-12-31T19:00:00+00:00",
+            "received_at_local": "2027-01-01T00:30:00+05:30",
+        },
+    ],
+)
+def test_notification_requires_consistent_registration_metadata(
+    extraction, ports, receipt
+):
+    ports.repository.load.return_value = ExtractionRegistration(
+        "gmail", _LABEL, None, processing_type="NOTIFICATION", **receipt
+    )
+    ports.reader.read_message.return_value = EmailMessage(
+        _IDENTITY["message_id"], (), EmailContent("", "", "", "", ())
+    )
+
+    result = extraction.run(**_IDENTITY)
+
+    assert result.error_code == "invalid_notification_registration"
+    assert ports.storage.mock_calls == []

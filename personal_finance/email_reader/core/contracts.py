@@ -151,7 +151,11 @@ class EmailReader(Protocol):
         ...
 
     def read_message(
-        self, connection_id: str, message_id: str
+        self,
+        connection_id: str,
+        message_id: str,
+        *,
+        notification: bool = False,
     ) -> EmailMessage:
         """Read normalized attachments and any available message content."""
         ...
