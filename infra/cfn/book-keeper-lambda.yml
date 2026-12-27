@@ -36,7 +36,7 @@ Parameters:
   InputObjectPrefix:
     Type: String
     AllowedPattern: "^[^*?]+/$"
-    Description: Attachment bucket key prefix this processor may read, ending in a slash; this is an IAM scope, not an event filter.
+    Description: Attachment bucket key prefix this processor may read, ending in a slash; this sets the IAM scope and the approved location for email alerts, not an event filter.
   SourceQueueName:
     Type: String
     Description: Existing queue suffix from the selected parameter file, without the project/environment prefix or a file extension.
@@ -197,6 +197,10 @@ Resources:
             - IncludeAuroraConnection
             - !Sub "/${ProjectName}/${EnvironmentName}/book-keeper/aurora-connection"
             - !Ref "AWS::NoValue"
+          # Email alerts are accepted only from this bucket and prefix.
+          INPUT_BUCKET:
+            Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-attachment-bucket-name"
+          INPUT_OBJECT_PREFIX: !Ref InputObjectPrefix
           PYTHONUNBUFFERED: "1"
       VpcConfig:
         SecurityGroupIds:
