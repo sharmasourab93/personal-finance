@@ -1,14 +1,16 @@
 # Investment statements and transaction notifications
 
-**Status — Deferred proposal for Phases 2B and 2C.** Resume with the
-read-only inventory below. The schema, discovery modes, labels and matching
-rules in this document are proposals. No implementation or backfill is
-approved by this document.
+**Planned for 26 December 2026** — Work on Phase 2B and
+[Phase 2C](#phase-2c--email-reader-implementation) together. Phase 2C ends
+when Email Reader saves notification JSON in S3. Transaction parsing,
+database changes and reconciliation remain deferred. Live access, deployment
+and backfills require separate approval.
 
 ## Where to resume
 
-Start with **2B.1 — Inventory the available evidence** before choosing
-tables or building readers.
+Start Phase 2B with **2B.1 — Inventory the available evidence** before
+choosing tables or building readers. The Phase 2C implementation can proceed
+in parallel using synthetic messages and mocked services.
 
 1. Refresh the Gmail inventory for Zerodha, Paytm Money, Angel One, Vested,
    CDSL, CAMS, KFintech and other investment providers. Group by provider,
@@ -88,15 +90,11 @@ link the transfer, trade and fees without counting each as separate spending.
 - Create or map Gmail labels such as `Investments/Zerodha/ContractNotes`,
   `Investments/Vested/Statements`, `Investments/CDSL/Statements` and
   `Bank/HDFC/CC-Transactions`. Register their actual Gmail IDs in
-  `EmailLabels`. Consider adding `entity`, `sub_entity`, `document_type`,
-  `discovery_mode` and `enabled`.
-- Introduce explicit `PDF`, `NOTIFICATION` and `ALL` modes while preserving
-  existing Boolean callers. Give independently filtered scans independent
-  checkpoints. Use a bounded backfill for older messages newly labeled.
-- Resolve overlapping labels deterministically before dispatch. Allow a
-  qualifying email to produce both a document and a JSON alert. Track each
-  output independently so retries cannot suppress or duplicate the other.
-  Plan a targeted replay for eligible existing registrations, including
+  `EmailLabels`. Use the same `is_pdf` and `is_email_notif` flags and
+  independent checkpoints as Phase 2C. Consider `entity`, `sub_entity` and
+  `document_type` for investment routing.
+- Use a bounded backfill for older messages newly labeled. Plan a targeted
+  replay for eligible existing registrations, including
   finalized `NO_PDF` records. Do not clear the table or reset all checkpoints.
 - Keep passwords and label-specific S3 routes in SSM. Only `personal_finance/email_reader/`
   unlocks PDFs. Body-only routes should require no PDF password.
@@ -129,16 +127,86 @@ trade or execution ID, quantity and price where available. Preserve partial
 fills. Version any new fingerprint algorithm so existing bank and card
 identities continue to match on replay.
 
-## Phase 2C — Provisional notifications and reconciliation
+## Phase 2C — Email Reader implementation
 
-### 2C.1 — Parse alerts
+**Target date — 26 December 2026, alongside Phase 2B.** Save one version 1
+JSON file per eligible notification under the selected label's configured
+S3 prefix. Keep changes within `personal_finance/email_reader/` and its tests.
+
+### Implementation order
+
+1. **Set the discovery contract.** Keep `event_type` set to
+   `EMAIL_DISCOVERY` and allow an optional `label` for a single-label run.
+   Check callers before making `has_attachment` mandatory. Today, omitting
+   it starts a general scan. The proposed behaviour rejects an omitted flag
+   to prevent an accidental historical scan.
+
+   | `has_attachment` | Eligible label | Output | Checkpoint |
+   |---|---|---|---|
+   | `true` | `is_pdf = true` | PDF | `PdfProcessed`, `pdf_max_timestamp` |
+   | `false` | `is_email_notif = true` | JSON | `Processed`, `max_timestamp` |
+
+2. **Map labels to S3 before enabling discovery.** Keep the existing
+   `[password, s3_prefix]` entries in the SSM `statement-passwords` parameter.
+   For notification-only labels, use `{"s3_prefix": "<existing-prefix>"}`.
+   Omit the password field entirely. Labels for the same institution and
+   instrument can share a prefix. Check all eight notification routes against
+   the intended folders and allowed write prefixes. The existing
+   [settings loader](../personal_finance/email_reader/core/secrets.py)
+   accepts both formats.
+3. **Select eligible labels in [discovery](../personal_finance/email_reader/email_discovery.py).**
+   Filter by connection, optional label and the corresponding Boolean flag.
+   Both flags can be true. Neither scan should select a label with both
+   flags false. Reject an explicitly requested ineligible label and fail
+   closed on invalid configuration.
+4. **Filter messages before registration.** Keep PDF detection for the PDF
+   scan. Exclude PDFs from notification discovery so a dual-purpose label
+   cannot register a statement as JSON. Initially support plain text, HTML
+   and embedded logos. The Gmail reader currently withholds the body when
+   a downloadable non-PDF file is present. Flag those cases for review
+   without changing `gmail/` or recording a successful JSON export.
+   Advance only the selected checkpoint after successful registration of
+   the eligible messages for that label.
+5. **Record the intended output in `EmailTransactions`.** Store
+   `processing_type` as `PDF` or `NOTIFICATION` alongside `selected_label`.
+   Keep actual attachment presence separate. Resolve overlapping labels
+   before the conditional insert on `(connection_id, message_id)`. If routes
+   conflict and no priority is configured, report a routing error. Scan
+   order must never decide the folder.
+6. **Reuse Stream and SQS delivery.** A DynamoDB insert queues the existing
+   message identity. The Lambda recognizes extraction from the AWS records.
+   If an explicit `EMAIL_EXTRACTION` marker is needed, add it to the SQS
+   payload and continue accepting existing messages. Load the processing
+   type from DynamoDB and preserve legacy behaviour for rows without it.
+7. **Reserve and write the JSON file.** In
+   [extraction](../personal_finance/email_reader/email_extraction.py), verify
+   the message matches the requested output. Resolve `selected_label` to its
+   SSM `s3_prefix`. Fail on a missing route. For new exports, use the local
+   received date in [routing](../personal_finance/email_reader/core/routing.py)
+   so historical messages land in the correct month. Append
+   `transactions/YYYY/MMM/<message-key>.json` once. Reserve the destination
+   and processing timestamp in DynamoDB before upload. Reuse both on retries,
+   including existing reservations. Use `MailTextProcessor` for the headers
+   and readable body, then mark extraction complete only after S3 succeeds.
+8. **Verify the destination before backfill.** In `tests/email_reader/`,
+   assert the full S3 key and JSON content for each supported message type.
+   Cover shared prefixes, competing labels, missing routes, independent
+   checkpoints, historical dates, month boundaries, duplicate delivery,
+   upload failures, legacy rows and PDF regression cases. After approval,
+   pilot one label with a bounded history and verify the resulting objects
+   before expanding. A false `Processed` flag causes a full history scan
+   even when `max_timestamp` is populated.
+
+## Deferred work — Provisional notifications and reconciliation
+
+### Parse alerts
 
 Add `personal_finance/book_keeper/notification_readers/` for bank, card and investment email
 content. Keep [notifications.py](../personal_finance/book_keeper/notifications.py) responsible
 for AWS envelopes. Validate issuer and message type. Exclude OTPs, marketing,
 payment reminders and unsuccessful attempts from provisional spending.
 
-### 2C.2 — Choose storage before implementing
+### Choose storage before implementing
 
 **Recommended for review:** add `source.transaction_notifications` and keep
 `source_tracker` exclusive to confirmed postings. Keep notification identity
@@ -157,7 +225,7 @@ to the confirmed posting. Existing statement rows remain confirmed. Every
 consumer must then filter provisional and matched rows correctly. Decide
 whether this trade-off is acceptable before adding a fourth table.
 
-### 2C.3 — Match in either arrival order
+### Match in either arrival order
 
 | Priority | Evidence | Decision |
 |---|---|---|
@@ -178,7 +246,7 @@ late settlements, repeated same-value purchases, duplicate alerts, missing
 alerts and alerts received after the statement. Never convert an unmatched
 alert into a confirmed transaction merely because time has elapsed.
 
-### 2C.4 — Pilot, validate and backfill
+### Pilot, validate and backfill
 
 Rehearse with a bounded issuer and date range. Verify replay creates no extra
 postings, ambiguous matches stay unresolved, a matched alert stops contributing

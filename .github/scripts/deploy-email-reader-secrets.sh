@@ -99,7 +99,8 @@ publish_secure_string() (
   if ! jq -n --arg name "$parameter_name" --arg target "$SECRET_TARGET" --argjson overwrite "$overwrite" '
     def valid_statement_entry:
       (if type == "array" and length == 2 then
-         {password: .[0], s3_prefix: .[1]}
+         if .[0] == "" then {s3_prefix: .[1]}
+         else {password: .[0], s3_prefix: .[1]} end
        else . end)
       | if type == "string" then true
       elif type == "object" then

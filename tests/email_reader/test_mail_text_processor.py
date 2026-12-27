@@ -72,3 +72,62 @@ def test_requires_a_readable_body(body):
         )
 
     assert error.value.code == "message_body_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("parts", "body"),
+    [
+        (
+            [("text/plain", "Amount:  42 \r\n\r\nStatus: paid")],
+            "Amount: 42\nStatus: paid",
+        ),
+        (
+            [("text/html", "<td>Amount<td>&#8377;42&nbsp;INR")],
+            "Amount\t\u20b942 INR",
+        ),
+        (
+            [("text/plain", "<p>Amount</p><p>42</p>")],
+            "Amount\n42",
+        ),
+        (
+            [
+                (
+                    "text/html",
+                    "<!DOCTYPE html><html><head><title>x</title></head><body>"
+                    "<img src='cid:logo'><table><tr><th>Amount</th><td></td>"
+                    "<td>4\u200b2</td></tr></table><script>x</script></body>",
+                )
+            ],
+            "Amount\t42",
+        ),
+        (
+            [
+                ("text/plain", "Paid 42 at Example"),
+                ("text/html", "<p>Paid <b>42</b></p><p>at Example</p>"),
+            ],
+            "Paid 42 at Example",
+        ),
+        (
+            [("text/plain", "Paid 42"), ("text/plain", "Paid 43")],
+            "Paid 42\nPaid 43",
+        ),
+    ],
+    ids=["plain", "fragment", "mislabelled", "document", "copies", "distinct"],
+)
+def test_notification_text_keeps_field_boundaries(parts, body):
+    content = EmailContent(
+        "",
+        "",
+        "",
+        _PROCESSED_AT,
+        tuple(EmailBodyPart(*part) for part in parts),
+    )
+
+    assert MailTextProcessor.notification_text(content) == body
+
+
+def test_notification_text_requires_content():
+    content = EmailContent("", "", "", _PROCESSED_AT, ())
+
+    with pytest.raises(EmailReaderError, match="message_body_unavailable"):
+        MailTextProcessor.notification_text(content)

@@ -14,9 +14,20 @@ used independently. The composition root injects them into the use cases.
 Exports use the configured bucket and the selected label's ``s3_prefix``
 from the statement settings parameter. Only PDFs use the label's password.
 
-Transaction JSON
-----------------
-Extraction confirms attachment presence from the message. Attachment-free
+Notification JSON
+-----------------
+Rows with ``processing_type`` set to ``NOTIFICATION`` export one version 3
+document. Its ``body`` holds 16 validated transaction fields and no message
+text. ``file_processor.notification_processor`` has one template per label.
+The key is ``<s3_prefix>/transactions/<YYYY>/<MMM>/<message-key>.json``, with
+the month taken from ``received_at_local``. That value uses the runtime's
+timezone, so Lambda needs ``TZ`` set to file by local month. A recognized
+non-transaction message is saved as ``EXCLUDED`` with a fixed
+``exclusion_reason``. Unknown layouts are saved as ``FAILED``.
+
+Legacy transaction JSON
+-----------------------
+Rows without ``processing_type`` keep the version 1 export. Attachment-free
 messages, including those with embedded logos, are exported as UTF-8 JSON
 to ``<s3_prefix>/transactions/<YYYY>/<MMM>/<message-key>.json``. Version 1
 contains ``schema_version``, ``message_id``, ``from``, ``to`` (a list),
@@ -40,7 +51,8 @@ and ``EMAIL_EXTRACTION_BUCKET`` for export.
 
 Extraction retries
 ------------------
-An extraction task contains only the connection and message IDs. SQS moves
+An extraction task contains the ``EMAIL_EXTRACTION`` marker and the
+connection and message IDs. Tasks without the marker still work. SQS moves
 tasks that exhaust the work queue's receive limit to the extraction DLQ.
 The handler reports both retryable errors and persisted ``FAILED`` outcomes
 as failed tasks. After correcting the cause, use **Start DLQ redrive** on
@@ -49,11 +61,13 @@ SQS redrive permissions on that queue pair. Stream dispatch and asynchronous
 invocation failures continue to use the original Email Reader DLQ.
 
 Discovery handles the ``EMAIL_DISCOVERY`` event and optionally accepts an
-exact label name. Pass ``"has_attachment": true`` to register only messages
-with a PDF attachment. Omit it or pass ``false`` for normal discovery.
+exact label name. ``has_attachment`` is required. ``true`` scans labels with
+``is_pdf`` for messages with a PDF. ``false`` scans labels with
+``is_email_notif`` and a template, and leaves out messages with a PDF. Both
+flags must be Booleans. A child label wins over its parent for notifications.
 An unprocessed label starts without a timestamp cutoff. Subsequent scans
 revisit the timestamp boundary and use conditional inserts to preserve
-existing records. All-message discovery uses ``Processed`` and
+existing records. Notification discovery uses ``Processed`` and
 ``max_timestamp``. PDF-only discovery uses ``PdfProcessed`` and
 ``pdf_max_timestamp``. Reset the relevant processed flag to revisit older
 messages. For labels previously scanned in PDF-only mode with the shared

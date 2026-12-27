@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from email.message import Message
+from html.parser import HTMLParser
 from typing import Any
 
 from email_reader.core.errors import GmailReaderError
@@ -25,13 +26,44 @@ def disposition(headers: Mapping[str, str]) -> str:
     )
 
 
+class _ImageReferences(HTMLParser):
+    """Collect only image sources that point to embedded MIME parts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ids: set[str] = set()
+
+    def handle_starttag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:
+        if tag == "img":
+            src = dict(attrs).get("src") or ""
+            if src[:4].lower() == "cid:":
+                self.ids.add(src[4:])
+
+
+def image_references(content: EmailContent) -> set[str]:
+    """Check the selected HTML without fetching any image bytes."""
+    parser = _ImageReferences()
+    for part in content.parts:
+        if part.mime_type == "text/html":
+            parser.feed(part.content)
+            parser.close()
+            parser.reset()
+    return parser.ids
+
+
 def message_content(
     message: Mapping[str, Any],
     read_part: Callable[[Mapping[str, Any]], bytes],
+    *,
+    prefer_html: bool = False,
 ) -> EmailContent | None:
     """Read the chosen body and the headers used in the exported document."""
     payload = message["payload"]
-    parts = _body_parts(payload, read_part)
+    parts = _body_parts(
+        payload, read_part, "text/html" if prefer_html else "text/plain"
+    )
     if not parts:
         return None
 
@@ -49,6 +81,7 @@ def message_content(
 def _body_parts(
     part: Mapping[str, Any],
     read_part: Callable[[Mapping[str, Any]], bytes],
+    preferred: str,
 ) -> tuple[EmailBodyPart, ...]:
     """Read mixed parts in order and choose one multipart alternative."""
     mime_type = (part.get("mimeType") or "").split(";", 1)[0].strip().lower()
@@ -76,21 +109,21 @@ def _body_parts(
 
     children = part.get("parts", [])
     if mime_type == "multipart/alternative":
-        # Try declared plain alternatives first, regardless of their position.
+        # Keep table boundaries for alerts. Legacy exports prefer plain text.
         alternatives = sorted(
-            children, key=lambda child: child.get("mimeType") != "text/plain"
+            children, key=lambda child: child.get("mimeType") != preferred
         )
         fallback = ()
         invalid_body = False
         for child in alternatives:
             try:
-                result = _body_parts(child, read_part)
+                result = _body_parts(child, read_part, preferred)
             except GmailReaderError as error:
                 if error.code != "invalid_message_body":
                     raise
                 invalid_body = True
                 continue
-            if any(body.mime_type == "text/plain" for body in result):
+            if any(body.mime_type == preferred for body in result):
                 return result
             if result and not fallback:
                 fallback = result
@@ -99,5 +132,7 @@ def _body_parts(
         return fallback
 
     return tuple(
-        body for child in children for body in _body_parts(child, read_part)
+        body
+        for child in children
+        for body in _body_parts(child, read_part, preferred)
     )

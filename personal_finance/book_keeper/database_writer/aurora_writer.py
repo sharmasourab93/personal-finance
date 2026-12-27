@@ -130,7 +130,9 @@ class AuroraWriter:
             raise StatementPersistenceError("The SQS message claim was lost")
 
     def claim_statement(
-        self, revision: StatementRevision
+        self,
+        revision: StatementRevision,
+        document_type: str = "STATEMENT",
     ) -> StatementClaim | None:
         """Claim a revision atomically, or return None when it already completed."""
         token = str(uuid4())
@@ -138,15 +140,16 @@ class AuroraWriter:
             bucket=revision.bucket,
             key=revision.key,
             version_id=revision.version_id,
+            document_type=document_type,
         )
         response = self.client.execute_statement(
             """
             INSERT INTO source.bookkeeper_tracker AS statement (
-                s3_bucket, s3_key, s3_version_id, status,
+                s3_bucket, s3_key, s3_version_id, document_type, status,
                 attempt_count, claim_token, lease_expires_at
             )
             VALUES (
-                :bucket, :key, :version_id, 'IN_PROGRESS', 1,
+                :bucket, :key, :version_id, :document_type, 'IN_PROGRESS', 1,
                 CAST(:token AS uuid), CURRENT_TIMESTAMP + INTERVAL '3 minutes'
             )
             ON CONFLICT (s3_bucket, s3_key, s3_version_id) DO UPDATE SET
@@ -156,7 +159,8 @@ class AuroraWriter:
                 lease_expires_at = EXCLUDED.lease_expires_at,
                 updated_at = CURRENT_TIMESTAMP,
                 error_code = NULL
-            WHERE statement.status NOT IN ('COMPLETED', 'DUPLICATE')
+            WHERE statement.document_type = EXCLUDED.document_type
+              AND statement.status NOT IN ('COMPLETED', 'DUPLICATE')
               AND (statement.status <> 'IN_PROGRESS'
                    OR statement.lease_expires_at <= clock_timestamp())
             RETURNING CAST(statement_uuid AS text)
@@ -172,6 +176,7 @@ class AuroraWriter:
             """
             SELECT 1 FROM source.bookkeeper_tracker
             WHERE s3_bucket = :bucket AND s3_key = :key AND s3_version_id = :version_id
+              AND document_type = :document_type
               AND status IN ('COMPLETED', 'DUPLICATE')
             """,
             parameters=identity,

@@ -9,6 +9,7 @@ from unittest.mock import Mock, call
 import boto3
 import pytest
 
+from email_reader.extraction_queue import read_extraction_task
 from email_reader.core.errors import EmailReaderError
 from email_reader.core.models import ExtractionResult
 from email_reader.email_discovery import EmailDiscovery
@@ -116,7 +117,9 @@ def test_discovery_handler_uses_its_cloudformation_environment_without_s3(
     monkeypatch.delenv("EMAIL_TRANSACTIONS_STREAM_ARN", raising=False)
     module = load_lambda(session_factory)
 
-    assert module.lambda_handler({"event_type": "EMAIL_DISCOVERY"}, None) == {
+    assert module.lambda_handler(
+        {"event_type": "EMAIL_DISCOVERY", "has_attachment": False}, None
+    ) == {
         "status": "COMPLETED",
         "connection_id": "account",
         "labels": [],
@@ -266,8 +269,12 @@ def test_stream_queues_only_inserts_without_building_extraction(
         json.loads(request.kwargs["MessageBody"])
         for request in send.call_args_list
     ] == [
-        {"connection_id": "synthetic-connection", "message_id": "first"},
-        {"connection_id": "synthetic-connection", "message_id": "second"},
+        {
+            "event_type": "EMAIL_EXTRACTION",
+            "connection_id": "synthetic-connection",
+            "message_id": message_id,
+        }
+        for message_id in ("first", "second")
     ]
     assert "records=4 tasks_queued=2 skipped=2" in caplog.text
 
@@ -478,6 +485,45 @@ def test_queue_reports_only_failing_sqs_message_ids(lambda_module, caplog):
     assert "private-sdk-detail" not in caplog.text
 
 
+@pytest.mark.parametrize("sqs_error", [None, RuntimeError("private-detail")])
+def test_only_a_failed_task_is_released_for_a_quick_retry(
+    lambda_module, monkeypatch, caplog, sqs_error
+):
+    monkeypatch.setenv("EMAIL_EXTRACTION_QUEUE_ARN", _QUEUE_ARN)
+    monkeypatch.setenv("EMAIL_EXTRACTION_QUEUE_URL", _QUEUE_URL)
+    client = Mock()
+    client.change_message_visibility.side_effect = sqs_error
+    lambda_module._build_extraction_queue.cache_clear()
+    monkeypatch.setattr(
+        lambda_module, "_AWS_SESSION", Mock(client=Mock(return_value=client))
+    )
+    extraction = Mock(spec=EmailExtraction)
+    extraction.run.side_effect = [
+        None,
+        EmailReaderError("gmail_temporarily_unavailable"),
+    ]
+    monkeypatch.setattr(
+        lambda_module, "build_email_extraction", Mock(return_value=extraction)
+    )
+    records = [
+        sqs_record(name) | {"receiptHandle": f"private-{name}"}
+        for name in ("done", "failed")
+    ]
+
+    response = lambda_module.lambda_handler({"Records": records}, None)
+
+    # SQS still retries the task if the shorter timeout cannot be set.
+    assert response == {"batchItemFailures": [{"itemIdentifier": "failed"}]}
+    client.change_message_visibility.assert_called_once_with(
+        QueueUrl=_QUEUE_URL,
+        ReceiptHandle="private-failed",
+        VisibilityTimeout=45,
+    )
+    assert ("retry was not shortened" in caplog.text) is bool(sqs_error)
+    assert "private-" not in caplog.text
+    lambda_module._build_extraction_queue.cache_clear()
+
+
 @pytest.mark.parametrize(
     "replacement",
     [
@@ -518,3 +564,21 @@ def test_queue_cannot_acknowledge_a_record_without_sqs_message_id(
             ),
         )
     extraction.run.assert_not_called()
+
+
+@pytest.mark.parametrize("event_type", [None, "", "EMAIL_DISCOVERY", 1])
+def test_extraction_task_rejects_another_event_type(event_type):
+    record = {
+        "eventSource": "aws:sqs",
+        "eventSourceARN": "queue",
+        "body": json.dumps(
+            {
+                "event_type": event_type,
+                "connection_id": "connection",
+                "message_id": "message",
+            }
+        ),
+    }
+
+    with pytest.raises(EmailReaderError, match="invalid_extraction_task"):
+        read_extraction_task(record, "queue")

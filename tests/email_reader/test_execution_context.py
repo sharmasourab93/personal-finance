@@ -52,7 +52,9 @@ def test_discovery_without_labels_needs_no_aws_or_gmail_client(
         dynamodb=dynamodb, aws_session=session, environment=_SETTINGS
     )
 
-    assert discovery.run({"event_type": "EMAIL_DISCOVERY"}) == {
+    assert discovery.run(
+        {"event_type": "EMAIL_DISCOVERY", "has_attachment": False}
+    ) == {
         "status": "COMPLETED",
         "connection_id": "connection",
         "labels": [],
@@ -86,12 +88,16 @@ def test_discovery_credentials_are_loaded_lazily_and_reused_per_connection(
         {
             "connection_id": "default",
             "label_id": "watched",
-            "Label_Name": "label",
+            "Label_Name": "Bank/HDFC/CCExpense",
+            "is_pdf": True,
+            "is_email_notif": False,
         },
         {
             "connection_id": "default",
             "label_id": "another",
-            "Label_Name": "another",
+            "Label_Name": "Bank/SBI",
+            "is_pdf": True,
+            "is_email_notif": False,
         },
     ]
     messages = mock_gmail.return_value.users.return_value.messages.return_value
@@ -104,6 +110,7 @@ def test_discovery_credentials_are_loaded_lazily_and_reused_per_connection(
         "labelIds": ["watched", "another"],
         "threadId": "thread",
         "historyId": "cursor",
+        "payload": {"mimeType": "application/pdf", "filename": "a.pdf"},
     }
     dynamodb.insert_email.return_value = True
 
@@ -119,7 +126,9 @@ def test_discovery_credentials_are_loaded_lazily_and_reused_per_connection(
     session.client.assert_not_called()
     mock_gmail.assert_not_called()
 
-    response = discovery.run({"event_type": "EMAIL_DISCOVERY"})
+    response = discovery.run(
+        {"event_type": "EMAIL_DISCOVERY", "has_attachment": True}
+    )
 
     assert [outcome["registered"] for outcome in response["labels"]] == [1, 1]
     assert [
@@ -142,7 +151,9 @@ def test_discovery_can_inherit_process_environment(dynamodb, monkeypatch):
         monkeypatch.setenv(name, value)
     dynamodb.get_items.return_value = []
 
-    result = build_email_discovery(dynamodb=dynamodb).run({})
+    result = build_email_discovery(dynamodb=dynamodb).run(
+        {"has_attachment": False}
+    )
 
     assert result["connection_id"] == "connection"
     dynamodb.get_items.assert_called_once_with("labels")
@@ -267,3 +278,27 @@ def test_discovery_bound_reader_rejects_other_connections_before_secret_lookup(
     assert failure.value.code == "invalid_connection"
     session.client.assert_not_called()
     mock_gmail.assert_not_called()
+
+
+def test_overlap_route_uses_the_statement_settings(dynamodb, monkeypatch):
+    constructor = Mock()
+    monkeypatch.setattr(execution_context, "EmailDiscovery", constructor)
+    session = Mock(spec=boto3.Session)
+    ssm = session.client.return_value = aws_client("ssm")
+    ssm.get_parameter.return_value = {
+        "Parameter": {"Value": json.dumps({"label": ["", "cards/a"]})}
+    }
+    build_email_discovery(
+        dynamodb=dynamodb,
+        environment={
+            **_SETTINGS,
+            "STATEMENT_PASSWORDS_REFERENCE": "/test/statements",
+        },
+        aws_session=session,
+    )
+    session.client.assert_not_called()
+
+    resolve = constructor.call_args.kwargs["resolve_prefix"]
+
+    assert resolve("label") == "cards/a"
+    assert resolve("missing") is None

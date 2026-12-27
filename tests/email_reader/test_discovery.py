@@ -14,6 +14,7 @@ from email_reader.core.errors import (
     EmailReaderError,
     GmailReaderError,
 )
+from email_reader.core.models import EmailAttachment, EmailMessage
 from email_reader.dynamodb import EmailReaderDynamoDBApi
 from email_reader.email_discovery import EmailDiscovery
 from email_reader.gmail import GmailReader
@@ -23,11 +24,23 @@ _LABELS_TABLE = "fixture-labels"
 _TRANSACTIONS_TABLE = "fixture-transactions"
 
 
+_BANK = "Bank/ICICI"
+_NOTIFICATIONS = {"event_type": "EMAIL_DISCOVERY", "has_attachment": False}
+_NAMES = {
+    "bank": _BANK,
+    "cards": "Bank/HDFC/CCExpense",
+    "updates": "Bank/HDFC/Update",
+    "icici-card": "Bank/ICICI/ICICI-CC",
+}
+
+
 def label(label_id="bank", **extra):
     row = {
         "connection_id": _CONNECTION,
         "label_id": label_id,
-        "Label_Name": label_id,
+        "Label_Name": _NAMES.get(label_id, "Bank/SBI"),
+        "is_pdf": True,
+        "is_email_notif": True,
     }
     return row | extra
 
@@ -58,6 +71,7 @@ def store():
     store = Mock(spec_set=EmailReaderDynamoDBApi)
     store.get_items.return_value = [label()]
     store.insert_email.return_value = True
+    store.get_email.return_value = None
     return store
 
 
@@ -66,7 +80,18 @@ def reader():
     reader = Mock(spec_set=GmailReader)
     reader.iter_messages.return_value = iter([{"id": "message-1"}])
     reader.get_message_metadata.return_value = message()
+    reader.get_pdf_message_metadata.return_value = None
+    reader.read_message.return_value = EmailMessage("message-1", ())
     return reader
+
+
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch):
+    """Record waits instead of sleeping."""
+    sleep = Mock()
+    monkeypatch.setattr("email_reader.email_discovery.sleep", sleep)
+    monkeypatch.setattr("email_reader.email_discovery.monotonic", lambda: 0.0)
+    return sleep
 
 
 @pytest.fixture
@@ -105,12 +130,14 @@ def test_rejects_invalid_configuration_before_io(store, reader, invalid):
 @pytest.mark.parametrize(
     "event",
     [
-        {"connection_id": "other"},
-        {"connection_ids": [_CONNECTION]},
-        {"labels": ["bank"]},
-        {"label": None},
-        {"label": []},
-        {"label": " "},
+        {},
+        {"has_attachment": False, "connection_id": "other"},
+        {"has_attachment": False, "connection_ids": [_CONNECTION]},
+        {"has_attachment": False, "labels": ["bank"]},
+        {"has_attachment": False, "label": None},
+        {"has_attachment": False, "label": []},
+        {"has_attachment": False, "label": " "},
+        {"label": _BANK},
         {"has_attachment": None},
         {"has_attachment": "true"},
         {"has_attachment": 1},
@@ -126,18 +153,15 @@ def test_rejects_unsupported_selection_before_io(
     assert store.mock_calls == reader.mock_calls == []
 
 
-@pytest.mark.parametrize("event_options", [{}, {"has_attachment": False}])
-def test_exact_label_name_and_connection_scope(
-    discovery, store, reader, event_options
-):
+def test_exact_label_name_and_connection_scope(discovery, store, reader):
     store.get_items.return_value = [
-        label("foreign", connection_id="other", Label_Name="Bank"),
-        label("lower", Label_Name="bank"),
-        label("bank", Label_Name="Bank"),
+        label("foreign", connection_id="other", Label_Name=_BANK),
+        label("lower", Label_Name=_BANK.lower()),
+        label("bank"),
     ]
 
     result = discovery.run(
-        {"connection_id": _CONNECTION, "label": "Bank", **event_options}
+        {"connection_id": _CONNECTION, "label": _BANK, "has_attachment": False}
     )
 
     assert result == {
@@ -155,11 +179,10 @@ def test_exact_label_name_and_connection_scope(
     reader.iter_messages.assert_called_once()
     assert reader.iter_messages.call_args.args == (_CONNECTION, "bank")
     assert not reader.iter_messages.call_args.kwargs.get("attachments_only")
-    reader.get_pdf_message_metadata.assert_not_called()
-    assert store.insert_email.call_args.args[1]["selected_label"] == "Bank"
+    assert store.insert_email.call_args.args[1]["selected_label"] == _BANK
     assert (
         store.update_fields.call_args.kwargs["conditions"]["Label_Name"]
-        == "Bank"
+        == _BANK
     )
 
 
@@ -178,7 +201,7 @@ def test_pdf_only_discovery_keeps_checkpoint_if_candidates_do_not_qualify(
         GmailReaderError("message_not_found"),
     ]
 
-    result = discovery.run({"label": "bank", "has_attachment": True})
+    result = discovery.run({"label": _BANK, "has_attachment": True})
 
     assert result["labels"] == [
         {
@@ -202,7 +225,7 @@ def test_pdf_metadata_failure_blocks_checkpoint_and_registration(
     )
 
     with pytest.raises(DiscoveryError) as raised:
-        discovery.run({"label": "bank", "has_attachment": True})
+        discovery.run({"label": _BANK, "has_attachment": True})
 
     assert raised.value.failures[0]["code"] == "message_structure_too_deep"
     store.insert_email.assert_not_called()
@@ -223,11 +246,14 @@ def test_pdf_scan_cannot_skip_older_transactions_on_the_same_label(
         iter([{"id": "statement"}]),
         iter([{"id": "transaction"}]),
     ]
-    reader.get_pdf_message_metadata.return_value = message("statement", 6000)
+    reader.get_pdf_message_metadata.side_effect = [
+        message("statement", 6000),
+        None,
+    ]
     reader.get_message_metadata.return_value = message("transaction", 3000)
 
-    discovery.run({"label": "bank", "has_attachment": True})
-    discovery.run({"label": "bank", "has_attachment": False})
+    discovery.run({"label": _BANK, "has_attachment": True})
+    discovery.run({"label": _BANK, "has_attachment": False})
 
     assert [
         request.args[1]["message_id"]
@@ -236,7 +262,7 @@ def test_pdf_scan_cannot_skip_older_transactions_on_the_same_label(
     assert row["max_timestamp"] == 3000
     assert row["pdf_max_timestamp"] == 6000
     assert store.update_fields.call_args_list[0].kwargs["conditions"] == {
-        "Label_Name": "bank",
+        "Label_Name": _BANK,
         "PdfProcessed": None,
         "pdf_max_timestamp": None,
     }
@@ -249,9 +275,9 @@ def test_missing_requested_label_and_unconfigured_connection(
     store.get_items.return_value = [label(connection_id="another-account")]
 
     with pytest.raises(EmailReaderError) as raised:
-        discovery.run({"label": "bank"})
+        discovery.run({"label": _BANK, "has_attachment": False})
     assert raised.value.code == "label_not_configured"
-    assert discovery.run({}) == {
+    assert discovery.run(_NOTIFICATIONS) == {
         "status": "COMPLETED",
         "connection_id": _CONNECTION,
         "labels": [],
@@ -266,7 +292,7 @@ def test_projection_is_metadata_only_and_checkpoint_is_last(
     reader.get_message_metadata.return_value = message(
         "message-1", 3000, "bank", "UNREAD"
     )
-    result = discovery.run({})
+    result = discovery.run(_NOTIFICATIONS)
 
     assert result["labels"][0]["max_timestamp"] == 3000
     reader.get_message_metadata.assert_called_once_with(
@@ -284,7 +310,8 @@ def test_projection_is_metadata_only_and_checkpoint_is_last(
         "message_id": "message-1",
         "provider": "gmail",
         "label_id": "bank",
-        "selected_label": "bank",
+        "selected_label": _BANK,
+        "processing_type": "NOTIFICATION",
         "label_ids": ["bank", "UNREAD"],
         "thread_id": "fixture-thread",
         "gmail_history_id": "100",
@@ -304,13 +331,14 @@ def test_projection_is_metadata_only_and_checkpoint_is_last(
     }
     assert store.method_calls == [
         call.get_items(_LABELS_TABLE),
+        call.get_email(_TRANSACTIONS_TABLE, _CONNECTION, "message-1"),
         call.insert_email(_TRANSACTIONS_TABLE, stored),
         call.update_fields(
             _LABELS_TABLE,
             {"connection_id": _CONNECTION, "label_id": "bank"},
             {"Processed": True, "max_timestamp": 3000},
             conditions={
-                "Label_Name": "bank",
+                "Label_Name": _BANK,
                 "Processed": None,
                 "max_timestamp": None,
             },
@@ -340,7 +368,7 @@ def test_incremental_boundary_retains_duplicates_but_ignores_old_missing_and_mov
     ]
     store.insert_email.side_effect = [True, False]
 
-    result = discovery.run({})
+    result = discovery.run(_NOTIFICATIONS)
 
     assert reader.iter_messages.call_args.kwargs["query"] == "after:1"
     assert [
@@ -399,7 +427,7 @@ def test_empty_scan_preserves_or_clears_checkpoint(
     store.get_items.return_value = [record]
     reader.iter_messages.return_value = iter(())
 
-    result = discovery.run({})
+    result = discovery.run(_NOTIFICATIONS)
 
     assert reader.iter_messages.call_args.kwargs["query"] == expected_query
     assert result["labels"][0]["max_timestamp"] == returned_checkpoint
@@ -412,7 +440,7 @@ def test_empty_scan_preserves_or_clears_checkpoint(
             {"connection_id": _CONNECTION, "label_id": "bank"},
             expected_fields,
             conditions={
-                "Label_Name": "bank",
+                "Label_Name": _BANK,
                 "Processed": record.get("Processed"),
                 "max_timestamp": record.get("max_timestamp"),
             },
@@ -423,6 +451,8 @@ def test_empty_scan_preserves_or_clears_checkpoint(
     ("invalid", "reason"),
     [
         ({"label_id": None}, "invalid_label_configuration"),
+        ({"is_pdf": None}, "invalid_label_configuration"),
+        ({"is_email_notif": "true"}, "invalid_label_configuration"),
         ({"Label_Name": " "}, "invalid_label_configuration"),
         ({"Processed": 1}, "invalid_label_configuration"),
         ({"max_timestamp": None}, "invalid_label_configuration"),
@@ -435,7 +465,7 @@ def test_invalid_label_never_queries_provider(
     store.get_items.return_value = [label() | invalid]
 
     with pytest.raises(DiscoveryError) as raised:
-        discovery.run({})
+        discovery.run(_NOTIFICATIONS)
 
     assert raised.value.failures == [
         {
@@ -477,7 +507,7 @@ def test_bad_metadata_is_not_registered_or_checkpointed(
     reader.get_message_metadata.return_value = message() | invalid
 
     with pytest.raises(DiscoveryError) as raised:
-        discovery.run({})
+        discovery.run(_NOTIFICATIONS)
 
     assert raised.value.failures[0]["code"] == reason
     store.insert_email.assert_not_called()
@@ -489,7 +519,7 @@ def test_stale_label_checkpoint_reports_conflict(discovery, store, reader):
     store.update_fields.side_effect = DynamoDBConditionFailedError()
 
     with pytest.raises(DiscoveryError) as raised:
-        discovery.run({})
+        discovery.run(_NOTIFICATIONS)
 
     assert raised.value.failures[0]["code"] == "dynamodb_condition_failed"
     store.insert_email.assert_not_called()
@@ -513,7 +543,7 @@ def test_throttled_insert_leaves_its_checkpoint_uncommitted_and_continues(
     ]
 
     with pytest.raises(DiscoveryError) as raised:
-        discovery.run({})
+        discovery.run(_NOTIFICATIONS)
 
     assert raised.value.failures == [
         {
@@ -532,8 +562,9 @@ def test_throttled_insert_leaves_its_checkpoint_uncommitted_and_continues(
         ([9999], 0, 0, "load_labels"),
         ([10000, 9999], 0, 0, "prepare_label"),
         ([10000, 10000, 9999], 0, 0, "read_message_metadata"),
-        ([10000, 10000, 10000, 9999], 1, 0, "register_email"),
-        ([10000, 10000, 10000, 10000, 9999], 1, 1, "update_checkpoint"),
+        ([10000] * 3 + [9999], 1, 0, "read_message_metadata"),
+        ([10000] * 4 + [9999], 1, 0, "register_email"),
+        ([10000] * 5 + [9999], 1, 1, "update_checkpoint"),
     ],
 )
 def test_deadline_reserves_time_before_reads_writes_and_checkpoints(
@@ -551,7 +582,7 @@ def test_deadline_reserves_time_before_reads_writes_and_checkpoints(
     )
 
     with pytest.raises(EmailReaderError) as raised:
-        discovery.run({}, context)
+        discovery.run(_NOTIFICATIONS, context)
 
     actual_code = (
         raised.value.failures[0]["code"]
@@ -573,7 +604,10 @@ def test_provider_errors_are_attributed_without_private_log_data(
 ):
     reason = "gmail_access_denied_or_rate_limited"
     store.get_items.return_value = [
-        label(f"private-{value}") for value in ("empty", "page", "metadata")
+        label(f"private-{value}", Label_Name=name)
+        for value, name in zip(
+            ("empty", "page", "metadata"), _NAMES.values(), strict=False
+        )
     ]
 
     def fail_on_consumption():
@@ -589,7 +623,7 @@ def test_provider_errors_are_attributed_without_private_log_data(
 
     with caplog.at_level("INFO", logger="email_reader.email_discovery"):
         with pytest.raises(DiscoveryError) as raised:
-            discovery.run({"event_type": "EMAIL_DISCOVERY"})
+            discovery.run(_NOTIFICATIONS)
 
     assert [failure["label_id"] for failure in raised.value.failures] == [
         "private-page",
@@ -613,7 +647,7 @@ def test_unexpected_store_error_keeps_exception_identity_and_sanitizes_logs(
     store.get_items.side_effect = error
 
     with pytest.raises(RuntimeError) as raised:
-        discovery.run({})
+        discovery.run(_NOTIFICATIONS)
 
     assert raised.value is error
     assert reader.mock_calls == []
@@ -685,8 +719,250 @@ def test_late_page_failure_retries_from_the_previous_checkpoint(
         {"connection_id": _CONNECTION, "label_id": "bank"},
         {processed_field: True, timestamp_field: 3000},
         conditions={
-            "Label_Name": "bank",
+            "Label_Name": _BANK,
             processed_field: True,
             timestamp_field: 1000,
         },
     )
+
+
+def test_flags_select_independent_scans(discovery, store, reader):
+    store.get_items.return_value = [
+        label("bank", is_pdf=False),
+        label("cards", is_email_notif=False),
+        label("updates", is_pdf=False, is_email_notif=False),
+        label("untemplated", Label_Name="Bank/Other", is_pdf=False),
+    ]
+    reader.iter_messages.side_effect = lambda *args, **kwargs: iter(())
+
+    notifications = discovery.run(_NOTIFICATIONS)
+    pdfs = discovery.run({"has_attachment": True})
+
+    assert [row["label_id"] for row in notifications["labels"]] == ["bank"]
+    assert [row["label_id"] for row in pdfs["labels"]] == ["cards"]
+
+
+@pytest.mark.parametrize(
+    ("row", "has_attachment"),
+    [
+        (label(is_email_notif=False), False),
+        (label(is_pdf=False), True),
+        (label(Label_Name="Bank/Other"), False),
+    ],
+)
+def test_ineligible_requested_label_is_rejected(
+    discovery, store, reader, row, has_attachment
+):
+    store.get_items.return_value = [row]
+
+    with pytest.raises(EmailReaderError) as raised:
+        discovery.run(
+            {"label": row["Label_Name"], "has_attachment": has_attachment}
+        )
+
+    assert raised.value.code == "label_not_eligible"
+    assert reader.mock_calls == []
+
+
+def test_notification_scan_leaves_pdf_messages_to_the_pdf_scan(
+    discovery, store, reader
+):
+    pdf = EmailAttachment("1", "statement.pdf", "application/pdf")
+    reader.read_message.return_value = EmailMessage("message-1", (pdf,))
+
+    result = discovery.run(_NOTIFICATIONS)
+
+    assert result["labels"][0]["skipped"] == 1
+    store.insert_email.assert_not_called()
+    assert store.update_fields.call_args.args[2] == {"Processed": True}
+
+
+def test_pdf_registration_records_its_type_and_attachment(
+    discovery, store, reader
+):
+    reader.get_pdf_message_metadata.return_value = message()
+
+    discovery.run({"has_attachment": True})
+
+    stored = store.insert_email.call_args.args[1]
+    assert stored["processing_type"] == "PDF"
+    assert stored["has_attachment"] is True
+
+
+@pytest.mark.parametrize(
+    ("attachment", "expected"),
+    [
+        (EmailAttachment("1", "logo.png", "image/png", is_inline=True), False),
+        (EmailAttachment("1", "invite.ics", "text/calendar"), True),
+    ],
+)
+def test_embedded_images_are_not_recorded_as_attachments(
+    discovery, store, reader, attachment, expected
+):
+    reader.read_message.return_value = EmailMessage("message-1", (attachment,))
+
+    discovery.run(_NOTIFICATIONS)
+
+    stored = store.insert_email.call_args.args[1]
+    assert stored["has_attachment"] is expected
+    assert stored["processing_type"] == "NOTIFICATION"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_child_label_wins_in_any_scan_order(store, reader, reverse):
+    rows = [label("bank"), label("icici-card")]
+    store.get_items.return_value = rows[::-1] if reverse else rows
+    reader.iter_messages.side_effect = lambda *args, **kwargs: iter(
+        [{"id": "message-1"}]
+    )
+    reader.get_message_metadata.return_value = message(
+        "message-1", 3000, "bank", "icici-card"
+    )
+
+    build_discovery(store, reader).run(_NOTIFICATIONS)
+
+    store.insert_email.assert_called_once()
+    stored = store.insert_email.call_args.args[1]
+    assert stored["selected_label"] == "Bank/ICICI/ICICI-CC"
+
+
+def test_single_parent_run_leaves_the_message_for_its_child(
+    discovery, store, reader
+):
+    store.get_items.return_value = [label("bank"), label("icici-card")]
+    reader.get_message_metadata.return_value = message(
+        "message-1", 3000, "bank", "icici-card"
+    )
+
+    discovery.run({"label": _BANK, "has_attachment": False})
+
+    store.insert_email.assert_not_called()
+
+
+@pytest.mark.parametrize("child_flag", [False, None])
+def test_only_a_disabled_child_yields_to_its_parent(
+    discovery, store, reader, child_flag
+):
+    store.get_items.return_value = [
+        label("bank"),
+        label("icici-card", is_email_notif=child_flag),
+    ]
+    reader.get_message_metadata.return_value = message(
+        "message-1", 3000, "bank", "icici-card"
+    )
+    event = {"label": _BANK, "has_attachment": False}
+
+    if child_flag is False:
+        discovery.run(event)
+        store.insert_email.assert_called_once()
+        return
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run(event)
+    assert raised.value.failures[0]["code"] == "invalid_label_configuration"
+    store.insert_email.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("other", "routes", "winner"),
+    [
+        ("updates", {}, None),
+        ("updates", {"cards": "cards/a", "updates": "cards/b"}, None),
+        ("updates", {"cards": "cards/a/", "updates": "cards/a"}, "cards"),
+        ("bank", {"cards": "cards/a", "bank": "cards/a"}, None),
+    ],
+)
+def test_unrelated_labels_need_one_template_and_route(
+    store, reader, other, routes, winner
+):
+    store.get_items.return_value = [label(other), label("cards")]
+    reader.iter_messages.side_effect = lambda *args, **kwargs: iter(
+        [{"id": "message-1"}]
+    )
+    reader.get_message_metadata.return_value = message(
+        "message-1", 3000, "cards", other
+    )
+    prefixes = {_NAMES[key]: value for key, value in routes.items()}
+    discovery = build_discovery(store, reader, resolve_prefix=prefixes.get)
+
+    if winner is None:
+        with pytest.raises(DiscoveryError) as raised:
+            discovery.run(_NOTIFICATIONS)
+        assert {row["code"] for row in raised.value.failures} == {
+            "conflicting_notification_labels"
+        }
+        store.insert_email.assert_not_called()
+        store.update_fields.assert_not_called()
+        return
+    discovery.run(_NOTIFICATIONS)
+    store.insert_email.assert_called_once()
+    assert (
+        store.insert_email.call_args.args[1]["selected_label"]
+        == _NAMES[winner]
+    )
+
+
+def test_registered_messages_use_no_gmail_quota(
+    discovery, store, reader, pauses
+):
+    reader.iter_messages.return_value = iter([{"id": "old"}, {"id": "new"}])
+    reader.get_message_metadata.return_value = message("new", 2000)
+    store.get_email.side_effect = lambda table, connection, message_id: (
+        {"internal_date_ms": Decimal(3000)} if message_id == "old" else None
+    )
+
+    result = discovery.run(_NOTIFICATIONS)
+
+    reader.get_message_metadata.assert_called_once_with(_CONNECTION, "new")
+    reader.read_message.assert_called_once_with(
+        _CONNECTION, "new", notification=True
+    )
+    assert result["labels"][0] == {
+        "label_id": "bank",
+        "registered": 1,
+        "skipped": 1,
+        "max_timestamp": 3000,
+    }
+    assert pauses.call_args_list == [call(1.6)]
+
+
+@pytest.mark.parametrize(
+    "request_name", ["get_message_metadata", "read_message"]
+)
+def test_rate_limited_request_waits_and_continues(
+    discovery, store, reader, pauses, request_name
+):
+    request = getattr(reader, request_name)
+    request.side_effect = [
+        GmailReaderError("gmail_access_denied_or_rate_limited"),
+        request.return_value,
+    ]
+
+    discovery.run(_NOTIFICATIONS)
+
+    store.insert_email.assert_called_once()
+    assert pauses.call_args_list == [call(60), call(1.6)]
+
+
+@pytest.mark.parametrize(("remaining", "waits"), [(900_000, 3), (69_999, 0)])
+def test_rate_limit_waits_are_bounded(
+    discovery, store, reader, pauses, remaining, waits
+):
+    reader.get_message_metadata.side_effect = GmailReaderError(
+        "gmail_access_denied_or_rate_limited"
+    )
+    context = SimpleNamespace(get_remaining_time_in_millis=lambda: remaining)
+
+    with pytest.raises(DiscoveryError):
+        discovery.run(_NOTIFICATIONS, context)
+
+    assert pauses.call_count == waits
+    store.update_fields.assert_not_called()
+
+
+def test_unreadable_body_is_left_to_extraction(discovery, store, reader):
+    reader.read_message.side_effect = GmailReaderError("invalid_message_body")
+
+    discovery.run(_NOTIFICATIONS)
+
+    stored = store.insert_email.call_args.args[1]
+    assert stored["has_attachment"] is False

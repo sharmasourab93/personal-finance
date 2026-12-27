@@ -47,6 +47,9 @@ class Destination(TypedDict):
     key: str
 
 
+ProcessingType = Literal["PDF", "NOTIFICATION"]
+
+
 class MailExport(TypedDict):
     """Keep the first processing time and JSON destination across retries."""
 
@@ -62,6 +65,11 @@ class ExtractionRegistration:
     password_alias: str | None = field(repr=False)
     status: str | None
     mail_export: MailExport | None = field(default=None, repr=False)
+    # Rows registered before Phase 2C have no processing type.
+    processing_type: ProcessingType | None = None
+    thread_id: str | None = field(default=None, repr=False)
+    received_at_utc: str | None = field(default=None, repr=False)
+    received_at_local: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -80,10 +88,16 @@ class ExtractionResult:
     error_code: str | None = None
     # None indicates that extraction could not inspect the message.
     has_attachment: bool | None = None
+    # A fixed reason for a recognized message with no transaction to export.
+    exclusion_reason: str | None = None
 
     @property
-    def status(self) -> Literal["COMPLETED", "NO_PDF", "FAILED"]:
+    def status(
+        self,
+    ) -> Literal["COMPLETED", "NO_PDF", "FAILED", "EXCLUDED"]:
         """Classify the outcome, including partial storage before failure."""
+        if self.exclusion_reason is not None:
+            return "EXCLUDED"
         if self.error_code is not None:
             return "FAILED"
         return "COMPLETED" if self.documents else "NO_PDF"

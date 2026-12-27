@@ -93,6 +93,18 @@ class ReconcileTests(TestCase):
         self.assertEqual(args["version"], "v1")
         self.assertEqual(args["key"], "test copy.pdf")
         self.assertEqual(args["expected"], 44)
+        self.assertIn(
+            "t.document_type = 'STATEMENT'", self.query.call_args.args[2]
+        )
+
+    def test_only_migrated_previews_filter_by_document_type(self):
+        for migrated in (False, True):
+            preview(self.client, "tx", migrated=migrated)
+            sql = self.query.call_args.args[2]
+            for alias in "ab":
+                self.assertEqual(
+                    f"{alias}.document_type = 'STATEMENT'" in sql, migrated
+                )
 
     def test_retain_each_original_and_remove_only_reviewed_ids(self):
         self.query.side_effect = [

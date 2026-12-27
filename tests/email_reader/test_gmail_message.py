@@ -723,3 +723,74 @@ def test_get_list_rechecks_exclusion_for_attachments_added_after_listing(
             "account", "Statements", exclude_attachments=True
         )
     ] == ["text-only"]
+
+
+def _encoded_body(kind, text):
+    data = base64.urlsafe_b64encode(text.encode()).decode()
+    return {"mimeType": kind, "body": {"data": data}}
+
+
+@pytest.mark.parametrize("html", ["", "<p>Structured</p>"])
+def test_notification_prefers_html_but_keeps_plain_fallback(gmail, html):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "multipart/alternative",
+            "parts": [
+                _encoded_body("text/plain", "Flattened"),
+                _encoded_body("text/html", html),
+            ],
+        }
+    )
+    result = reader.read_message("account", "wanted", notification=True)
+    expected = (
+        EmailBodyPart("text/html", html)
+        if html
+        else EmailBodyPart("text/plain", "Flattened")
+    )
+    assert result.content.parts == (expected,)
+    legacy = reader.read_message("account", "wanted")
+    assert legacy.content.parts == (EmailBodyPart("text/plain", "Flattened"),)
+
+
+@pytest.mark.parametrize(
+    ("name", "disposition", "cid", "accepted"),
+    [
+        ("image.PNG", "inline", "<logo>", True),
+        ("image.png", "attachment", "<logo>", False),
+        ("image.png", "inline", "", False),
+        ("image.png", "inline", "<unrelated>", False),
+        ("image.png", "", "<logo>", False),
+        ("document.pdf", "inline", "<logo>", False),
+        ("document.bin", "inline", "<logo>", False),
+    ],
+)
+def test_generic_image_requires_a_matching_html_reference(
+    gmail, name, disposition, cid, accepted
+):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "multipart/related",
+            "parts": [
+                _encoded_body("text/html", '<img src="cid:logo"><p>Body</p>'),
+                {
+                    "mimeType": "application/octet-stream",
+                    "filename": name,
+                    "headers": [
+                        {"name": "Content-Disposition", "value": disposition},
+                        {"name": "Content-ID", "value": cid},
+                    ],
+                    "body": {"attachmentId": "unused"},
+                },
+            ],
+        }
+    )
+    message = reader.read_message("account", "wanted", notification=True)
+    assert message.has_attachment is not accepted
+    assert message.attachments[0].is_inline is accepted
+    assert (message.content is not None) is accepted
+    assert reader.read_message("account", "wanted").has_attachment
+    messages.attachments.assert_not_called()

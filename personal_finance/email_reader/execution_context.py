@@ -90,6 +90,22 @@ def _secret_resolver(
     return SsmParameterSecretResolver(client, settings)
 
 
+def _statement_connection(
+    connection_id: str, settings: Mapping[str, str]
+) -> Connection:
+    """Describe the connection and its optional statement settings."""
+    connection: Connection = {
+        "user_id": connection_id,
+        "connection_id": connection_id,
+        "provider": "gmail",
+    }
+    if settings.get(_STATEMENT_PASSWORDS_REFERENCE):
+        connection["password_reference"] = {
+            "parameter_env": _STATEMENT_PASSWORDS_REFERENCE
+        }
+    return connection
+
+
 def build_email_discovery(
     *,
     dynamodb: EmailReaderDynamoDBApi,
@@ -106,6 +122,18 @@ def build_email_discovery(
         settings.get("DYNAMODB_TABLE_NAME", ""),
     )
 
+    def resolve_prefix(label: str) -> str | None:
+        """Look up a label's route only when labels overlap."""
+        from email_reader.core.secrets import (
+            ReferencedStatementSettingsProvider,
+        )
+
+        provider = ReferencedStatementSettingsProvider(
+            _secret_resolver(aws_session, settings)
+        )
+        connection = _statement_connection(connection_id, settings)
+        return provider.get_settings(connection, label).s3_prefix
+
     return EmailDiscovery(
         dynamodb=dynamodb,
         reader=_gmail_reader(
@@ -116,6 +144,7 @@ def build_email_discovery(
         labels_table=settings.get("DYNAMODB_LABELS_TABLE_NAME", ""),
         transactions_table=transactions_table,
         connection_id=connection_id,
+        resolve_prefix=resolve_prefix,
     )
 
 
@@ -136,15 +165,7 @@ def build_email_extraction(
 
     settings = os.environ if environment is None else environment
     connection_id = settings.get("GMAIL_CONNECTION_ID", "default")
-    connection: Connection = {
-        "user_id": connection_id,
-        "connection_id": connection_id,
-        "provider": "gmail",
-    }
-    if settings.get(_STATEMENT_PASSWORDS_REFERENCE):
-        connection["password_reference"] = {
-            "parameter_env": _STATEMENT_PASSWORDS_REFERENCE
-        }
+    connection = _statement_connection(connection_id, settings)
 
     # The connection resolves both secret references through one SSM client.
     secrets = _secret_resolver(aws_session, settings)

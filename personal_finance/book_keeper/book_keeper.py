@@ -1,17 +1,27 @@
-"""Coordinate SQS receipt tracking, statement extraction, and source writes."""
+"""Coordinate SQS receipts, statement and alert extraction, and source writes."""
 
 import json
 import logging
 
 from botocore.exceptions import ClientError
 
-from book_keeper.database_writer import AuroraWriter
+from book_keeper.database_writer import AuroraWriter, NotificationWriter
 from book_keeper.database_writer.aurora_writer import (
     StatementBusyError,
     StatementPersistenceError,
     StatementRevisionConflict,
 )
+from book_keeper.database_writer.notification_writer import (
+    NotificationConflict,
+    NotificationOutcomeUnknown,
+)
 from book_keeper.ingestion_models import MessageReceipt, StatementRevision
+from book_keeper.notification_readers import (
+    InvalidNotificationPayload,
+    NotificationReader,
+    UnsupportedNotificationPath,
+    UnsupportedNotificationSchema,
+)
 from book_keeper.notifications import (
     InvalidStatementMessage,
     notification_records,
@@ -62,6 +72,10 @@ PERMANENT_FAILURES = (
     StatementValidationError,
     UnsupportedStatementError,
     AmbiguousStatementReaderError,
+    UnsupportedNotificationPath,
+    UnsupportedNotificationSchema,
+    InvalidNotificationPayload,
+    NotificationConflict,
 )
 
 
@@ -72,12 +86,16 @@ class BookKeeper:
         self,
         database_writer: AuroraWriter,
         statement_reader: StatementExtractionService,
+        notification_reader: NotificationReader | None = None,
+        notification_writer: NotificationWriter | None = None,
     ) -> None:
         self.database_writer = database_writer
         self.statement_reader = statement_reader
+        self.notification_reader = notification_reader
+        self.notification_writer = notification_writer
 
     def process_message(self, receipt: MessageReceipt, body: object) -> int:
-        """Track the SQS delivery before decoding and processing its statements."""
+        """Track the delivery, process its documents and count saved statements."""
         token = self.database_writer.receive_message(receipt, body)
         if token is None:
             return 0
@@ -124,19 +142,27 @@ class BookKeeper:
     def _process_documents(self, revisions: list[StatementRevision]) -> int:
         """Commit independently and retain a retryable reason if any failed."""
         processed = 0
+        alerts = 0
         failure = None
         for index, revision in enumerate(revisions, start=1):
+            is_statement = revision.key.lower().endswith(".pdf")
             try:
-                result = self.process_statement(revision)
-                if result is not None:
-                    processed += 1
+                if is_statement:
+                    if self.process_statement(revision) is not None:
+                        processed += 1
+                elif self.process_notification(revision):
+                    alerts += 1
             except Exception as error:
                 code = failure_code(error)
                 status = _failure_status(error)
                 logger.warning(
                     json.dumps(
                         {
-                            "event": "statement_failed",
+                            "event": (
+                                "statement_failed"
+                                if is_statement
+                                else "notification_failed"
+                            ),
                             "document": index,
                             "status": status,
                             "reason": code,
@@ -153,6 +179,7 @@ class BookKeeper:
                     "event": "documents_processed",
                     "valid_records": len(revisions),
                     "committed": processed,
+                    "committed_notifications": alerts,
                 }
             )
         )
@@ -183,6 +210,36 @@ class BookKeeper:
                 logger.warning('{"event":"statement_failure_write_failed"}')
             raise
         return result
+
+    def process_notification(self, revision: StatementRevision) -> bool:
+        """Save one email alert. Return False if it was already saved."""
+        if (
+            self.notification_reader is None
+            or self.notification_writer is None
+        ):
+            raise UnsupportedNotificationPath("Alerts are not configured")
+        self.notification_reader.check_path(revision)
+        claim = self.database_writer.claim_statement(revision, "NOTIFICATION")
+        if claim is None:
+            return False
+
+        try:
+            notification = self.notification_reader.read(revision)
+            return self.notification_writer.save_notification(
+                claim, notification
+            )
+        except NotificationOutcomeUnknown:
+            # The commit may have succeeded. The next delivery checks the
+            # saved state, or claims the revision again once the lease ends.
+            raise
+        except Exception as error:
+            try:
+                self.database_writer.fail_statement(
+                    claim, _failure_status(error), failure_code(error)
+                )
+            except Exception:
+                logger.warning('{"event":"notification_failure_write_failed"}')
+            raise
 
 
 def _failure_status(error: Exception) -> str:
@@ -226,6 +283,10 @@ def failure_code(error: Exception) -> str:
 
     reasons = (
         (StatementRevisionConflict, "statement_revision_conflict"),
+        (NotificationConflict, "notification_conflict"),
+        (UnsupportedNotificationPath, "unsupported_notification_path"),
+        (UnsupportedNotificationSchema, "unsupported_notification_schema"),
+        (InvalidNotificationPayload, "invalid_notification_payload"),
         (InvalidStatementMessage, "invalid_message"),
         (StatementBusyError, "statement_in_progress"),
         (StatementPersistenceError, "persistence_not_confirmed"),

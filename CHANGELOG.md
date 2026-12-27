@@ -8,6 +8,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Documentation
+
+- Documented the Phase 2C Email Reader plan for routing notification JSON
+  to the correct S3 folder alongside Phase 2B.
+
 ### Test workflow and stronger tests (#15, 2026-12-25)
 
 #### Added

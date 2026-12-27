@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from email.utils import getaddresses
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Any
@@ -9,7 +10,22 @@ from typing import TYPE_CHECKING, Any
 from email_reader.core.errors import EmailReaderError
 
 if TYPE_CHECKING:
-    from email_reader.core.models import EmailMessage
+    from email_reader.core.models import EmailContent, EmailMessage
+
+_HTML_TAG = re.compile(
+    r"<(?:!doctype|html|body|table|tr|td|div|p|br|span)\b[^>]*>", re.I
+)
+# Invisible characters that email layouts insert between words.
+_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u034f\u200b\u200c\u200d\ufeff"))
+
+
+def _clean_lines(text: str) -> str:
+    """Collapse spaces while keeping line breaks and tab-separated cells."""
+    lines = []
+    for line in text.translate(_INVISIBLE).splitlines():
+        cells = (" ".join(cell.split()) for cell in line.split("\t"))
+        lines.append("\t".join(cell for cell in cells if cell))
+    return "\n".join(line for line in lines if line)
 
 
 class _HtmlText(HTMLParser):
@@ -18,8 +34,9 @@ class _HtmlText(HTMLParser):
     _HIDDEN = {"head", "script", "style", "template"}
     _BLOCKS = {"br", "div", "hr", "li", "p", "table", "tr", "ul", "ol"}
 
-    def __init__(self) -> None:
+    def __init__(self, *, keep_cells: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self._keep_cells = keep_cells
         self._hidden: list[str] = []
         self._text: list[str] = []
 
@@ -30,6 +47,8 @@ class _HtmlText(HTMLParser):
             self._hidden.append(tag)
         elif not self._hidden and tag in self._BLOCKS:
             self._text.append("\n")
+        elif not self._hidden and self._keep_cells and tag in {"td", "th"}:
+            self._text.append("\t")
 
     def handle_endtag(self, tag: str) -> None:
         if self._hidden:
@@ -38,18 +57,31 @@ class _HtmlText(HTMLParser):
         elif tag in self._BLOCKS:
             self._text.append("\n")
         elif tag in {"td", "th"}:
-            self._text.append(" ")
+            self._text.append("\t" if self._keep_cells else " ")
 
     def handle_data(self, data: str) -> None:
         if not self._hidden:
-            self._text.append(data.replace("\n", " ").replace("\r", " "))
+            self._text.append(re.sub(r"[\n\r\t]", " ", data))
 
     def text(self) -> str:
         """Keep meaningful lines and collapse whitespace within each line."""
+        if self._keep_cells:
+            return _clean_lines("".join(self._text))
         lines = (
             " ".join(line.split()) for line in "".join(self._text).splitlines()
         )
         return "\n".join(line for line in lines if line)
+
+
+def _html_text(content: str, *, keep_cells: bool = False) -> str:
+    """Parse HTML with or without a surrounding document."""
+    try:
+        parser = _HtmlText(keep_cells=keep_cells)
+        parser.feed(content)
+        parser.close()
+        return parser.text()
+    except ValueError, AssertionError:
+        raise EmailReaderError("invalid_message_body") from None
 
 
 class MailTextProcessor:
@@ -66,13 +98,7 @@ class MailTextProcessor:
         body = []
         for part in content.parts:
             if part.mime_type == "text/html":
-                try:
-                    parser = _HtmlText()
-                    parser.feed(part.content)
-                    parser.close()
-                    text = parser.text()
-                except ValueError, AssertionError:
-                    raise EmailReaderError("invalid_message_body") from None
+                text = _html_text(part.content)
             else:
                 text = part.content.strip()
             if text:
@@ -80,12 +106,22 @@ class MailTextProcessor:
         if not body:
             raise EmailReaderError("message_body_unavailable")
 
+        return {
+            "schema_version": 1,
+            "message_id": message.message_id,
+            **self.headers(content),
+            "received_at": content.received_at,
+            "processed_at": processed_at,
+            "body": "\n\n".join(body),
+        }
+
+    @staticmethod
+    def headers(content: EmailContent) -> dict[str, Any]:
+        """Return bare addresses and the subject."""
         senders = [
             address for _, address in getaddresses([content.sender]) if address
         ]
         return {
-            "schema_version": 1,
-            "message_id": message.message_id,
             "from": next(iter(senders), ""),
             "to": [
                 address
@@ -93,7 +129,23 @@ class MailTextProcessor:
                 if address
             ],
             "subject": content.subject,
-            "received_at": content.received_at,
-            "processed_at": processed_at,
-            "body": "\n\n".join(body),
         }
+
+    @staticmethod
+    def notification_text(content: EmailContent) -> str:
+        """Normalize an alert, using tabs to keep table cells apart."""
+        texts: dict[str, str] = {}
+        for part in content.parts:
+            if part.mime_type == "text/html" or _HTML_TAG.search(part.content):
+                text = _html_text(part.content, keep_cells=True)
+            else:
+                text = _clean_lines(part.content)
+            # Plain and HTML copies of one alert must not count twice.
+            key = "".join(text.split())
+            if key:
+                texts.setdefault(key, text)
+
+        if not texts:
+            raise EmailReaderError("message_body_unavailable")
+
+        return "\n".join(texts.values())

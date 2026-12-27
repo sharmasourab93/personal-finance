@@ -5,7 +5,8 @@ Tests can then check the saved state instead of the order of calls.
 
 It cannot prove that the SQL is valid. It rejects unknown statements, missing
 parameters and claim updates that lost their ownership or lease checks. The
-duplicate rules below follow migration 0008 and must change with it.
+duplicate rules below follow migration 0008 and must change with it. Alerts
+follow migrations 0009 and 0010.
 """
 
 import json
@@ -13,6 +14,7 @@ import os
 import re
 from collections import Counter
 from copy import deepcopy
+from decimal import Decimal
 from unittest.mock import Mock, patch
 
 import boto3
@@ -45,14 +47,38 @@ _OPERATIONS = (
         "claim_statement",
         (
             "ON CONFLICT (s3_bucket, s3_key, s3_version_id) DO UPDATE",
+            "statement.document_type = EXCLUDED.document_type",
             "statement.status NOT IN ('COMPLETED', 'DUPLICATE')",
             "statement.lease_expires_at <= clock_timestamp()",
         ),
     ),
     (
+        "SELECT 1 FROM source.bookkeeper_tracker WHERE statement_uuid",
+        "lock_notification",
+        (*_OWNED, "document_type = 'NOTIFICATION'", "FOR UPDATE"),
+    ),
+    (
         "SELECT 1 FROM source.bookkeeper_tracker",
         "find_finished",
-        ("status IN ('COMPLETED', 'DUPLICATE')",),
+        (
+            "status IN ('COMPLETED', 'DUPLICATE')",
+            "document_type = :document_type",
+        ),
+    ),
+    (
+        "INSERT INTO source.transaction_notifications",
+        "insert_notification",
+        ("ON CONFLICT (message_key) DO NOTHING RETURNING",),
+    ),
+    (
+        "SELECT CAST(saved.document_id AS text)",
+        "compare_notification",
+        ("saved.message_key = alert.message_key",),
+    ),
+    (
+        "UPDATE source.bookkeeper_tracker SET status = :status, duplicate_of",
+        "finish_notification",
+        (*_OWNED, "document_type = 'NOTIFICATION'"),
     ),
     ("SELECT source.prepare_statement(", "prepare_statement", ()),
     ("INSERT INTO source.source_tracker", "insert_rows", ()),
@@ -67,7 +93,15 @@ _OPERATIONS = (
         _OWNED,
     ),
 )
-_TRANSACTIONAL = {"prepare_statement", "insert_rows", "complete_statement"}
+_TRANSACTIONAL = {
+    "prepare_statement",
+    "insert_rows",
+    "complete_statement",
+    "lock_notification",
+    "insert_notification",
+    "compare_notification",
+    "finish_notification",
+}
 
 
 def _file_name(key):
@@ -90,6 +124,7 @@ class FakeDatabase:
         self.messages = {}
         self.statements = {}
         self.rows = []
+        self.notifications = {}
         self.calls = Counter()
         self.commits = 0
         self.rollbacks = 0
@@ -130,7 +165,7 @@ class FakeDatabase:
         assert self._transaction is None, "Transactions cannot overlap"
         self.calls["begin"] += 1
         self._transaction = f"transaction-{self.calls['begin']}"
-        self._snapshot = deepcopy((self.messages, self.statements, self.rows))
+        self._snapshot = deepcopy(self._state())
         return {"transactionId": self._transaction}
 
     def commit_transaction(self, *, resourceArn, secretArn, transactionId):
@@ -138,7 +173,12 @@ class FakeDatabase:
         self.commits += 1
 
     def rollback_transaction(self, *, resourceArn, secretArn, transactionId):
-        self.messages, self.statements, self.rows = self._snapshot
+        (
+            self.messages,
+            self.statements,
+            self.rows,
+            self.notifications,
+        ) = self._snapshot
         self._finish(transactionId)
         self.rollbacks += 1
 
@@ -178,8 +218,12 @@ class FakeDatabase:
             if error is not None:
                 raise error
             return response
-        if operation == "insert_rows":
-            return self._insert_rows(sql, **values)
+        if operation in {
+            "insert_rows",
+            "insert_notification",
+            "compare_notification",
+        }:
+            return getattr(self, "_" + operation)(sql, **values)
         return getattr(self, "_" + operation)(**values)
 
     # Behavior of each statement.
@@ -194,6 +238,9 @@ class FakeDatabase:
                     assert clause in sql, f"{operation} lost: {clause}"
                 return operation
         raise AssertionError(f"Unexpected SQL: {sql[:80]}")
+
+    def _state(self):
+        return self.messages, self.statements, self.rows, self.notifications
 
     def _finish(self, transaction):
         assert transaction == self._transaction, "Wrong transaction"
@@ -250,23 +297,35 @@ class FakeDatabase:
                 return statement_id, item
         return None, None
 
-    def _claim_statement(self, *, bucket, key, version_id, token):
+    def _claim_statement(
+        self, *, bucket, key, version_id, document_type, token
+    ):
         statement_id, item = self._find(bucket, key, version_id)
         if item is None:
             statement_id = f"statement-{len(self.statements) + 1}"
-            item = {"location": (bucket, key, version_id), "attempts": 0}
+            item = {
+                "location": (bucket, key, version_id),
+                "document_type": document_type,
+                "attempts": 0,
+            }
             self.statements[statement_id] = item
-        elif item["status"] in ("COMPLETED", "DUPLICATE") or (
-            item["status"] == "IN_PROGRESS" and item["leased"]
+        elif (
+            item["document_type"] != document_type
+            or item["status"] in ("COMPLETED", "DUPLICATE")
+            or (item["status"] == "IN_PROGRESS" and item["leased"])
         ):
             return {"records": []}
         item |= {"status": "IN_PROGRESS", "token": token, "leased": True}
         item |= {"attempts": item["attempts"] + 1, "error_code": None}
         return _text(statement_id)
 
-    def _find_finished(self, *, bucket, key, version_id):
+    def _find_finished(self, *, bucket, key, version_id, document_type):
         _, item = self._find(bucket, key, version_id)
-        finished = item and item["status"] in ("COMPLETED", "DUPLICATE")
+        finished = (
+            item
+            and item["document_type"] == document_type
+            and item["status"] in ("COMPLETED", "DUPLICATE")
+        )
         return self._probe() if finished else {"records": []}
 
     def _owned(self, statement_uuid, token):
@@ -361,4 +420,81 @@ class FakeDatabase:
             return _updated(0)
         item |= {"status": status, "error_code": error_code}
         item |= {"token": None, "leased": False}
+        return _updated(1)
+
+    # Alerts are stored apart from statements and their rows.
+
+    def _owned_notification(self, document_id, token):
+        item = self._owned(document_id, token)
+        if item and item["document_type"] == "NOTIFICATION":
+            return item
+        return None
+
+    def _lock_notification(self, *, document_id, token):
+        owned = self._owned_notification(document_id, token)
+        return self._probe() if owned else {"records": []}
+
+    @staticmethod
+    def _alert(sql, notification):
+        """Require the bound JSON to match the columns named in the SQL."""
+        columns = re.search(r"AS alert \((.+?)\)", sql)[1]
+        alert = json.loads(notification)
+        assert set(alert) == set(re.findall(r"(\w+) \w+(?:,|$)", columns))
+        return alert
+
+    def _insert_notification(self, sql, *, document_id, notification):
+        alert = self._alert(sql, notification)
+        target = re.search(r"transaction_notifications \((.+?)\)", sql)[1]
+        assert set(target.split(", ")) == set(alert) | {"document_id"}
+        if alert["message_key"] in self.notifications:
+            return {"records": []}
+        assert all(
+            saved["document_id"] != document_id
+            for saved in self.notifications.values()
+        ), "A revision owns at most one alert"
+        self.notifications[alert["message_key"]] = {
+            "document_id": document_id,
+            "verification_status": "PROVISIONAL",
+            **alert,
+        }
+        return _text("notification")
+
+    def _compare_notification(self, sql, *, notification):
+        alert = self._alert(sql, notification)
+        saved = self.notifications.get(alert["message_key"])
+        if saved is None:
+            return {"records": []}
+        compared = re.findall(
+            r"saved\.(\w+) IS NOT DISTINCT FROM alert\.\1", sql
+        )
+        assert set(compared) == set(alert) - {"processed_at"}
+
+        def value(row, name):
+            if name in ("amount", "running_balance") and row[name]:
+                return Decimal(row[name])
+            return row[name]
+
+        same = all(value(saved, n) == value(alert, n) for n in compared)
+        return {
+            "records": [
+                [{"stringValue": saved["document_id"]}, {"booleanValue": same}]
+            ]
+        }
+
+    def _finish_notification(
+        self, *, document_id, token, status, duplicate_of
+    ):
+        item = self._owned_notification(document_id, token)
+        if item is None:
+            return _updated(0)
+        assert (status == "DUPLICATE") == (duplicate_of is not None)
+        bucket, key, _ = item["location"]
+        assert status == "DUPLICATE" or not any(
+            other["status"] == "COMPLETED"
+            and other["location"][0] == bucket
+            and _file_name(other["location"][1]) == _file_name(key)
+            for other in self.statements.values()
+        ), "Only one completed revision can hold a filename"
+        item |= {"status": status, "duplicate_of": duplicate_of}
+        item |= {"error_code": None, "token": None, "leased": False}
         return _updated(1)
