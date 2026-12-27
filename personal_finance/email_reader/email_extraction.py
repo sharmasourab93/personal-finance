@@ -67,6 +67,7 @@ _TERMINAL_DOCUMENT_ERRORS = frozenset(
         "invalid_notification_field",
         "invalid_notification_registration",
         "invalid_notification_time",
+        "missing_notification_date",
         "invalid_pdf",
         "invalid_statement_configuration",
         "invalid_statement_s3_prefix",

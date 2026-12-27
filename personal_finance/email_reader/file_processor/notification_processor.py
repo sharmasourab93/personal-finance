@@ -228,6 +228,8 @@ class NotificationProcessor:
     alternatives: ClassVar[tuple[re.Pattern[str], ...]] = ()
     optional_patterns: ClassVar[tuple[re.Pattern[str], ...]] = ()
 
+    notices: ClassVar[tuple[tuple[str, re.Pattern[str]], ...]] = ()
+
     def __init__(self) -> None:
         """Start with every contract field present and empty."""
         self.fields: dict[str, Any] = dict.fromkeys(_FIELDS)
@@ -258,6 +260,19 @@ class NotificationProcessor:
         events = len(cue.findall(text))
         if not events or not all(rule.search(text) for rule in evidence):
             reason = _exclusion_reason(text)
+            if (
+                self.notices
+                and not events
+                and not _MOVEMENT.search(text)
+                and not re.search(
+                    r"\b(?:paid|deducted|deposited|withdrawal|purchase of|reversal)\b",
+                    text,
+                    re.I,
+                )
+            ):
+                for code, notice in self.notices:
+                    if notice.search(text) and not _COMPLETED.search(text):
+                        raise NotificationExcludedError(code)
             if reason is not None:
                 raise NotificationExcludedError(reason)
             raise EmailReaderError("unrecognized_notification_layout")
@@ -423,6 +438,11 @@ class HdfcCCExpense(NotificationProcessor):
 class HdfcUpdate(HdfcCCExpense):
     """Identify the product from the alert under this mixed label."""
 
+    subject = re.compile(
+        HdfcCCExpense.subject.pattern
+        + r"|\byour service relationship manager details\b",
+        re.I,
+    )
     date_formats = HdfcCCExpense.date_formats + (
         "%d-%m-%y",
         "%d-%b-%Y",
@@ -452,11 +472,45 @@ class HdfcUpdate(HdfcCCExpense):
     cue = _pattern(
         r"\b(?:debited from|is debited for|credited to your account"
         r"|credited/received is"
+        r"|credited to your HDFC Bank account|credited to the beneficiary account number"
         r"|added to your account|Amount received:|thank you for using your "
         r"HDFC Bank (?:credit )?card"
         r"|successfully paid using your HDFC Bank Credit Card)"
     )
+    _confirmation = _pattern(
+        r"\bRTGS transaction with reference number [A-Z0-9]{6,35} "
+        r"for "
+        + _MONEY
+        + r" has been credited to the beneficiary account number\b"
+    )
+    notices = (
+        (
+            "account_notice",
+            _pattern(
+                r"\baccepted (?:the )?terms (?:& |and )?"
+                r"conditions of using\b"
+            ),
+        ),
+        (
+            "account_notice",
+            _pattern(
+                r"\brelationship manager\b[\s\S]{0,320}?"
+                r"\bservice manager (?:\w+ ){0,3}will be\b"
+            ),
+        ),
+    )
     alternatives = HdfcCCExpense.alternatives + (
+        _pattern(
+            _MONEY + r" has been successfully (?P<credit>credited) to "
+            r"your HDFC Bank account ending in "
+            + _ACCOUNT
+            + r"\. Transaction details: a\. Date: "
+            + _day
+            + r" b\. Sender: "
+            + _DESCRIPTION
+            + r" \(VPA: [^\s()]+@[^\s()]+\) c\. (?P<channel>UPI) "
+            r"reference No\.:\s*(?P<reference>\d+)\b"
+        ),
         _pattern(
             _MONEY
             + r" (?:has been|is) debited from (?:your )?account (?:ending )?"
@@ -523,6 +577,16 @@ class HdfcUpdate(HdfcCCExpense):
             + _imps_reference
         ),
     )
+
+    def extract(self, body: str) -> dict[str, Any]:
+        if self._confirmation.search(body):
+            if (
+                len(self.cue.findall(body)) != 1
+                or len(_MOVEMENT.findall(body)) != 1
+            ):
+                raise EmailReaderError("ambiguous_notification_event")
+            raise NotificationExcludedError("beneficiary_credit_confirmation")
+        return super().extract(body)
 
     def normalize(self, values: dict[str, str | None]) -> None:
         super().normalize(values)
@@ -704,14 +768,143 @@ class SbiTransactions(BankNotification):
     )
     _compact_cue = _pattern(
         r"\b(?:credited|debited|has credit for|debit by|Transaction Status|"
-        r"transaction has been done using your SBI debit card)\b"
+        r"transaction has been done using your SBI debit card|"
+        r"multi option dep \(FD\) of|Thx for INB txn|"
+        r"Ref\. No\. is \d+ for transaction of)\b"
     )
-    date_formats = BankNotification.date_formats + ("%B %d %Y", "%b %d %Y")
+    date_formats = BankNotification.date_formats + (
+        "%B %d %Y",
+        "%b %d %Y",
+        "%d%b%y",
+    )
+    # A deposit receipt is not a debit to the savings account. Only an
+    # explicit sweep out or other payment confirms that movement.
+    _notice_date = r"\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})\b"
+    notices = (
+        (
+            "term_deposit_maturity",
+            _pattern(
+                r"\bTDR/STDR No\.? "
+                + _ACCOUNT
+                + " dated "
+                + _notice_date
+                + " maturing on "
+                + _notice_date
+                + r" will be\b"
+            ),
+        ),
+        (
+            "term_deposit_created",
+            _pattern(
+                r"\bTDR/STDR No\.? "
+                + _ACCOUNT
+                + " for "
+                + _MONEY
+                + " has been created on "
+                + _notice_date
+            ),
+        ),
+        (
+            "account_notice",
+            _pattern(
+                r"\bcheque book has been issued in A/c No\.? "
+                + _ACCOUNT
+                + r"|\bon your request, changes/modification in e-mail "
+                r"address of [^\n\t]{1,64} have been done\b"
+            ),
+        ),
+        (
+            "account_hold",
+            _pattern(
+                r"\bHold for "
+                + _MONEY
+                + r" (?:has been removed from account No|created in deposit AC)\b"
+            ),
+        ),
+        (
+            "scheduled_transfer",
+            _pattern(
+                r"\b(?:SI of [^\n]{1,140} is cancelled as requested by you|"
+                r"fund transfer of [^\n]{1,140} successfully scheduled for)\b"
+            ),
+        ),
+        (
+            "feedback_request",
+            _pattern(
+                r"\bthank you for the transaction done\b[^\n]{0,160}"
+                r"\bshare your (?:feedback|experience)\b"
+            ),
+        ),
+    )
+    # Neither the cheque issue date nor the email delivery date establishes
+    # when these movements occurred.
+    _undated_tax = _pattern(
+        r"\bTDS of "
+        + _MONEY
+        + r" deducted for interest paid on A/c No\.? "
+        + _ACCOUNT
+        + r"\."
+    )
+    _undated_clearing = _pattern(
+        r"\bClearing credit "
+        + _MONEY
+        + r" to your A/c No\.? "
+        + _ACCOUNT
+        + r" by (?:[A-Z]{1,18} )?\d+ dated "
+        + _notice_date
+        + r" drawn on\b"
+    )
+    _cash_deposit = _pattern(
+        _source
+        + r" credited "
+        + _MONEY
+        + _date
+        + r"\s*-\s*(?P<description>deposit of cash at [A-Z0-9]+ "
+        r"(?P<channel>CDM))\. Avl Bal INR\b"
+    )
+    _yono = _pattern(
+        r"\b(?P<channel>YONO)\. Ref\. No\. is (?P<reference>\d+) "
+        r"for (?P<transfer>transaction) of "
+        + _MONEY
+        + " from A/c ending "
+        + _ACCOUNT
+        + " to "
+        + _DESCRIPTION
+        + r" AC on (?P<date>\d{1,2}-[A-Z]{3}-\d{2}) at "
+        r"(?P<time>\d{1,2}:\d{2})\."
+    )
+    _sweep = _pattern(
+        r"\b(?P<description>Multi Option Dep \(FD\)) of "
+        + _MONEY
+        + r" created"
+        + _date
+        + r" by (?P<channel>auto sweep) (?P<transfer>out) of your SB A/c "
+        + _ACCOUNT
+    )
+    _internet_transfer = _pattern(
+        r"\bThx for (?P<transfer>(?P<channel>INB) txn) of "
+        + _MONEY
+        + r" frm A/c "
+        + _ACCOUNT
+        + r"(?: to (?P<description>[^\n\t]{1,90}?))?[.\s]+"
+        r"Ref[#\s]*(?P<reference>[A-Z0-9]{6,30}) on "
+        r"(?P<date>\d{1,2}[a-z]{3}\d{2})\b"
+    )
+    _narrated_debit = _pattern(
+        _source
+        + r" (?P<transfer>debited) "
+        + _MONEY
+        + _date
+        + r"\s*-\s*(?!transferred to|towards cash payment|pending|"
+        r"declined|failed|reversed|balance|avl\b)"
+        r"(?P<description>[A-Z][A-Z\x20]{1,60})\. Avl Bal INR\b"
+    )
     _card_purchase = _pattern(
         r"\btransaction has been done using your SBI debit card\."
         r"[^.]{0,80}?Terminal Owner Name "
         + _DESCRIPTION
-        + r" Terminal ID \w+ Date Time (?P<date>[A-Z]{3,9} \d{1,2},? \d{4}), "
+        + r" Terminal ID \w+ Date (?:& )?Time "
+        r"(?P<date>[A-Z]{3,9} \d{1,2},? \d{4}), "
         r"(?P<time>\d{1,2}:\d{2}) Transaction Number (?P<reference>\d+) "
         r"Amount \((?P<currency>INR)\) "
         + _AMOUNT
@@ -760,6 +953,12 @@ class SbiTransactions(BankNotification):
         """Select the layout from positive evidence before reading values."""
         self._mode = None
         text = self.prepare(body)
+        if self._undated_tax.search(text) or self._undated_clearing.search(
+            text
+        ):
+            if self._compact_cue.search(text) or self.cue.search(text):
+                raise EmailReaderError("ambiguous_notification_event")
+            raise EmailReaderError("missing_notification_date")
         # A narration can contain a payment mode without being a table.
         for rule in (
             self._compact_credit,
@@ -767,6 +966,11 @@ class SbiTransactions(BankNotification):
             self._cheque,
             self._fund_transfer,
             self._card_purchase,
+            self._internet_transfer,
+            self._sweep,
+            self._cash_deposit,
+            self._yono,
+            self._narrated_debit,
         ):
             if rule.search(text):
                 return self._extract_event(text, self._compact_cue, (rule,))
@@ -846,6 +1050,10 @@ class SbiTransactions(BankNotification):
 
     def normalize(self, values: dict[str, str | None]) -> None:
         """Derive direction and payment mode from the matched layout."""
+        if (values.get("channel") or "").upper() == "INB":
+            # Some internet banking receipts omit or truncate the payee.
+            payee = (values.get("description") or "").rstrip(" .")
+            values["description"] = payee or values["transfer"]
         super().normalize(values)
         if "movement" in values:
             return
@@ -858,13 +1066,12 @@ class SbiTransactions(BankNotification):
             ):
                 self.fields["reference_number"] = ref[1]
             return
-        self.fields["source_comments"] = self._mode
+        channel = values.get("channel")
+        self.fields["source_comments"] = (
+            channel.upper() if channel else self._mode
+        )
         if "remitted" in values or "transfer" in values:
             self.fields["direction"] = "debit"
-        if "transfer" in values:
-            self.fields["source_comments"] = (
-                values.get("channel") or ""
-            ).upper() or None
 
     def prepare(self, body: str) -> str:
         """Turn a heading row and its value row into labelled lines."""
@@ -1026,21 +1233,22 @@ class IciciNotification(BankNotification):
     _when = r"(?P<date>[A-Z]{3,9} \d{1,2},? \d{4}) at "
     _clock = r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?) hours\b"
     _id = r"(?P<reference>(?=[A-Z]*\d)[A-Z0-9]{6,35})\b"
+    online_transfer = _pattern(
+        r"\bYou have made an online (?P<channel>IMPS|RTGS|NEFT|UPI) "
+        r"payment of "
+        + _MONEY
+        + " towards "
+        + _DESCRIPTION
+        + r" (?:on|for) "
+        + _when
+        + r"(?P<time>\d{1,2}:\d{2}(?::\d{2})? [AP]\.?M\.?) from your "
+        r"ICICI Bank (?:savings )?account "
+        + _ACCOUNT
+        + r"\. The transaction ID is "
+        + _id
+    )
     alternatives = (
-        _pattern(
-            r"\bYou have made an online (?P<channel>IMPS|RTGS|NEFT|UPI) "
-            r"payment of "
-            + _MONEY
-            + " towards "
-            + _DESCRIPTION
-            + r" (?:on|for) "
-            + _when
-            + r"(?P<time>\d{1,2}:\d{2}(?::\d{2})? [AP]\.?M\.?) from your "
-            r"ICICI Bank (?:savings )?account "
-            + _ACCOUNT
-            + r"\. The transaction ID is "
-            + _id
-        ),
+        online_transfer,
         _pattern(
             r"\bYou have made a payment of "
             + _MONEY
@@ -1133,6 +1341,19 @@ class IciciCCNotification(NotificationProcessor):
         r"\b(?:used for a transaction of|received payment of|the reversal of|"
         r"has been received through UPI)\b"
     )
+    notices = (
+        (
+            "card_settings",
+            _pattern(
+                r"\bWe have (?:\w+ ){1,4}settings on your ICICI Bank "
+                r"Credit Card[X*\d]*\b"
+            ),
+        ),
+        (
+            "card_blocked",
+            _pattern(r"\bwe have blocked your ICICI Bank credit card\b"),
+        ),
+    )
     _dated = r" on (?P<date>[A-Z]{3,9} \d{1,2},? \d{4})(?!\d)"
     alternatives = (
         _pattern(
@@ -1174,6 +1395,15 @@ class IciciCCNotification(NotificationProcessor):
             + _END
         ),
     )
+
+    def extract(self, body: str) -> dict[str, Any]:
+        # The child label can win selection for a savings-account payment.
+        # Require the explicit bank template and reject competing card cues.
+        if IciciNotification.online_transfer.search(body):
+            if self.cue.search(body):
+                raise EmailReaderError("ambiguous_notification_event")
+            return IciciNotification().extract(body)
+        return super().extract(body)
 
     def normalize(self, values: dict[str, str | None]) -> None:
         """Only confirmed receipts and completed reversals are credits."""
@@ -1246,6 +1476,19 @@ class ScapiaNotification(NotificationProcessor):
     )
 
     def extract(self, body: str) -> dict[str, Any]:
+        # Statement summaries can mention a payment received date.
+        if (
+            re.match(r"Your credit card statement for\b", body, re.I)
+            and re.search(r"\btotal amount due\b", body, re.I)
+            and not re.search(
+                r"\b(?:debited|credited|spent|refunded|reversed|"
+                r"transaction was successful|payment on|refund received|"
+                r"received your (?:credit card bill )?payment)\b",
+                body,
+                re.I,
+            )
+        ):
+            raise NotificationExcludedError("account_statement")
         if not self.cue.search(body) and self._flat_purchase.search(body):
             return self._extract_event(
                 body, _pattern(r"\bAmount\b"), (self._flat_purchase,)

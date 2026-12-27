@@ -546,3 +546,306 @@ def test_mixed_and_incomplete_alerts():
     ]:
         with pytest.raises(EmailReaderError):
             extract_notification(SBI, bad)
+
+
+@pytest.mark.parametrize(
+    "body,description,channel",
+    [
+        (
+            "Multi Option Dep (FD) of Rs 10.00 created on 31/12/26 by "
+            "auto sweep out of your SB A/c XX0000. Avl SB Bal Rs 20.",
+            "Multi Option Dep (FD)",
+            "AUTO SWEEP",
+        ),
+        (
+            "Thx for INB txn of Rs10.00 frm A/c XX0000 to EXAMPLE."
+            "Ref#TEST000001 on 31Dec26.",
+            "EXAMPLE",
+            "INB",
+        ),
+        (
+            "Thx for INB txn of Rs.10.00 frm A/c XX0000 "
+            "Ref# TEST000001 on 31Dec26.",
+            "INB txn",
+            "INB",
+        ),
+        (
+            "Your AC XX0000 debited INR 10.00 on 31/12/26 "
+            "-Service Charge Dr. Avl Bal INR 20.",
+            "Service Charge Dr",
+            None,
+        ),
+    ],
+)
+@pytest.mark.parametrize("label", BANKS[:2])
+def test_sbi_account_receipts(label, body, description, channel):
+    fields = alert(label, "Transaction acknowledgement", body)
+    assert fields["description"] == description
+    assert fields["direction"] == "debit"
+    assert fields["source_comments"] == channel
+    assert fields["account_reference"] == "XX0000"
+
+
+def test_sbi_pos_html_ampersand():
+    fields = alert(
+        SBI,
+        "Debit card transaction alert",
+        "The following transaction has been done using your SBI debit card."
+        "<br>Terminal Owner Name EXAMPLE<br>Terminal ID 000001<br>"
+        "Date &amp; Time December 31, 2026, 19:00<br>"
+        "Transaction Number 000001<br>Amount (INR) 10.00<br>"
+        "Last 4 digit of card XX0000<br>Transaction Type Purchase<br>"
+        "Channel POS / ECOM",
+    )
+    assert fields["transaction_time"] == "19:00"
+    assert fields["description"] == "EXAMPLE"
+    assert fields["direction"] == "debit"
+
+
+@pytest.mark.parametrize(
+    "body,mode,description",
+    [
+        (
+            "Rs.10.00 has been successfully credited to your HDFC Bank "
+            "account ending in 0000.<br>Transaction details:<br>"
+            "a. Date: 31-12-26<br>b. Sender: EXAMPLE (VPA: test@example)<br>"
+            "c. UPI Reference No.: 000001",
+            "UPI",
+            "EXAMPLE",
+        ),
+    ],
+)
+def test_hdfc_credit_variants(body, mode, description):
+    fields = alert(HDFC, "Account update", body)
+    assert fields["description"] == description
+    assert fields["source_comments"] == mode
+    assert fields["direction"] == "credit"
+    assert fields["reference_number"] == "000001"
+    assert fields["statement_type"] == "bank_account"
+
+
+def test_statement_rewards_do_not_mask_a_payment():
+    notice = "Your credit card statement for December. Total amount due. Rewards received."
+
+    def check(body):
+        check_notification_source(
+            SCAPIA,
+            sender=SAMPLES[SCAPIA].sender,
+            subject="Credit card statement for December",
+            body=body,
+        )
+        extract_notification(SCAPIA, body)
+
+    with pytest.raises(NotificationExcludedError, match="account_statement"):
+        check(notice)
+    with pytest.raises(
+        EmailReaderError, match="unrecognized_notification_layout"
+    ):
+        check(notice + " Your transaction was successful!")
+
+
+def test_hdfc_beneficiary_confirmation():
+    body = (
+        "RTGS transaction with reference number TEST000001 for INR 10.00 "
+        "has been credited to the beneficiary account number XX0000."
+    )
+    with pytest.raises(
+        NotificationExcludedError, match="beneficiary_credit_confirmation"
+    ):
+        extract_notification(HDFC, body)
+    with pytest.raises(EmailReaderError, match="ambiguous_notification_event"):
+        extract_notification(HDFC, body + " " + body)
+
+
+def test_icici_savings_transfer_under_card_child_label():
+    body = (
+        "You have made an online RTGS payment of Rs. 10.00 towards "
+        "EXAMPLE on December 31, 2026 at 6:30 p.m. from your ICICI Bank "
+        "savings account XX0000. The transaction ID is TEST000001."
+    )
+    fields = alert(ICICI_CARD, "RTGS transaction", body)
+    assert fields == extract_notification(ICICI, body)
+    assert fields["institution_code"] == "icici_bank_account"
+    assert fields["statement_type"] == "bank_account"
+    with pytest.raises(EmailReaderError, match="ambiguous_notification_event"):
+        extract_notification(ICICI_CARD, body + SAMPLES[ICICI_CARD].content)
+
+
+def test_yono_and_cash_deposit():
+    yono = alert(
+        "Bank/SBI",
+        "Transaction processed successfully",
+        "YONO. Ref. No. is 000001 for transaction of Rs. 10.00 "
+        "from A/c ending 0000 to EXAMPLE AC on 31-Dec-26 at 19:30.",
+    )
+    assert yono["direction"] == "debit"
+    assert yono["description"] == "EXAMPLE"
+    assert yono["reference_number"] == "000001"
+    cash = alert(
+        SBI,
+        "Transaction alert",
+        "A/c XX0000 credited INR 10.00 on 31/12/26 "
+        "-Deposit of Cash at TEST000001 CDM. Avl Bal INR 20.",
+    )
+    assert cash["direction"] == "credit"
+    assert cash["source_comments"] == "CDM"
+
+
+@pytest.mark.parametrize(
+    "label,notice,reason",
+    [
+        (
+            SBI,
+            "Hold for Rs.10.00 has been removed from account No. XX0000.",
+            "account_hold",
+        ),
+        (SBI, "Hold for INR 10 created in deposit AC XX0000.", "account_hold"),
+        (
+            SBI,
+            "SI of Rs.10.00 to EXAMPLE is cancelled as requested by you.",
+            "scheduled_transfer",
+        ),
+        (
+            "Bank/SBI",
+            "Fund transfer of Rs.10.00 to EXAMPLE successfully scheduled "
+            "for execution.",
+            "scheduled_transfer",
+        ),
+        (
+            SBI,
+            "Thank you for the transaction done today. Share your feedback.",
+            "feedback_request",
+        ),
+        (
+            HDFC,
+            "You have successfully accepted the terms & conditions "
+            "of using the service.",
+            "account_notice",
+        ),
+        (
+            HDFC,
+            "Your relationship manager has changed. A service manager "
+            "will be assigned.",
+            "account_notice",
+        ),
+        (
+            ICICI_CARD,
+            "We have changed the settings on your ICICI Bank Credit Card.",
+            "card_settings",
+        ),
+        (
+            ICICI_CARD,
+            "We have blocked your ICICI Bank credit card.",
+            "card_blocked",
+        ),
+    ],
+)
+def test_notice_does_not_hide_unknown_movement(label, notice, reason):
+    with pytest.raises(NotificationExcludedError, match=reason):
+        extract_notification(label, notice)
+    with pytest.raises(
+        EmailReaderError, match="unrecognized_notification_layout"
+    ):
+        extract_notification(
+            label, notice + " INR 10 was debited by an unknown method."
+        )
+
+
+@pytest.mark.parametrize(
+    "label,body",
+    [
+        (
+            SBI,
+            "Your AC XX0000 debited INR 10.00 on 31/12/26 "
+            "-Pending. Avl Bal INR 20.",
+        ),
+        (
+            SBI,
+            "Multi Option Dep (FD) of Rs 10.00 created on 31/12/26 "
+            "by auto sweep of your SB A/c XX0000.",
+        ),
+        (
+            HDFC,
+            "Amount deducted of Rs. 10 from your HDFC Bank A/c XX0000 "
+            "for NEFT transaction via online banking.",
+        ),
+        (
+            HDFC,
+            "You accepted the terms and conditions of using the service. "
+            "An amount of INR 10 was deducted.",
+        ),
+    ],
+)
+def test_unclear_or_undated_activity_needs_review(label, body):
+    with pytest.raises(
+        EmailReaderError, match="unrecognized_notification_layout"
+    ):
+        extract_notification(label, body)
+
+
+def test_service_notice_requires_body_evidence():
+    body = (
+        "A relationship manager has moved. A service manager "
+        "will be assigned."
+    )
+    check_notification_source(
+        HDFC,
+        sender=SAMPLES[HDFC].sender,
+        subject="Your service relationship manager details",
+        body=body,
+    )
+    with pytest.raises(NotificationExcludedError, match="account_notice"):
+        extract_notification(HDFC, body)
+    with pytest.raises(
+        EmailReaderError, match="unrecognized_notification_layout"
+    ):
+        extract_notification(HDFC, "Unknown service notice")
+
+
+@pytest.mark.parametrize(
+    "notice,reason",
+    [
+        (
+            "Your TDR/STDR No XX0000 dated 01/01/26 maturing on 31/12/26 "
+            "will be renewed.",
+            "term_deposit_maturity",
+        ),
+        (
+            "TDR/STDR No XX0000 for INR 10.00 has been created on 31/12/2026.",
+            "term_deposit_created",
+        ),
+        ("Cheque book has been issued in A/c No. XX0000.", "account_notice"),
+        (
+            "On your request, changes/modification in e-mail address of "
+            "account XX0000 have been done.",
+            "account_notice",
+        ),
+    ],
+)
+@pytest.mark.parametrize("label", BANKS[:2])
+def test_sbi_non_payment_notices(label, notice, reason):
+    with pytest.raises(NotificationExcludedError, match=reason):
+        extract_notification(label, notice)
+    with pytest.raises(
+        EmailReaderError, match="unrecognized_notification_layout"
+    ):
+        extract_notification(
+            label, notice + " INR 10.00 was debited by an unknown method."
+        )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "TDS of INR 10.00 deducted for interest paid on A/c No XX0000.",
+        "Clearing credit Rs.10.00 to your A/c No XX0000 by Cheque 000001 "
+        "dated 31/12/26 drawn on EXAMPLE. Avl Bal Rs 20.",
+    ],
+)
+def test_sbi_missing_transaction_date(text):
+    with pytest.raises(EmailReaderError, match="missing_notification_date"):
+        extract_notification(SBI, text)
+    with pytest.raises(EmailReaderError, match="ambiguous_notification_event"):
+        extract_notification(
+            SBI, text + " A/c XX0000 debited INR 10 on 31/12/26."
+        )

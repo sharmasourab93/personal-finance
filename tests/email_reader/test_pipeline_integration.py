@@ -1319,3 +1319,32 @@ def test_beneficiary_confirmation_is_final_without_an_upload(
         "S": "beneficiary_credit_confirmation"
     }
     assert pipeline.objects == {}
+
+
+@pytest.mark.parametrize(
+    "content,status,code",
+    [
+        (
+            "TDR/STDR No XX0000 for INR 10.00 has been created on 31/12/26.",
+            "EXCLUDED",
+            "term_deposit_created",
+        ),
+        (
+            "TDS of INR 10.00 deducted for interest paid on A/c No XX0000.",
+            "FAILED",
+            "missing_notification_date",
+        ),
+    ],
+)
+def test_sbi_receipt_or_undated_movement(
+    notification_pipeline, content, status, code
+):
+    pipeline = notification_pipeline("Bank/SBI/Transactions", content=content)
+    pipeline.discover()
+    response = pipeline.extract()
+    assert bool(response["batchItemFailures"]) is (status == "FAILED")
+    assert pipeline.status == status
+    field = "exclusion_reason" if status == "EXCLUDED" else "extraction_error"
+    assert pipeline.row[field] == {"S": code}
+    assert "mail_export" not in pipeline.row
+    assert pipeline.objects == {}
