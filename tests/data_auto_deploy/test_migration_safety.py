@@ -63,14 +63,20 @@ class MigrationSafetyTests(TestCase):
             SELECT 'DELETE FROM t';
         """))
 
-    def test_pending_migration_and_review_queries(self):
+    def test_pending_migrations_and_review_queries(self):
         root = deploy.SQL_ROOT
-        migration = (
-            root / "source" / "0008_statement_identity_and_message_trace.sql"
-        )
-        deploy.MigrationChecks()(
-            deploy.parse_sql(migration.read_text(encoding="utf-8"))
-        )
+        for name in (
+            "0008_statement_identity_and_message_trace.sql",
+            "0009_add_tracker_document_type.sql",
+            "0010_create_transaction_notifications.sql",
+            "0011_index_transaction_notifications.sql",
+            "0012_grant_transaction_notifications.sql",
+            "0013_limit_statement_summary_to_statements.sql",
+        ):
+            migration = root / "source" / name
+            deploy.MigrationChecks()(
+                deploy.parse_sql(migration.read_text(encoding="utf-8"))
+            )
         for path in (root.parent / "review").glob("*.sql"):
             queries = deploy.parse_sql(path.read_text(encoding="utf-8"))
             deploy.MigrationChecks()(queries)

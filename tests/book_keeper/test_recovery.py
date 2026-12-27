@@ -56,6 +56,7 @@ class RecoveryTests(TestCase):
             False,
             True,
             "on",
+            "STATEMENT",
         ]
         self.target = Target(uuid4(), "sbi_bank_account", 2)
         self.reader = Mock(spec=StatementExtractionService)
@@ -101,6 +102,7 @@ class RecoveryTests(TestCase):
             return record(self.overlap)
         if "UPDATE source.bookkeeper_tracker AS t" in sql:
             self.assertIn("status = 'RETRYABLE_FAILED'", sql)
+            self.assertIn("document_type = 'STATEMENT'", sql)
             self.assertIn("NOT EXISTS", sql)
             return {"numberOfRecordsUpdated": self.claimed}
         if "SELECT source.prepare_statement" in sql:
@@ -167,6 +169,7 @@ class RecoveryTests(TestCase):
             (2, ""),
             (1, "bad?key"),
             (8, "off"),
+            (9, "NOTIFICATION"),
         ]:
             with self.subTest(index=index, value=value):
                 old = self.lookup[index]

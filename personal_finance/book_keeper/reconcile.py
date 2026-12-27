@@ -74,8 +74,10 @@ ORDER BY p.original, p.copy, b.source_record_id
 
 def preview(client, tx, *, migrated=False):
     """Return only exact, complete pairs. Check both sides independently."""
+    # A pre-migration snapshot has no document_type and holds only statements.
     condition = (
-        "b.status = 'DUPLICATE' AND b.duplicate_of = a.statement_uuid "
+        "a.document_type = 'STATEMENT' AND b.document_type = 'STATEMENT' "
+        "AND b.status = 'DUPLICATE' AND b.duplicate_of = a.statement_uuid "
         "AND a.statement_fingerprint = b.statement_fingerprint"
         if migrated
         else "b.status = 'COMPLETED'"
@@ -223,6 +225,7 @@ def resolve_delivery(client, tx, *, queue, message_id, evidence, target):
           AND (m.statement_revisions IS NULL OR
                m.statement_revisions = CAST(:revisions AS jsonb))
           AND t.statement_uuid = CAST(:uid AS uuid)
+          AND t.document_type = 'STATEMENT'
           AND t.s3_bucket = :bucket AND t.s3_key = :key
           AND t.s3_version_id = :version AND t.status = 'COMPLETED'
           AND t.institution_code = :reader AND t.duplicate_of IS NULL

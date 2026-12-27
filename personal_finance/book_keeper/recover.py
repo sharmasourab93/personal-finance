@@ -4,7 +4,8 @@ From the repository root with AWS credentials and AURORA_CONNECTION configured:
     python -m book_keeper.recover --dry-run --statement UUID READER ROWS
 
 Repeat --statement for multiple previews. After review and migration 0008,
---apply REVIEW_TOKEN accepts exactly one target. Never log PDF or SQL payloads.
+--apply REVIEW_TOKEN accepts exactly one target. Requires migration 0009, and
+rejects email notifications. Never log PDF or SQL payloads.
 """
 
 import argparse
@@ -57,11 +58,21 @@ def _one(client, tx, sql, **values):
 
 
 def _lookup(client, tx, uid):
-    bucket, key, version, status, updated, rows, collision, ready, readonly = (
-        _one(
-            client,
-            tx,
-            """
+    (
+        bucket,
+        key,
+        version,
+        status,
+        updated,
+        rows,
+        collision,
+        ready,
+        readonly,
+        document_type,
+    ) = _one(
+        client,
+        tx,
+        """
         SELECT t.s3_bucket, t.s3_key, t.s3_version_id, t.status,
                t.updated_at::text,
                (SELECT count(*) FROM source.source_tracker r
@@ -80,15 +91,17 @@ def _lookup(client, tx, uid):
                AND to_regclass('source.bookkeeper_active_fingerprint') IS NOT NULL
                AND to_regclass('source.bookkeeper_active_pdf') IS NOT NULL
                AND to_regclass('source.bookkeeper_active_filename') IS NOT NULL,
-               current_setting('transaction_read_only')
+               current_setting('transaction_read_only'),
+               t.document_type
         FROM source.bookkeeper_tracker t
         WHERE t.statement_uuid = CAST(:uid AS uuid)
         """,
-            uid=uid,
-        )
+        uid=uid,
     )
     if readonly != "on":
         raise RecoveryBlocked("read_only_required")
+    if document_type != "STATEMENT":
+        raise RecoveryBlocked("not_a_statement")
     if status != "RETRYABLE_FAILED" or rows != 0:
         raise RecoveryBlocked("not_empty_retryable_failure")
     if collision:
@@ -219,6 +232,7 @@ def recover(
                     updated_at = CURRENT_TIMESTAMP, error_code = NULL,
                     attempt_count = attempt_count + 1
                 WHERE statement_uuid = CAST(:uid AS uuid)
+                  AND document_type = 'STATEMENT'
                   AND status = 'RETRYABLE_FAILED' AND updated_at::text = :updated
                   AND s3_bucket = :bucket AND s3_key = :key AND s3_version_id = :version
                   AND NOT EXISTS (SELECT 1 FROM source.source_tracker r

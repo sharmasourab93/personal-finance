@@ -26,11 +26,12 @@ if not __package__ and "book_keeper" not in sys.modules:
         raise
 
 from book_keeper.book_keeper import BookKeeper, failure_code
-from book_keeper.database_writer import AuroraWriter
+from book_keeper.database_writer import AuroraWriter, NotificationWriter
 from book_keeper.database_writer.aurora_client import (
     AuroraClient,
     AuroraStartupError,
 )
+from book_keeper.notification_readers import NotificationReader
 from book_keeper.notifications import message_receipt
 from book_keeper.statement_readers.api import build_default_service
 
@@ -51,6 +52,12 @@ BOOK_KEEPER = (
     BookKeeper(
         database_writer=AuroraWriter(AURORA_CLIENT),
         statement_reader=build_default_service(),
+        # Without these settings every notification path is rejected.
+        notification_reader=NotificationReader(
+            os.environ.get("INPUT_BUCKET", ""),
+            os.environ.get("INPUT_OBJECT_PREFIX", ""),
+        ),
+        notification_writer=NotificationWriter(AURORA_CLIENT),
     )
     if AURORA_CLIENT is not None
     else None
