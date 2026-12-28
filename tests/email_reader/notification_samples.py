@@ -1,7 +1,7 @@
 """Provide one synthetic alert per supported label.
 
-The wording follows the layouts described in docs/proposal-2c.md. No text,
-identifier, or amount comes from a real message.
+The wording follows the layouts described in
+docs/proposals/email-notifications.md. No text, identifier, or amount comes from a real message.
 """
 
 from typing import NamedTuple
