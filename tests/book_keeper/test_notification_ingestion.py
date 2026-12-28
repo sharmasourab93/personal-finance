@@ -645,3 +645,18 @@ def test_template_and_handler_agree_on_the_approved_location():
     for name in ("INPUT_BUCKET", "INPUT_OBJECT_PREFIX"):
         assert f"{name}:" in environment
         assert f'os.environ.get("{name}"' in handler
+
+
+def test_bucket_announces_statements_and_alerts():
+    root = Path(__file__).resolve().parents[2]
+    template = (root / "infra/cfn/s3.yml").read_text("utf-8")
+    rules = template.partition("TopicConfigurations:")[2].partition(
+        "AWS::NoValue"
+    )[0]
+    values = [
+        line.split("Value: ")[1]
+        for line in rules.splitlines()
+        if "Value: " in line
+    ]
+    prefix = "pfin-sourab/statements/"
+    assert values == [prefix, ".pdf", prefix, ".json"]

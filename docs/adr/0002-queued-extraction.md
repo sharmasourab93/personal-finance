@@ -15,8 +15,9 @@ The first version (#7) ran extraction directly from the DynamoDB stream.
 
 Discovery only records each email in DynamoDB. The stream then adds one task per
 new email to an SQS queue, and each task is extracted in its own invocation.
-After five failed attempts, a task moves to a dead-letter queue. It can be
-returned from the AWS console.
+A failed task is retried once after about 45 seconds and then moves to a
+dead-letter queue. It can be returned from the AWS console. Until Phase 2C a
+task had five attempts, 90 minutes apart.
 
 ## Alternatives
 

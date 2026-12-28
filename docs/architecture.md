@@ -18,7 +18,7 @@ running cost.
 | F6 | Detect copies, and flag conflicting versions for review | Deployed, Tested |
 | F7 | Apply database changes in order and only once | Deployed, Tested |
 | F8 | Run discovery on a schedule | Planned |
-| F9 | Read investment statements and transaction alerts | Planned; see the [proposal](proposal.md) |
+| F9 | Read investment statements and transaction alerts | Alerts are deployed and tested. Matching them to statements and reading investments are planned; see the [proposals](proposals/README.md). |
 | F10 | Build a ledger that does not count transfers twice, and report on it | Planned |
 
 **Deployed** is confirmed by the maintainer and cannot be verified from this
@@ -48,7 +48,7 @@ Multiple users, real-time processing, moving money and high availability.
 |---|---|---|
 | **Watched label** | A Gmail label to scan, with its checkpoint | Connection and label ID |
 | **Email** | A discovered message and its extraction state | Connection and message ID |
-| **Document** | A stored PDF | S3 bucket, key and version |
+| **Document** | A stored PDF, or the JSON for one email alert | S3 bucket, key and version |
 | **Delivery** | A queue message received by BookKeeper | SQS message ID |
 | **Statement** | One processing record for a document, with its claim and result | Statement ID; copies are found by filename, content and PDF hash |
 | **Transaction** | One row in a statement | Statement ID and row position |
@@ -62,9 +62,9 @@ There is no public API. Components communicate through events.
 
 | Event | From and to | Contains |
 |---|---|---|
-| `EMAIL_DISCOVERY` | Operator to Email Reader | Optional label name and PDF-only filter |
+| `EMAIL_DISCOVERY` | Operator to Email Reader | Required `has_attachment` (`true` for PDFs, `false` for notifications) and an optional label name |
 | New email record | DynamoDB Streams to Email Reader | The new DynamoDB record |
-| Extraction task | Email Reader to itself, through SQS | Connection and message ID only |
+| Extraction task | Email Reader to itself, through SQS | `EMAIL_EXTRACTION` marker, connection and message ID only |
 | Statement created | S3 to BookKeeper, through SNS and SQS | S3 bucket, key and version |
 
 Events carry references, not statement content.
@@ -179,10 +179,15 @@ sequenceDiagram
     end
 ```
 
+Email alerts follow the same steps, but are saved in
+`source.transaction_notifications` and never as statement rows. The file path
+decides which reader runs.
+
 If a worker crashes, its lease expires and the next delivery can take over. If a
 slow worker loses its claim, its transaction rolls back.
 
 Code: [aurora_writer.py](../personal_finance/book_keeper/database_writer/aurora_writer.py),
+[notification_writer.py](../personal_finance/book_keeper/database_writer/notification_writer.py),
 [migration 0008](../personal_finance/data-auto-deploy/sql/source/0008_statement_identity_and_message_trace.sql)
 
 ## 6. Failure and recovery
@@ -191,7 +196,7 @@ Code: [aurora_writer.py](../personal_finance/book_keeper/database_writer/aurora_
 |---|---|---|
 | Discovery fails partway | The checkpoint does not move, so the next run repeats the scan. Messages already recorded are skipped. | Error returned to the caller |
 | A new record cannot be queued | The stream batch is retried three times. | Email Reader dead-letter queue |
-| An email cannot be extracted | The task is attempted five times. | Extraction dead-letter queue |
+| An email cannot be extracted | The task is retried once after about 45 seconds. | Extraction dead-letter queue |
 | The database is paused | BookKeeper waits up to 90 seconds, then fails the message for retry. | Ingestion queue |
 | A statement cannot be read or saved | The message is attempted five times, even if the cause is permanent. | Ingestion dead-letter queue |
 
@@ -203,7 +208,7 @@ must stay hidden for much longer than one attempt can take.
 
 | | Lambda timeout | Claim lease | Queue visibility timeout |
 |---|---|---|---|
-| Email Reader | 15 minutes | None | 90 minutes |
+| Email Reader | 15 minutes | None | 16 minutes, or 45 seconds after a reported failure |
 | BookKeeper | 2 minutes | 3 minutes | 15 minutes |
 
 ## 7. Deployment

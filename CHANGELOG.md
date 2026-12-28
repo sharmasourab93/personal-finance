@@ -8,10 +8,97 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Phase 2D notification ingestion
+
+#### Added
+
+- BookKeeper reads version 3 email alerts and saves each one once in
+  `source.transaction_notifications`, apart from confirmed postings. Exact
+  copies are linked to the original. Changed content for a saved alert is
+  rejected for review.
+- Migrations `0009` to `0012` add `document_type` to `bookkeeper_tracker`, and
+  the alert table with its indexes and grants. Existing rows become
+  `STATEMENT`. Apply them before deploying this BookKeeper.
+- Reason codes `unsupported_notification_path`,
+  `unsupported_notification_schema`, `invalid_notification_payload` and
+  `notification_conflict`. All are permanent failures.
+- `INPUT_BUCKET` and `INPUT_OBJECT_PREFIX` settings for the BookKeeper Lambda.
+  Alerts outside that location are rejected.
+
+#### Changed
+
+- BookKeeper sends only `.pdf` files to the statement readers.
+- The attachment bucket also announces new `.json` files under the statements
+  prefix. Files stored before the rule went live were replayed through the
+  ingestion queue.
+- `book_keeper.recover` and `book_keeper.reconcile` act on statements only.
+  Both now need migration `0009`, except previews of a snapshot taken before
+  migration `0008`.
+- Migration `0013` limits `v_statement_summary` to statements. It creates the
+  view where `0007` was never applied. Do not run `0007` after it.
+
+### Phase 2C notification extraction
+
+#### Added
+
+- Email Reader extracts one validated transaction from bank and card alerts
+  for eight labels and stores it as version 3 JSON, filed by local receipt
+  month. Regression tests use synthetic messages.
+- An `EXCLUDED` outcome for recognized non-transaction messages, such as OTP,
+  KYC, reminder and declined-payment notices. It is final and is not retried.
+- `processing_type` on new registrations. Older rows keep their previous
+  behaviour.
+
+#### Changed
+
+- Notifications prefer HTML over flattened plain text. A generic binary
+  part is treated as an inline image only when its disposition, filename
+  and content ID agree with an image in the HTML. PDF and legacy mail
+  extraction keep their existing behaviour.
+- Both SBI account labels support structured and flattened transfers,
+  including NEFT, RTGS, IMPS and UPI, plus NACH debits, cheque payments
+  and completed standing instructions. Beneficiary delivery confirmations
+  remain excluded.
+- Email Reader recognizes older HDFC card charges, HDFC account transfers,
+  SBI Card bill payments, ICICI online payments and card credits, and dated
+  Scapia bill receipts. The configured label still determines the S3 path.
+- Recognized login alerts, card statement notices and upcoming payment
+  reminders are excluded. Undated financial events still fail validation.
+- Additional notification layouts cover SBI automatic sweeps out of
+  savings, internet banking receipts, YONO, cash deposits and debit-card
+  purchases, HDFC sender details and ICICI account transfers under the
+  card child label. The matched instrument determines the JSON fields.
+- Exclude identified account holds, settings notices, Scapia billing
+  summaries and HDFC beneficiary confirmations. Keep incomplete
+  transaction alerts available for review.
+- SBI term-deposit notices, cheque-book issuance and email-address changes
+  are excluded. Undated tax deductions and clearing credits that give only
+  the cheque date report `missing_notification_date` for review.
+- Gmail 403 errors distinguish known quota and access failures when the SDK
+  supplies a reason. Unknown responses retain the combined reason code.
+- **Breaking:** `EMAIL_DISCOVERY` requires a Boolean `has_attachment`, and
+  every label needs Boolean `is_pdf` and `is_email_notif` flags.
+- Notification discovery leaves out messages with a PDF. A child label wins
+  over its parent, and conflicting labels fail instead of using scan order.
+- `has_attachment` on a registration now records the observed value.
+- Extraction tasks carry an `EMAIL_EXTRACTION` marker. Tasks without it still
+  work.
+- Notification discovery skips registered messages before reading Gmail, uses
+  fewer Gmail requests and waits when Gmail limits them. A long scan that
+  stops early continues with the remaining messages when it is run again.
+- A failed extraction is retried once after about 45 seconds, then moves to the
+  dead-letter queue. It was retried up to four times, 90 minutes apart. At most
+  two extractions run at once.
+- The Email Reader Lambda template sets `TZ` to Indian time, so receipt months
+  and `received_at_local` no longer use UTC.
+
 ### Documentation
 
-- Documented the Phase 2C Email Reader plan for routing notification JSON
-  to the correct S3 folder alongside Phase 2B.
+- Split the proposals into [one document for each phase](docs/proposals/README.md),
+  with the status of each.
+- Added the [email notifications guide](docs/proposals/email-notifications.md) covering
+  label-specific extraction, the version 3 notification JSON contract,
+  S3 routing and offline acceptance checks.
 
 ### Test workflow and stronger tests (#15, 2026-12-25)
 
