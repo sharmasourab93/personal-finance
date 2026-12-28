@@ -8,6 +8,54 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Phase 2B investment ingestion
+
+#### Added
+
+- A Zerodha weekly Funds Ledger reader for active and empty weeks. It reads the
+  current layout and the 17-column layout used until June 2026, including rows
+  and digits that ordinary table extraction loses. Pending obligations stay in statement metadata. Continuity can
+  check the first movement against the preceding week's last balance.
+- A local layout capture tool, `tools/layout_capture.py`. It describes the
+  tables and text of a PDF or saved HTML email, with letters and digits masked
+  except for complete, reviewed first header rows. Free text and data cells
+  stay masked even when they contain heading words.
+- A standalone, local PostgreSQL 16 test for the draft document identity
+  migration, covering legacy compatibility, replay, conflicts and rollback.
+
+- Opt-in attachment routing with separate outcomes, a Funds Ledger builder
+  and continuity checks for empty and active weeks.
+- A Zerodha Contract Note reader. It stores each execution and charge, and
+  checks them against the printed averages, totals and net amount. A net
+  difference of exactly 0.01, or up to 0.0001, is recorded as
+  `ROUNDING_DIFFERENCE`. It also reads the two layouts of 2024, with
+  derivatives and brokerage.
+- A CDSL CAS reader. It stores holdings, movements, pledges and fund
+  transactions by account, and checks every account against the printed
+  summary. It covers the layouts used since March 2024.
+- Selection rules for the older ledgers, contract notes and CAS files, assigned
+  to the Zerodha and CDSL labels. The Coin label is set in the same way.
+- Other PDFs under a label with rules are stored in an `unsupported/` folder in
+  the label's investments path. BookKeeper acknowledges them without reading.
+- Draft migrations 0016 to 0018 for trades, charges and assets.
+- A Coin table exporter, versioned reader, order writer and bounded replay
+  tool. It reads the current allotment and redemption layouts, and the
+  seven-column redemption of 2025. Draft migration 0015 follows 0014.
+- Read-only investment coverage queries, a synthetic PDF benchmark and a
+  PostgreSQL writer job in the test workflow.
+
+#### Changed
+
+- The investments proposal now covers four document families, in six slices.
+
+#### Fixed
+
+- The Email Reader can unlock a PDF whose signature value cannot be decoded. It
+  leaves out that value only. Other unreadable content is still refused.
+- The data model wrongly said that a corrected statement with a reused filename
+  is always rejected. The Email Reader can rename it first, and it is then saved
+  as a second original.
+
 ### Phase 2D notification ingestion
 
 #### Added

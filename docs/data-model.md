@@ -126,11 +126,55 @@ When a statement matches one already saved:
 | Same transactions and statement details | Linked as a duplicate |
 | Same filename or transactions, but something else differs | Rejected as a conflict for review |
 
+The Email Reader changes some filenames before this check. When a different email
+brings a PDF whose name is already used in the same folder, it adds a suffix to the
+new file. BookKeeper then sees a new filename, so a corrected statement with changed
+transactions is saved as a **second original**, not rejected.
+
 An alert with a saved message key is linked as a duplicate if its content is the
 same, and rejected as a conflict if it differs.
 
 **Transaction hashes can repeat.** Two equal payments on one day have the same
 hash and are both real, so the hash is indexed for searching but is not unique.
+
+The filename behaviour above describes migrations through 0013. The
+[investment proposal](proposals/investments.md) describes a separate
+document key for investment statements. Existing bank and card statements
+keep their filename rule.
+
+### Investment drafts
+
+Migration 0014 narrows the filename index to completed unkeyed statements.
+Keyed statements use a per-bucket document key. A changed fingerprint for
+the same key requires review. The legacy five-argument function remains.
+
+Migration 0015 introduces `INVESTMENT_EMAIL`. The versioned JSON contains
+one recognized report table. Each `investment_source_tracker` row keeps
+the statement UUID and source position, normalized cells, exact units,
+NAV, amount and the reported fee fields. Equal rows keep distinct positions.
+The receipt timestamp is independent of the nullable transaction date.
+A regenerated export of the same message can be linked as a duplicate.
+Two messages are distinct evidence, even if their table values match.
+
+The existing statement summary excludes these reports. The separate
+[coverage queries](../personal_finance/data-auto-deploy/review/investment_coverage.sql)
+use UTC receipt months for reports. Missing receipt months alone do not
+establish that an investment order is missing.
+
+| Migration | Table | One row is |
+|---|---|---|
+| 0016 | `trade_source_tracker` | One execution in a contract note, including equal partial fills. A derivative has a `contract` instead of an `isin` |
+| 0017 | `charge_source_tracker` | One charge for a segment, with the printed sign |
+| 0018 | `asset_source_tracker` | One holding, movement, pledge, fund holding or fund transaction in a CAS |
+
+All three hold the printed cells in `raw_cells`. A `NULL` means that nothing was
+printed. A movement is never a purchase, and a security that a CAS leaves out is
+not a holding of zero. A March statement repeats the movements of its whole financial
+year, so do not add movements across statements. A trigger refuses rows without an active claim on a
+statement that has a document key. The writer role can insert rows but cannot read
+their values, change them or delete them.
+
+None of the migrations 0014 to 0018 is deployed.
 
 ## Rules and what enforces them
 
@@ -170,8 +214,12 @@ See the [contributing guide](../CONTRIBUTING.md#change-the-database-schema).
 
 ## Known limitations
 
-- **Reused filenames cause conflicts.** If a bank gives different statements the
-  same filename, the later one is rejected for review.
+- **A corrected statement can be saved twice.** If it arrives in another email
+  under the same filename, the Email Reader renames it and the filename check does
+  not see the match. Its rows are then added to those of the original.
+- **Reused filenames can cause conflicts.** Different statements with the same
+  filename in different folders are treated as versions of one statement, and the
+  later one is rejected for review.
 - **Conflicts have no review screen.** They must be investigated in the database.
 - **Totals are not checked by the database.** It relies on the reader.
 
