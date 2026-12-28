@@ -14,6 +14,7 @@ What has been built, and what comes next. Plans have no dates and can change.
 | December 2026 | Statement saving and duplicate detection (#12) | Completed the path from email to database, and made repeats safe |
 | December 2026 | Repository restructure and documentation (#13, #14) | Made the project easier to navigate and review |
 | December 2026 | Test workflow and stronger tests (#15) | Shows whether a change breaks the tests before it is merged |
+| December 2026 | Transaction alerts, from email to database (Phases 2C and 2D) | Shows bank and card activity before the statement arrives |
 
 The [changelog](../CHANGELOG.md) has the details.
 
@@ -33,11 +34,11 @@ The [changelog](../CHANGELOG.md) has the details.
 ## Later
 
 1. **Investment statements:** read broker and depository documents.
-2. **Transaction alerts:** show bank and card activity before the statement
-   arrives, then match it to the confirmed transaction.
+2. **Alert matching:** link each saved alert to its confirmed transaction once
+   the statement arrives.
 3. **Ledger:** link transfers, card payments and refunds so nothing is counted
    twice. The [data model](data-model.md#planned-ledger) explains why.
 4. **Reporting:** summaries built from the ledger, not from raw statements.
 
-The [proposal](proposal.md) covers the first two. The ledger comes before
+The [proposals](proposals/README.md) cover the first two. The ledger comes before
 reporting, because totals from raw statements would be wrong.

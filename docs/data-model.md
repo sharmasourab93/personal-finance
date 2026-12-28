@@ -22,6 +22,8 @@ erDiagram
     bookkeeper_tracker ||--o{ source_tracker : "contains"
     bookkeeper_tracker |o--o{ bookkeeper_tracker : "duplicate of"
     bookkeeper_messages }o..o{ bookkeeper_tracker : "refers to"
+    bookkeeper_tracker ||--o| transaction_notifications : "contains"
+    source_tracker |o--o{ transaction_notifications : "confirms"
 
     bookkeeper_messages {
         text sqs_message_id PK
@@ -35,6 +37,7 @@ erDiagram
         text s3_bucket UK
         text s3_key UK
         text s3_version_id UK
+        text document_type
         text status
         uuid claim_token
         timestamptz lease_expires_at
@@ -53,6 +56,17 @@ erDiagram
         text currency
         jsonb raw_fields
     }
+    transaction_notifications {
+        uuid notification_id PK
+        uuid document_id FK
+        text message_key UK
+        date transaction_date
+        text direction
+        numeric amount
+        text currency
+        text verification_status
+        bigint matched_source_record_id FK
+    }
 ```
 
 Only the main columns are shown. The dotted line is a reference by S3 identity,
@@ -61,8 +75,14 @@ not a foreign key.
 | Table | One row is |
 |---|---|
 | `bookkeeper_messages` | A message delivered to BookKeeper |
-| `bookkeeper_tracker` | One version of a statement file, with its processing state |
+| `bookkeeper_tracker` | One version of a statement or alert file, with its processing state |
 | `source_tracker` | One transaction as printed on a statement |
+| `transaction_notifications` | One email alert, kept apart from confirmed transactions |
+
+`transaction_notifications` and `document_type` come from
+[migrations](../personal_finance/data-auto-deploy/sql/source) `0009` to `0012`.
+They are **deployed** to dev. An alert is always `PROVISIONAL`.
+Matching alerts to statements is planned.
 
 A statement moves from `IN_PROGRESS` to `COMPLETED`, `DUPLICATE`, `FAILED` or
 `RETRYABLE_FAILED`. Either failed state can be claimed again.
@@ -70,7 +90,8 @@ A statement moves from `IN_PROGRESS` to `COMPLETED`, `DUPLICATE`, `FAILED` or
 The view `v_statement_summary` compares saved totals with printed totals. It is
 **implemented** in
 [migration 0007](../personal_finance/data-auto-deploy/sql/source/0007_create_statement_summary.sql),
-but not confirmed as deployed.
+but not confirmed as deployed. Migration `0013` replaces it, or creates it if it
+is missing, and leaves out email alerts. Do not run `0007` after `0013`.
 
 ## DynamoDB
 
@@ -95,6 +116,7 @@ One identifier is not enough, because each answers a different question. See
 | Are these the same transactions in a different PDF? | Fingerprint of the ordered rows |
 | Could this be a new version of a saved statement? | Filename |
 | Is this the same row? | Statement and row position |
+| Is this the same email alert? | Message key, from the connection and message ID |
 
 When a statement matches one already saved:
 
@@ -103,6 +125,9 @@ When a statement matches one already saved:
 | Same PDF | Linked as a duplicate |
 | Same transactions and statement details | Linked as a duplicate |
 | Same filename or transactions, but something else differs | Rejected as a conflict for review |
+
+An alert with a saved message key is linked as a duplicate if its content is the
+same, and rejected as a conflict if it differs.
 
 **Transaction hashes can repeat.** Two equal payments on one day have the same
 hash and are both real, so the hash is indexed for searching but is not unique.
@@ -114,6 +139,7 @@ hash and are both real, so the hash is indexed for searching but is not unique.
 | A file version has one statement record | Unique constraint |
 | Only one completed statement per filename, fingerprint or PDF in a bucket | Three partial unique indexes |
 | A row position appears once per statement | Unique constraint |
+| An email alert is saved once | Unique message key |
 | A duplicate points to another statement and cannot receive rows | Check constraint and trigger |
 | Only the current claim holder can save | Claim token and lease, checked inside the transaction |
 | A statement and its rows are saved together or not at all | One database transaction |

@@ -8,7 +8,7 @@ Start with the [project README](../README.md) for a one-page introduction.
 | [Data model](data-model.md) | What is stored, and how duplicates and bad data are prevented | 5 minutes |
 | [Architecture decisions](adr/README.md) | Why the main choices were made, and what they cost | 2 minutes each |
 | [Roadmap](roadmap.md) | What has been built, and what comes next | 2 minutes |
-| [Investment and alerts proposal](proposal.md) | Deferred design for the next data sources | Optional |
+| [Proposals](proposals/README.md) | The design and status of each phase: investments, email alerts and matching | Optional |
 
 **Short on time?** Read sections 1 to 5 of the architecture document, then
 [decision 0005](adr/0005-statement-identity.md).
