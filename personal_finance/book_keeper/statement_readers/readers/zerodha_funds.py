@@ -24,6 +24,15 @@ from book_keeper.statement_readers.readers.zerodha_funds_grid import (
 _TITLE = "statement of accounts of funds for the period from"
 _CLEAR = "statement of account reflecting clear balance as on the last date of statement:"
 _PENDING = "pending obligations/uncleared cheques as on"
+# A week without movements names no broker, so its form identifies it: a Zerodha
+# client code, both headings, and one row of blanks in each table.
+_EMPTY_WEEK = re.compile(
+    r"\bucc: ?[a-z]{2,3}[0-9]{3,6}\b.*"
+    + re.escape(_CLEAR)
+    + r".* (?:na ){11}-?[0-9]+\.[0-9]{2} "
+    + re.escape(_PENDING)
+    + r".* (?:na ){11}na\b"
+)
 _DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 _COLUMNS = (
     "transaction date",
@@ -138,7 +147,9 @@ class ZerodhaFundsReader:
 
     def can_read(self, context: StatementContext) -> bool:
         text = " ".join(_text(context).lower().split())
-        return "zerodha broking" in text and _TITLE in text
+        return _TITLE in text and (
+            "zerodha broking" in text or _EMPTY_WEEK.search(text) is not None
+        )
 
     def read(self, context: StatementContext) -> StatementResult:
         pages = context.pdf_document.pdf.pages

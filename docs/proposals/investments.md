@@ -43,34 +43,9 @@ supplies it is enabled.
 | **2B.1 Layout evidence** | A local tool that describes a document with its contents masked, and this plan | The maintainer has reviewed layouts for all four families, and each has a field table |
 | **2B.2 Funds Ledger** | Reader, PostgreSQL tests, document identity migration, selection rules and archive, Email Reader access, continuity query | Every pilot document is accounted for, and a replay adds no rows |
 | **2B.3 Contract Note** | Extend PostgreSQL tests for atomic saves, trade table, charge table, reader and writer | A corrected note is a conflict, and a failure halfway through leaves no rows |
-| **2B.4 Coin** | BookKeeper support, table export, targeted replay | Blank cells keep their position, and version 3 alerts are unchanged |
+| **2B.4 Coin** | BookKeeper support, table export | Blank cells keep their position, and version 3 alerts are unchanged |
 | **2B.5 CDSL CAS** | Holdings and movements table, reader by section, Lambda memory | Opening units plus credits minus debits equals closing units wherever all are printed |
 | **2B.6 Coverage** | Read-only queries for missing periods and unchecked documents | The evidence the ledger will lack is listed |
-
-### Capture a layout
-
-Run this locally from the repository root, once for each sample:
-
-```shell
-python tools/layout_capture.py funds_ledger path/to/statement.pdf
-python tools/layout_capture.py coin path/to/saved_email.html
-```
-
-The families are `funds_ledger`, `contract_note`, `coin` and `cas`. For encrypted
-PDFs, set `STATEMENT_PASSWORDS` to the Email Reader JSON. The result is saved in
-the Git-ignored `tmp/layouts/` folder.
-
-The tool masks letters as X and digits as 9, including free text, data cells
-and repeated headers. It prints fixed labels only for a complete first row in
-the [reviewed list](../../tools/layout_allowlist.txt). For HTML, that row must
-use header cells. Empty cells, positions, punctuation and lengths remain
-visible. A PDF table has no guaranteed distinction between a heading and data.
-The initial list contains synthetic examples only.
-
-**Review each result before sharing it.** Check every visible label and the
-surrounding structure. Keep uncertain text masked. If a row needs labels,
-review the entire ordered list of generic headings before adding it. Never
-add a value, fund name or identifier. Share only reviewed layouts.
 
 ### Evidence needed before a reader
 
@@ -208,7 +183,6 @@ Each step needs separate approval.
    with rules are archived.
 4. Scan one label for a short date range and account for every document.
 5. Backfill the complete history. After that, process only new messages.
-6. Delete the layout capture tool, its list and its tests.
 
 ## Financial rules
 

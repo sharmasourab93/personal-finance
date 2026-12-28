@@ -34,8 +34,7 @@ and documentation disagree, trust the code and report the mismatch.
 | `personal_finance/data-auto-deploy/` | Migration runner and ordered SQL |
 | `infra/cfn/`, `infra/params/` | CloudFormation templates and their parameters |
 | `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
-| `tools/` | Local tools that are not deployed |
-| `tests/` | One folder for each area: `book_keeper`, `email_reader`, `data_auto_deploy` and `tools` |
+| `tests/` | One folder for each area: `book_keeper`, `email_reader` and `data_auto_deploy` |
 
 These are not implemented: scheduled discovery, `sql/ledger/`, `sql/analytics/`
 and `book_keeper/receipt_readers/`. Do not describe them as working.
@@ -53,7 +52,6 @@ python -m pytest
 python -m pytest tests/email_reader
 python -m pytest tests/book_keeper
 python -m pytest tests/data_auto_deploy
-python -m pytest tests/tools
 ```
 
 If `test_migration_safety.py` is skipped, `pglast` is missing and the migration

@@ -16,10 +16,6 @@ by merged pull request, newest first. Dates are merge dates.
   current layout and the 17-column layout used until June 2026, including rows
   and digits that ordinary table extraction loses. Pending obligations stay in statement metadata. Continuity can
   check the first movement against the preceding week's last balance.
-- A local layout capture tool, `tools/layout_capture.py`. It describes the
-  tables and text of a PDF or saved HTML email, with letters and digits masked
-  except for complete, reviewed first header rows. Free text and data cells
-  stay masked even when they contain heading words.
 - A standalone, local PostgreSQL 16 test for the draft document identity
   migration, covering legacy compatibility, replay, conflicts and rollback.
 
@@ -38,18 +34,21 @@ by merged pull request, newest first. Dates are merge dates.
 - Other PDFs under a label with rules are stored in an `unsupported/` folder in
   the label's investments path. BookKeeper acknowledges them without reading.
 - Draft migrations 0016 to 0018 for trades, charges and assets.
-- A Coin table exporter, versioned reader, order writer and bounded replay
-  tool. It reads the current allotment and redemption layouts, and the
+- A Coin table exporter, versioned reader, and order writer.
+  It reads the current allotment and redemption layouts, and the
   seven-column redemption of 2025. Draft migration 0015 follows 0014.
-- Read-only investment coverage queries, a synthetic PDF benchmark and a
-  PostgreSQL writer job in the test workflow.
+- Read-only investment coverage queries and a PostgreSQL writer job in the test workflow.
 
 #### Changed
 
 - The investments proposal now covers four document families, in six slices.
+- PDF discovery paces its Gmail requests, waits when Gmail limits them and does
+  not read registered messages again, so an interrupted scan can be resumed.
 
 #### Fixed
 
+- The funds ledger reader accepts real weeks without movements, which do not
+  print the broker's name.
 - The Email Reader can unlock a PDF whose signature value cannot be decoded. It
   leaves out that value only. Other unreadable content is still refused.
 - The data model wrongly said that a corrected statement with a reused filename

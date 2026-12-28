@@ -173,15 +173,6 @@ names the Coin label. Do not scan it before both Lambdas are deployed.
 Its configured S3 parent must be the watched statements root so the exporter
 can append the investments folder and local receipt month.
 
-The [replay tool](../../tools/replay_coin.py) previews one connection, label,
-family and inclusive local date range. It expects REPLAY_TABLE,
-REPLAY_CONNECTION and REPLAY_LABEL. Applying also requires REPLAY_QUEUE,
-the enabled route and explicit live authorization. The default is read-only
-and still needs AWS approval. Conditional writes protect completed rows,
-reserved exports and changed registrations. An interrupted send leaves
-REPLAY_PENDING, which a repeat of the same scope can dispatch. No label
-checkpoints are changed.
-
 ### 2B.5 CDSL CAS
 
 All 34 files from March 2024 to October 2026 pass. CDSL issued April 2024 and

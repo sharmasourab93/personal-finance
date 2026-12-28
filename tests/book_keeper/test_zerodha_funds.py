@@ -203,3 +203,28 @@ def test_default_service_from_pdf_bytes(tmp_path, active):
     grouped = extract_transactions([str(path)])
     assert list(grouped) == [reader.reader_key]
     assert len(grouped[reader.reader_key]) == (2 if active else 0)
+
+
+@pytest.mark.parametrize(
+    ("changes", "accepted"),
+    [
+        ({"account": "AB1234"}, True),
+        # Another broker can use the same form, so its client code is refused.
+        ({"account": "A1234567"}, False),
+        ({"account": "AB1234", "cash": [funds_row(text="Broker")]}, False),
+    ],
+)
+def test_quiet_week_that_does_not_name_the_broker(tmp_path, changes, accepted):
+    """Real weeks name the broker only inside the rows of movements."""
+    from book_keeper.statement_readers.api import extract_transactions
+    from book_keeper.statement_readers.exceptions import (
+        UnsupportedStatementError,
+    )
+
+    path = tmp_path / "week.pdf"
+    path.write_bytes(_draw_week(funds_context(heading="Client", **changes)))
+    if accepted:
+        assert extract_transactions([str(path)]) == {reader.reader_key: []}
+    else:
+        with pytest.raises(UnsupportedStatementError):
+            extract_transactions([str(path)])

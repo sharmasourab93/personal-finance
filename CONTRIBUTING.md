@@ -66,10 +66,6 @@ It uses a private Unix socket and accepts no connection string. It stops
 the server on exit. This tests PostgreSQL behaviour only. The Aurora Data
 API and deployment permissions still need separate verification.
 
-For a local workload measurement without private PDFs, run
-`python tools/benchmark_investment_pdf.py --pages 43`. See the
-[validation notes](docs/proposals/investment-validation.md) for its limits.
-
 ### On GitHub
 
 The [test workflow](.github/workflows/personal-finance-unittests.yml) uses no AWS

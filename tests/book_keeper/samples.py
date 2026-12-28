@@ -147,7 +147,13 @@ def sbi_card_context(
 
 
 def funds_context(
-    cash=None, pending=None, *, start="2026-09-07", end="2026-09-12"
+    cash=None,
+    pending=None,
+    *,
+    start="2026-09-07",
+    end="2026-09-12",
+    heading="Zerodha Broking",
+    account="TEST01",
 ):
     """Build both ruled tables with independent synthetic headings."""
     header = (
@@ -155,8 +161,8 @@ def funds_context(
         "Segment Type|Settlement No|Bill/Chq No.|Transaction Type|"
         "Particulars/Narration|Voucher No.|Debit (Rs)|Credit (Rs.)|Balance (Rs.)"
     ).split("|")
-    title = f"""Zerodha Broking
-UCC: TEST01
+    title = f"""{heading}
+UCC: {account}
 From Date: {start}
 To Date: {end}
 Statement of Accounts of Funds for the period from {start} to {end}:

@@ -80,9 +80,9 @@ The GitHub Actions job has not run.
 
 ## 2B.1 Capture and PDF unlocking
 
-The [capture tool](../../tools/layout_capture.py) handles local PDF and HTML
+A local capture tool, since removed, handled PDF and HTML
 inputs. It masks free text and data cells and permits complete reviewed header
-rows from the [allowlist](../../tools/layout_allowlist.txt). Output goes to
+rows from an allowlist. Output goes to
 ignored local storage. Synthetic tests cover identifying text, numeric data,
 metadata, blank cells and failure output. Treat even masked layouts as private
 until reviewed because geometry and token lengths remain visible.
@@ -178,10 +178,7 @@ layouts still require review.
 
 The synthetic end-to-end test exercised the investment email path and order
 storage. The existing notification format remains separate. `COIN_LABELS`
-names the Coin label. The [targeted replay tool](../../tools/replay_coin.py) is scoped to
-a connection, label, family and date range. It protects completed records,
-reserved exports and checkpoints. Even preview requires AWS access, so no
-live command was run.
+names the Coin label.
 
 ## 2B.5 CDSL Consolidated Account Statement
 
