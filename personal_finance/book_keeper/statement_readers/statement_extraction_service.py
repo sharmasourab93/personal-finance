@@ -57,7 +57,7 @@ class StatementExtractionService:
         for location in locations:
             result = self._extract_statement(location)
             grouped_transactions[result.reader_key].extend(
-                transaction.to_dict() for transaction in result.transactions
+                result.to_grouped_dict()[result.reader_key]
             )
 
         return dict(grouped_transactions)
@@ -88,7 +88,7 @@ class StatementExtractionService:
             result = self._reader_registry.resolve(context).read(context)
             self._validate_result(
                 result.reader_key,
-                result.transactions,
+                result.transactions or result.trades or result.assets,
                 validated_empty=result.metadata.get("validated_empty") is True,
             )
         return replace(

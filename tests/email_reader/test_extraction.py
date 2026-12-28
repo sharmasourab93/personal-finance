@@ -4,7 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
-
 from email_reader.core.contracts import (
     DocumentStorage,
     EmailReader,
@@ -599,3 +598,359 @@ def test_notification_requires_consistent_registration_metadata(
 
     assert result.error_code == "invalid_notification_registration"
     assert ports.storage.mock_calls == []
+
+
+def test_opted_in_pdf_selection(ports, extraction, monkeypatch, caplog):
+    import re
+    from dataclasses import replace
+
+    from email_reader.core.attachment_selection import (
+        PDF_RULES,
+        AttachmentRule,
+    )
+
+    rules = tuple(
+        AttachmentRule(
+            "example.invalid",
+            re.compile("synthetic"),
+            re.compile(pattern),
+            action,
+        )
+        for pattern, action in [
+            (r"active.*", "PROCESS"),
+            (r"omit.*", "EXCLUDE"),
+        ]
+    )
+    monkeypatch.setitem(PDF_RULES, _LABEL, rules)
+    ports.repository.load.return_value = replace(
+        ports.repository.load.return_value,
+        sender="test" + chr(64) + "example.invalid",
+        subject="synthetic",
+        processing_type="PDF",
+    )
+    parts = tuple(
+        EmailAttachment(str(i), name + ".pdf", "application/pdf")
+        for i, name in enumerate(["active1", "omit", "other", "active2"])
+    )
+    ports.reader.read_message.return_value = EmailMessage(
+        _IDENTITY["message_id"], parts
+    )
+    ports.settings.get_settings.return_value = StatementSettings(
+        "test", "root/statements/investments/"
+    )
+    ports.pdf.unlock_pdf.side_effect = [
+        PdfProcessingError("invalid_pdf"),
+        b"ok",
+        b"ok",
+    ]
+    result = extraction.run(**_IDENTITY)
+    assert result.status == "FAILED"
+    assert [o["action"] for o in result.attachment_outcomes] == [
+        "FAILED",
+        "EXCLUDE",
+        "ARCHIVE",
+        "PROCESS",
+    ]
+    assert (
+        result.documents[-1]["key"]
+        == "root/statements/investments/active2.pdf"
+    )
+    assert (
+        result.documents[0]["key"]
+        == "root/statements/investments/unsupported/other.pdf"
+    )
+    assert "private-" not in caplog.text
+    assert "other.pdf" not in caplog.text
+
+
+def test_coin_reservation_and_masked_logging(
+    ports, extraction, monkeypatch, caplog
+):
+    from dataclasses import replace
+
+    from email_reader import email_extraction
+    from email_reader.core.models import EmailBodyPart
+
+    monkeypatch.setattr(email_extraction, "COIN_LABELS", {_LABEL})
+    ports.repository.load.return_value = replace(
+        ports.repository.load.return_value,
+        processing_type="NOTIFICATION",
+        thread_id="test",
+        received_at_utc="2025-12-31T23:45:00Z",
+        received_at_local="2026-01-01T05:15:00+05:30",
+    )
+    ports.settings.get_settings.return_value = StatementSettings(
+        None, "root/statements"
+    )
+    html = "<p>private-value</p><h1>Allotment success</h1><table><tr><th>Fund</th><th>Amount</th></tr><tr><td>A<br>B</td><td></td></tr></table>"
+    content = EmailContent(
+        "test" + chr(64) + "qmailer.zerodha.net",
+        "",
+        "Coin by Zerodha - Allotment report - 01-01-2026",
+        "",
+        (EmailBodyPart("text/html", html),),
+    )
+    ports.reader.read_message.return_value = EmailMessage(
+        _IDENTITY["message_id"], (), content
+    )
+    result = extraction.run(**_IDENTITY)
+    assert result.status == "COMPLETED"
+    exported, target = ports.storage.put_metadata.call_args.args
+    assert target["key"].startswith("root/statements/investments/2026/Jan/")
+    assert exported["rows"] == [["A\nB", ""]]
+    assert "private-value" not in str(exported) + caplog.text
+    old = ports.repository.reserve_mail_export.call_args.args[1]
+    ports.repository.load.return_value = replace(
+        ports.repository.load.return_value, mail_export=old
+    )
+    assert extraction.run(**_IDENTITY).status == "COMPLETED"
+    assert ports.repository.reserve_mail_export.call_count == 1
+    assert ports.storage.put_metadata.call_args.args == (exported, target)
+    ports.reader.read_message.return_value = EmailMessage(
+        _IDENTITY["message_id"], (), replace(content, subject="unrelated")
+    )
+    ports.repository.load.return_value = replace(
+        ports.repository.load.return_value, mail_export=None
+    )
+    assert extraction.run(**_IDENTITY).status == "EXCLUDED"
+
+
+def test_redemption_nested_tables_and_unrecognized_rows():
+    from email_reader.core.models import EmailBodyPart
+    from email_reader.file_processor.coin import export_table
+
+    header = [
+        "Fund",
+        "Settl. type*",
+        "Units",
+        "Nav",
+        "Amount",
+        "Exit Load",
+        "STT",
+    ]
+    table = (
+        "<table><tr>"
+        + "".join("<th>" + field + "</th>" for field in header)
+        + "</tr><tr>"
+        + "<td></td>" * 7
+        + "</tr></table>"
+    )
+    processed = (
+        "<p>Your mutual fund redemption has been\n processed successfully.</p>"
+    )
+    wrapper = (
+        "<table><tr><td>"
+        + table
+        + "</td><td><table><tr><td>frame</td></tr></table></td></tr></table>"
+    )
+    wrapper, table = processed + wrapper, processed + table
+
+    def parse(html):
+        return export_table(
+            EmailContent(
+                "test" + chr(64) + "mailer.zerodha.com",
+                "",
+                # This sender prints two spaces before the date.
+                "Coin by Zerodha - Redemption report -  01-01-2026",
+                "",
+                (EmailBodyPart("text/html", html),),
+            )
+        )
+
+    assert parse(wrapper)["rows"] == [[""] * 7]
+    for bad in [
+        table + table,
+        table.replace("STT", "Unknown"),
+        table.replace("<td></td>", "", 1),
+        table.replace("<td>", "<td colspan='2'>", 1),
+        table[:-9],
+        table.replace(processed, ""),
+        "<h1>Redemption failed</h1>" + table,
+    ]:
+        with pytest.raises(EmailReaderError):
+            parse(bad)
+
+
+def test_weekly_funds_requires_all_three_signals(monkeypatch):
+    from dataclasses import replace
+
+    from email_reader.core.attachment_selection import (
+        PDF_RULES,
+        WEEKLY_FUNDS,
+        select,
+    )
+
+    registration = ExtractionRegistration(
+        "test",
+        _LABEL,
+        None,
+        sender="test" + chr(64) + "reportsmailer.zerodha.net",
+        subject="Weekly Account Statement for SAMPLE 2026-01-05 - 2026-01-10",
+    )
+    monkeypatch.setitem(PDF_RULES, _LABEL, (WEEKLY_FUNDS,))
+    assert select(registration, "SAMPLE-funds.pdf")[0] == "PROCESS"
+    assert select(registration, "SAMPLE-securities.pdf")[0] == "ARCHIVE"
+    assert (
+        select(replace(registration, subject="other"), "SAMPLE-funds.pdf")[0]
+        == "ARCHIVE"
+    )
+    assert (
+        select(replace(registration, sender=None), "SAMPLE-funds.pdf")[0]
+        == "ARCHIVE"
+    )
+    assert (
+        select(
+            replace(registration, sender=registration.sender + ".invalid"),
+            "SAMPLE-funds.pdf",
+        )[0]
+        == "ARCHIVE"
+    )
+
+
+@pytest.mark.parametrize(
+    ("rule", "domain", "subject", "filename"),
+    [
+        (
+            "CONTRACT_NOTE",
+            "reportsmailer.zerodha.net",
+            "Combined Equity Contract Note for SAMPLE - January 5, 2026",
+            "05-01-2026-contract-notes_SAMPLE.pdf",
+        ),
+        (
+            "CONTRACT_NOTE",
+            "reportsmailer.zerodha.net",
+            "Combined Equity Contract Note for SAMPLE - April 9, 2024",
+            "09-04-2024-contract-notes_SAMPLE.pdf",
+        ),
+        (
+            "WEEKLY_FUNDS_OLDER",
+            "reportsmailer.zerodha.net",
+            "Weekly Equity Statements for SAMPLE; "
+            "period: 2024/04/08 - 2024/04/13",
+            "weekly-account-statement_SAMPLE.pdf",
+        ),
+        (
+            "CDSL_CAS",
+            "cdslstatement.com",
+            "CDSL Consolidated Account Statement (CAS) across Mutual Funds "
+            "and Depositories for-JAN2026-123-1-1",
+            "JAN2026_AB12_TXN.pdf",
+        ),
+    ],
+)
+def test_statement_rules_need_sender_subject_and_filename(
+    monkeypatch, rule, domain, subject, filename
+):
+    from dataclasses import replace
+
+    from email_reader.core import attachment_selection as selection
+
+    # One label holds the weekly ledger, the contract notes and other mail.
+    rules = (selection.WEEKLY_FUNDS, getattr(selection, rule))
+    monkeypatch.setitem(selection.PDF_RULES, _LABEL, rules)
+    good = ExtractionRegistration(
+        "test",
+        _LABEL,
+        None,
+        sender="test" + chr(64) + domain,
+        subject=subject,
+    )
+    assert selection.select(good, filename)[0] == "PROCESS"
+    for changed, name in (
+        (good, "margin-statement_SAMPLE.pdf"),
+        (good, "weekly-securities-statement_SAMPLE.pdf"),
+        (good, filename + ".exe"),
+        (replace(good, subject="Daily Margin Statement for SAMPLE"), filename),
+        (replace(good, sender="test" + chr(64) + "cdslindia.co.in"), filename),
+        (replace(good, sender=good.sender + ".invalid"), filename),
+    ):
+        assert selection.select(changed, name)[0] == "ARCHIVE"
+
+
+def test_each_investment_label_uses_its_own_rules():
+    from email_reader.core import attachment_selection as selection
+    from email_reader.email_discovery import _is_eligible
+    from email_reader.file_processor.coin import COIN_LABELS
+
+    assert selection.PDF_RULES == {
+        "Market/Brokers/Zerodha/Statements": (
+            selection.WEEKLY_FUNDS,
+            selection.WEEKLY_FUNDS_OLDER,
+            selection.CONTRACT_NOTE,
+        ),
+        "Market/Brokers/CDSL": (selection.CDSL_CAS,),
+    }
+    assert COIN_LABELS == {"Market/Brokers/Zerodha/Alerts"}
+
+    # Discovery scans the Coin label once its row enables notifications.
+    row = {"Label_Name": "Market/Brokers/Zerodha/Alerts"}
+    row |= {"is_email_notif": True, "is_pdf": False}
+    assert _is_eligible(row, has_attachment=False)
+
+
+def test_the_cdsl_label_separates_statements_from_other_pdfs():
+    from email_reader.core.attachment_selection import select
+
+    registration = ExtractionRegistration(
+        "test",
+        "Market/Brokers/CDSL",
+        None,
+        sender="test" + chr(64) + "cdslstatement.com",
+        subject="CDSL Consolidated Account Statement (CAS) across Mutual "
+        "Funds and Depositories for-JAN2026-123-1-1",
+    )
+    assert select(registration, "JAN2026_AB12_TXN.pdf")[0] == "PROCESS"
+    assert select(registration, "newsletter.pdf")[0] == "ARCHIVE"
+
+
+def test_legacy_row_does_not_bypass_coin_policy(
+    ports, extraction, monkeypatch
+):
+    from email_reader import email_extraction
+
+    monkeypatch.setattr(email_extraction, "COIN_LABELS", {_LABEL})
+    ports.reader.read_message.return_value = EmailMessage(
+        _IDENTITY["message_id"], ()
+    )
+    result = extraction.run(**_IDENTITY)
+    assert result.status == "FAILED"
+    assert result.error_code == "processing_type_mismatch"
+    ports.storage.put_metadata.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        None,
+        "root/statements/bank",
+        "root/archive/investments",
+        "root/statements/investments/unsupported",
+    ],
+)
+def test_no_export_outside_the_investments_path(
+    ports, extraction, monkeypatch, prefix
+):
+    import re
+    from dataclasses import replace
+
+    from email_reader.core.attachment_selection import (
+        PDF_RULES,
+        AttachmentRule,
+    )
+
+    rule = AttachmentRule(
+        "example.invalid", re.compile("test"), re.compile(".*"), "PROCESS"
+    )
+    monkeypatch.setitem(PDF_RULES, _LABEL, (rule, rule))
+    ports.repository.load.return_value = replace(
+        ports.repository.load.return_value,
+        sender="test" + chr(64) + "example.invalid",
+        subject="test",
+        processing_type="PDF",
+    )
+    ports.settings.get_settings.return_value = StatementSettings(None, prefix)
+    result = extraction.run(**_IDENTITY)
+    assert result.status == "FAILED"
+    assert result.error_code == "invalid_statement_s3_prefix"
+    ports.reader.read_attachment.assert_not_called()
+    ports.storage.put_pdf.assert_not_called()

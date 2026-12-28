@@ -34,11 +34,14 @@ class BankStatementBuilder:
         institution: str,
         account_identifier: str | None,
         period: tuple[date, date] | None = None,
+        *,
+        source_type: str = "bank_account",
     ) -> None:
         """Create an accumulator for one account and optional statement period."""
 
         self._context = context
         self._reader_key = reader_key
+        self._source_type = source_type
         self._institution = institution
         self._account_identifier = account_identifier
         self._period = period
@@ -65,6 +68,8 @@ class BankStatementBuilder:
         page_number: int,
         reference_number: str | None = None,
         value_date: date | None = None,
+        *,
+        raw_fields: dict[str, str | None] | None = None,
     ) -> None:
         """Validate and normalize one bank row without deduplicating repeats."""
 
@@ -98,7 +103,7 @@ class BankStatementBuilder:
         self._transactions.append(
             FinancialTransaction(
                 source_uri=self._context.statement_input.source_uri,
-                source_type="bank_account",
+                source_type=self._source_type,
                 institution=self._institution,
                 institution_key=self._reader_key,
                 account_identifier=self._account_identifier,
@@ -110,6 +115,11 @@ class BankStatementBuilder:
                 signed_amount=signed_amount(amount, direction),
                 reference_number=reference_number,
                 metadata={
+                    **(
+                        {"reported_fields": dict(raw_fields)}
+                        if raw_fields
+                        else {}
+                    ),
                     "page_number": page_number,
                     "balance": str(balance),
                     **(
@@ -185,7 +195,7 @@ class BankStatementBuilder:
         return StatementResult(
             reader_key=self._reader_key,
             institution=self._institution,
-            source_type="bank_account",
+            source_type=self._source_type,
             source_uri=self._context.statement_input.source_uri,
             account_identifier=self._account_identifier,
             transactions=self._transactions,

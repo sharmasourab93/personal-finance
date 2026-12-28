@@ -72,6 +72,11 @@ class MigrationSafetyTests(TestCase):
             "0011_index_transaction_notifications.sql",
             "0012_grant_transaction_notifications.sql",
             "0013_limit_statement_summary_to_statements.sql",
+            "0014_add_document_key.sql",
+            "0015_add_investment_email.sql",
+            "0016_create_trade_source_tracker.sql",
+            "0017_create_charge_source_tracker.sql",
+            "0018_create_asset_source_tracker.sql",
         ):
             migration = root / "source" / name
             deploy.MigrationChecks()(

@@ -22,12 +22,14 @@ while IFS= read -r file; do
     personal_finance/data-auto-deploy/* | tests/data_auto_deploy/* | \
       .github/scripts/select-schema-files.py)
       areas+=(data_auto_deploy) ;;
+    tools/* | tests/tools/*)
+      areas+=(tools) ;;
     # Shared files and new folders test everything.
     personal_finance/* | tests/* | pyproject.toml | \
       .github/scripts/check-lambda-package.py | \
       .github/scripts/select-test-areas.sh | \
       .github/workflows/personal-finance-unittests.yml)
-      areas+=(book_keeper email_reader data_auto_deploy) ;;
+      areas+=(book_keeper email_reader data_auto_deploy tools) ;;
   esac
 done <<< "$files"
 

@@ -88,10 +88,30 @@ jobs:
           bash .github/scripts/build-email-reader-lambda.sh
           python -I -S .github/scripts/check-lambda-package.py email-reader
 
+  postgres:
+    name: PostgreSQL 16 writer integration
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.areas), 'book_keeper') || contains(fromJSON(needs.select.outputs.areas), 'data_auto_deploy')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install test dependencies
+        run: |
+          test -x /usr/lib/postgresql/16/bin/initdb
+          python -m pip install -e . "psycopg[binary]>=3.3,<4"
+      - name: Run synthetic writer checks on a private Unix socket
+        run: PATH="/usr/lib/postgresql/16/bin:$PATH" python tests/data_auto_deploy/postgres_identity.py
+
   # Require only this check in the branch rule. It always reports a result.
   tests-passed:
     name: tests-passed
-    needs: [select, tests]
+    needs: [select, tests, postgres]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

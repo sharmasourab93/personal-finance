@@ -59,6 +59,15 @@ def notification_records(body: object) -> list[object]:
     return records
 
 
+def is_archived(revision: StatementRevision) -> bool:
+    """Recognize files that the Email Reader stored without a reader for them."""
+    folders = revision.key.split("/")[:-1]
+    return (
+        folders[1:3] == ["statements", "investments"]
+        and "unsupported" in folders[3:]
+    )
+
+
 def statement_revision(record: object) -> StatementRevision:
     """Validate one document independently from its siblings."""
     if not isinstance(record, dict) or record.get("eventSource") != "aws:s3":

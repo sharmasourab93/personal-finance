@@ -12,7 +12,6 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import boto3
-
 from aws_mocks import aws_client
 from book_keeper.database_writer.aurora_client import AuroraClient
 from book_keeper.recover import RecoveryBlocked, Target, main, recover
@@ -96,6 +95,14 @@ class RecoveryTests(TestCase):
         if sql.startswith("SET TRANSACTION"):
             self.assertIn("READ ONLY", sql)
             return {}
+        if sql.startswith("SELECT to_regclass"):
+            return record(
+                getattr(self, "investment_table", False), False, False, False
+            )
+        if sql.startswith(
+            "SELECT EXISTS (SELECT 1 FROM source.investment_source_tracker"
+        ):
+            return record(True)
         if "current_setting" in sql:
             return record(*self.lookup)
         if "WHERE transaction_hash IN" in sql:
@@ -156,6 +163,14 @@ class RecoveryTests(TestCase):
             )
         self.api.rollback_transaction.assert_called_once()
         self.api.commit_transaction.assert_not_called()
+
+    def test_investment_rows_block_recovery_before_read(self):
+        self.investment_table = True
+        with self.assertRaisesRegex(
+            RecoveryBlocked, "investment_rows_present"
+        ):
+            self.run_target()
+        self.reader.extract_statement.assert_not_called()
 
     def test_wrong_state_or_unsafe_source_stops_before_read(self):
         for index, value in [

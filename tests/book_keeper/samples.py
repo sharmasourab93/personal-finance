@@ -144,3 +144,49 @@ def sbi_card_context(
     page.find_tables.return_value = [table]
     page.crop.return_value = page_for(table_text)
     return context_of(page, source_uri=source_uri)
+
+
+def funds_context(
+    cash=None, pending=None, *, start="2026-09-07", end="2026-09-12"
+):
+    """Build both ruled tables with independent synthetic headings."""
+    header = (
+        "Transaction Date|Settlement Date|Clearing\nCorporation/Clearing Member|"
+        "Segment Type|Settlement No|Bill/Chq No.|Transaction Type|"
+        "Particulars/Narration|Voucher No.|Debit (Rs)|Credit (Rs.)|Balance (Rs.)"
+    ).split("|")
+    title = f"""Zerodha Broking
+UCC: TEST01
+From Date: {start}
+To Date: {end}
+Statement of Accounts of Funds for the period from {start} to {end}:
+Statement of Account reflecting clear balance as on the last date of statement:
+Pending Obligations/Uncleared Cheques as on {end}:"""
+    if cash is None:
+        cash = [["NA"] * 11 + ["100.00"]]
+    if pending is None:
+        pending = [["NA"] * 12]
+    return context_for(title, [[header, *cash], [list(header), *pending]])
+
+
+def funds_row(
+    day="2026-09-10",
+    debit="10.00",
+    credit="0.00",
+    balance="90.00",
+    text="Synthetic movement",
+):
+    return [
+        day,
+        "",
+        "Member",
+        "Segment",
+        "",
+        "Bill",
+        "Type",
+        text,
+        "V1",
+        debit,
+        credit,
+        balance,
+    ]

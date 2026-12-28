@@ -5,8 +5,15 @@ from unittest.mock import Mock
 
 import pytest
 from pypdf import PageObject, PdfReader, PdfWriter
-from pypdf.errors import PdfReadError
-from pypdf.generic import DecodedStreamObject
+from pypdf.errors import PdfReadError, PdfStreamError
+from pypdf.generic import (
+    ArrayObject,
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+    TextStringObject,
+)
 from pypdf.xmp import XmpInformation
 
 from email_reader.core.errors import PdfProcessingError
@@ -327,3 +334,94 @@ def test_unreadable_encryption_flag_is_sanitized(
     assert caught.value.code == "invalid_pdf"
     assert "PDF encryption check failed" in caplog.text
     assert _PARSER_SECRET not in str(caught.value) + caplog.text
+
+
+def signed_pdf():
+    """Print a page with a signature, a text field and a link."""
+    with PdfWriter() as writer:
+        page = writer.add_blank_page(width=200, height=300)
+        value = DictionaryObject({NameObject("/Type"): NameObject("/Sig")})
+        annotations = [
+            ("/Widget", "/Sig", value),
+            ("/Widget", "/Tx", TextStringObject("kept value")),
+            ("/Link", None, None),
+        ]
+        page[NameObject("/Annots")] = ArrayObject(
+            writer._add_object(
+                DictionaryObject(
+                    {
+                        NameObject("/Type"): NameObject("/Annot"),
+                        NameObject("/Subtype"): NameObject(subtype),
+                        NameObject("/Rect"): ArrayObject(
+                            map(NumberObject, (0, 0, 10, 10))
+                        ),
+                    }
+                    | ({NameObject("/FT"): NameObject(field)} if field else {})
+                    | (
+                        {NameObject("/V"): writer._add_object(item)}
+                        if item is not None
+                        else {}
+                    )
+                )
+            )
+            for subtype, field, item in annotations
+        )
+        output = BytesIO()
+        writer.write(output)
+        return output.getvalue()
+
+
+def annotations_after_rewrite(processor, monkeypatch, unreadable):
+    """Rewrite the sample while reads of one field type's value fail."""
+    original = DictionaryObject.__getitem__
+
+    def read(self, key):
+        if (
+            key == "/V"
+            and dict.get(self, "/FT") == unreadable
+            and dict.__contains__(self, "/V")
+        ):
+            raise PdfStreamError("unreadable value")
+        return original(self, key)
+
+    reader = PdfReader(BytesIO(signed_pdf()), strict=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(DictionaryObject, "__getitem__", read)
+        for page in reader.pages:
+            processor._skip_unreadable_signature_value(page)
+    output = processor._rewrite_unencrypted(reader)
+    page = PdfReader(BytesIO(output), strict=True).pages[0]
+    return [item.get_object() for item in page["/Annots"]]
+
+
+def test_a_readable_signature_value_is_kept(processor, monkeypatch):
+    signature, field, link = annotations_after_rewrite(
+        processor, monkeypatch, None
+    )
+    assert signature["/V"]["/Type"] == "/Sig"
+    assert field["/V"] == "kept value"
+    assert link["/Subtype"] == "/Link"
+
+
+def test_only_an_unreadable_signature_value_is_removed(processor, monkeypatch):
+    signature, field, link = annotations_after_rewrite(
+        processor, monkeypatch, "/Sig"
+    )
+    assert "/V" not in signature
+    assert (signature["/Subtype"], signature["/FT"]) == ("/Widget", "/Sig")
+    assert field["/V"] == "kept value"
+    assert link["/Subtype"] == "/Link"
+
+
+def test_another_unreadable_field_value_is_left_to_the_strict_copy(
+    processor, monkeypatch
+):
+    _, field, _ = annotations_after_rewrite(processor, monkeypatch, "/Tx")
+    assert field["/V"] == "kept value"
+
+
+def test_a_page_without_annotations_is_unchanged(processor, make_pdf):
+    page = PdfReader(BytesIO(make_pdf(pages=1))).pages[0]
+    before = dict(page)
+    processor._skip_unreadable_signature_value(page)
+    assert dict(page) == before

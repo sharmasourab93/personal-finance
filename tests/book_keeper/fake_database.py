@@ -5,7 +5,7 @@ Tests can then check the saved state instead of the order of calls.
 
 It cannot prove that the SQL is valid. It rejects unknown statements, missing
 parameters and claim updates that lost their ownership or lease checks. The
-duplicate rules below follow migration 0008 and must change with it. Alerts
+duplicate rules below follow migration 0014 and must change with it. Alerts
 follow migrations 0009 and 0010.
 """
 
@@ -18,7 +18,6 @@ from decimal import Decimal
 from unittest.mock import Mock, patch
 
 import boto3
-
 from book_keeper.database_writer.aurora_client import AuroraClient
 
 _OWNED = (
@@ -81,6 +80,10 @@ _OPERATIONS = (
         (*_OWNED, "document_type = 'NOTIFICATION'"),
     ),
     ("SELECT source.prepare_statement(", "prepare_statement", ()),
+    ("INSERT INTO source.trade_source_tracker", "insert_investment", ()),
+    ("INSERT INTO source.charge_source_tracker", "insert_investment", ()),
+    ("INSERT INTO source.asset_source_tracker", "insert_investment", ()),
+    ("INSERT INTO source.investment_source_tracker", "insert_orders", ()),
     ("INSERT INTO source.source_tracker", "insert_rows", ()),
     (
         "UPDATE source.bookkeeper_tracker SET institution_code",
@@ -95,6 +98,8 @@ _OPERATIONS = (
 )
 _TRANSACTIONAL = {
     "prepare_statement",
+    "insert_orders",
+    "insert_investment",
     "insert_rows",
     "complete_statement",
     "lock_notification",
@@ -124,6 +129,8 @@ class FakeDatabase:
         self.messages = {}
         self.statements = {}
         self.rows = []
+        self.orders = []
+        self.investments = []
         self.notifications = {}
         self.calls = Counter()
         self.commits = 0
@@ -178,6 +185,8 @@ class FakeDatabase:
             self.statements,
             self.rows,
             self.notifications,
+            self.orders,
+            self.investments,
         ) = self._snapshot
         self._finish(transactionId)
         self.rollbacks += 1
@@ -220,6 +229,7 @@ class FakeDatabase:
             return response
         if operation in {
             "insert_rows",
+            "insert_investment",
             "insert_notification",
             "compare_notification",
         }:
@@ -240,7 +250,14 @@ class FakeDatabase:
         raise AssertionError(f"Unexpected SQL: {sql[:80]}")
 
     def _state(self):
-        return self.messages, self.statements, self.rows, self.notifications
+        return (
+            self.messages,
+            self.statements,
+            self.rows,
+            self.notifications,
+            self.orders,
+            self.investments,
+        )
 
     def _finish(self, transaction):
         assert transaction == self._transaction, "Wrong transaction"
@@ -340,7 +357,14 @@ class FakeDatabase:
         return None
 
     def _prepare_statement(
-        self, *, statement_uuid, token, fingerprint, pdf, metadata
+        self,
+        *,
+        statement_uuid,
+        token,
+        fingerprint,
+        pdf,
+        metadata,
+        document_key=None,
     ):
         candidate = self._owned(statement_uuid, token)
         if candidate is None:
@@ -357,16 +381,28 @@ class FakeDatabase:
                 continue
             if original["location"][0] != bucket:
                 continue
-            same_name = _file_name(original["location"][1]) == name
+            # A document key takes the place of the filename.
+            if document_key is not None:
+                same_identity = same("document_key", document_key)
+            else:
+                same_identity = (
+                    original.get("document_key") is None
+                    and _file_name(original["location"][1]) == name
+                )
             if (
-                same_name
+                same_identity
                 or same("fingerprint", fingerprint)
                 or same("pdf", pdf)
             ):
-                matches.append((not same_name, original_id))
+                matches.append((not same_identity, original_id))
 
-        candidate |= {"fingerprint": fingerprint, "pdf": pdf}
+        identities = {
+            "fingerprint": fingerprint,
+            "pdf": pdf,
+            "document_key": document_key,
+        }
         if not matches:
+            candidate |= identities
             return _text("INSERT")
         _, original_id = min(matches)
         original = self.statements[original_id]
@@ -375,13 +411,35 @@ class FakeDatabase:
             and original["metadata"] == json.loads(metadata)
         ):
             return _text("CONFLICT")
-        candidate |= {
+        candidate |= identities | {
             "status": "DUPLICATE",
             "duplicate_of": original_id,
             "token": None,
             "leased": False,
         }
         return _text("DUPLICATE")
+
+    def _insert_investment(self, sql, *, statement_uuid, rows):
+        owner = self.statements[statement_uuid]
+        assert owner["document_type"] == "STATEMENT" and owner["leased"]
+        assert owner["status"] == "IN_PROGRESS" and owner["document_key"]
+        values = json.loads(rows)
+        table = sql.split()[2]
+        self.investments.extend(
+            dict(row, table=table, statement_uuid=statement_uuid)
+            for row in values
+        )
+        return _updated(len(values))
+
+    def _insert_orders(self, *, statement_uuid, rows):
+        owner = self.statements[statement_uuid]
+        assert owner["document_type"] == "INVESTMENT_EMAIL" and owner["leased"]
+        assert owner["status"] == "IN_PROGRESS" and owner["document_key"]
+        values = json.loads(rows)
+        self.orders.extend(
+            dict(row, statement_uuid=statement_uuid) for row in values
+        )
+        return _updated(len(values))
 
     def _insert_rows(self, sql, *, statement_uuid, rows):
         columns = set(

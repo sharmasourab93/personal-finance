@@ -6,9 +6,11 @@ service layer uses ``reader_key`` to group transactions in the final dictionary.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from book_keeper.investments.order import FundOrder
+from book_keeper.investments.records import Asset, Charge, Trade
 from book_keeper.statement_readers.models.financial_transaction import (
     FinancialTransaction,
 )
@@ -26,10 +28,29 @@ class StatementResult:
     transactions: list[FinancialTransaction]
     metadata: dict[str, Any] = field(default_factory=dict)
     pdf_sha256: str | None = None
+    # Set only by readers whose documents cannot be identified by filename.
+    document_key: str | None = None
+    orders: tuple[FundOrder, ...] = field(default=(), repr=False)
+
+    trades: tuple[Trade, ...] = field(default=(), repr=False)
+    charges: tuple[Charge, ...] = field(default=(), repr=False)
+    assets: tuple[Asset, ...] = field(default=(), repr=False)
 
     def to_grouped_dict(self) -> dict[str, list[dict[str, Any]]]:
         """Return this result using the API grouping contract."""
 
+        if self.trades or self.assets:
+            return {
+                self.reader_key: [
+                    {"record_type": kind, **asdict(record)}
+                    for kind, rows in (
+                        ("trade", self.trades),
+                        ("charge", self.charges),
+                        ("asset", self.assets),
+                    )
+                    for record in rows
+                ]
+            }
         return {
             self.reader_key: [
                 transaction.to_dict() for transaction in self.transactions

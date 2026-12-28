@@ -70,6 +70,8 @@ class ExtractionRegistration:
     thread_id: str | None = field(default=None, repr=False)
     received_at_utc: str | None = field(default=None, repr=False)
     received_at_local: str | None = field(default=None, repr=False)
+    sender: str | None = field(default=None, repr=False)
+    subject: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,9 @@ class ExtractionResult:
     has_attachment: bool | None = None
     # A fixed reason for a recognized message with no transaction to export.
     exclusion_reason: str | None = None
+    attachment_outcomes: tuple[dict[str, str], ...] = field(
+        default=(), repr=False
+    )
 
     @property
     def status(

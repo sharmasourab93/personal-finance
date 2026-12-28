@@ -8,13 +8,20 @@ from unittest.mock import Mock
 
 from book_keeper.book_keeper import BookKeeper, MessageProcessingError
 from book_keeper.database_writer import AuroraWriter
-from book_keeper.database_writer.serialization import statement_fingerprint
+from book_keeper.database_writer.serialization import (
+    result_fingerprint,
+    statement_fingerprint,
+)
 from book_keeper.ingestion_models import MessageReceipt
+from book_keeper.statement_readers.exceptions import StatementValidationError
 from book_keeper.statement_readers.readers.credit_cards import (
     FederalCreditCardReader,
 )
 from book_keeper.statement_readers.statement_extraction_service import (
     StatementExtractionService,
+)
+from book_keeper.statement_readers.utils.document_identity import (
+    document_key,
 )
 from tests.book_keeper.fake_database import FakeDatabase
 from tests.book_keeper.samples import SCAPIA, context_for, document
@@ -228,3 +235,87 @@ class StatementIdentityTests(TestCase):
         ):
             self.assertNotEqual(fingerprint, statement_fingerprint(rows))
         self.assertIsNone(statement_fingerprint([]))
+
+    def keyed(self, *identity, **changes):
+        """The same statement, identified by a document key."""
+        key = document_key("reader", "synthetic", *identity)
+        return replace(self.result, document_key=key, **changes)
+
+    def test_document_key_replaces_the_filename(self):
+        week = self.keyed("2026-01-05", "2026-01-10")
+        first, second = week.transactions
+        voucher = {**first.metadata, "voucher": "synthetic"}
+        corrected = [replace(first, metadata=voucher), second]
+        other_pdf = {"pdf_sha256": "b" * 64}
+        moved = [replace(row, source_uri="moved") for row in week.transactions]
+        for case, key, result, expected in (
+            (
+                "regenerated PDF",
+                "example-suffix.pdf",
+                replace(week, transactions=moved, **other_pdf),
+                "DUPLICATE",
+            ),
+            (
+                "corrected field, renamed",
+                "example-suffix.pdf",
+                replace(week, transactions=corrected, **other_pdf),
+                "FAILED",
+            ),
+            (
+                "corrected total only",
+                "example-suffix.pdf",
+                replace(week, metadata={"total": "1.00"}, **other_pdf),
+                "FAILED",
+            ),
+            (
+                "next week, same filename",
+                "other/example.pdf",
+                self.keyed("2026-01-12", "2026-01-17", **other_pdf),
+                "COMPLETED",
+            ),
+            (
+                "bank statement, same filename",
+                "other/example.pdf",
+                self.changed_result(),
+                "COMPLETED",
+            ),
+        ):
+            with self.subTest(case=case):
+                self.setUp()
+                self.deliver(document(), result=week)
+                try:
+                    self.deliver(
+                        document(key), message_id="next", result=result
+                    )
+                except MessageProcessingError as error:
+                    self.assertEqual(error.code, "statement_revision_conflict")
+                self.assertEqual(
+                    self.database.statuses(), ["COMPLETED", expected]
+                )
+
+    def test_weeks_without_transactions_stay_distinct(self):
+        empty = {"transactions": [], "metadata": {"validated_empty": True}}
+        weeks = [
+            self.keyed("week 1", **empty, pdf_sha256="1" * 64),
+            self.keyed("week 2", **empty, pdf_sha256="2" * 64),
+            self.keyed("week 2", **empty, pdf_sha256="3" * 64),
+        ]
+        for number, week in enumerate(weeks):
+            self.deliver(
+                document(f"{number}.pdf"), message_id=str(number), result=week
+            )
+        self.assertEqual(
+            self.database.statuses(), ["COMPLETED", "COMPLETED", "DUPLICATE"]
+        )
+
+    def test_statements_without_a_key_keep_their_fingerprint(self):
+        self.assertEqual(
+            result_fingerprint(self.result),
+            statement_fingerprint(self.result.transactions),
+        )
+
+    def test_incomplete_document_identity_is_rejected(self):
+        for parts in (("reader", "account"), ("reader", "", "week")):
+            with self.subTest(parts=parts):
+                with self.assertRaises(StatementValidationError):
+                    document_key(*parts)

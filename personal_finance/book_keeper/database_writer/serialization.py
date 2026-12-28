@@ -60,6 +60,39 @@ def source_batches(
     return batches
 
 
+def order_batches(result: StatementResult):
+    """Keep repeated orders and number positions across Data API requests."""
+    yield from record_batches(result.orders)
+
+
+def record_batches(records):
+    """Bound each request and assign a position independent of batch size."""
+    batch = []
+    size = 2
+    for index, order in enumerate(records, 1):
+        encoded = json.dumps(
+            {"source_row_locator": str(index), **asdict(order)},
+            default=_encode_exact_value,
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        )
+        length = len(encoded.encode())
+        if length + 2 > _MAX_BATCH_BYTES:
+            raise StatementValidationError("Order exceeds batch size")
+        if batch and (
+            len(batch) >= _MAX_BATCH_ROWS
+            or size + 1 + length > _MAX_BATCH_BYTES
+        ):
+            yield batch
+            batch = []
+            size = 2
+        size += length + int(bool(batch))
+        batch.append(encoded)
+    if batch:
+        yield batch
+
+
 def transaction_hash(row: FinancialTransaction) -> str:
     """The existing transaction fingerprint is intentionally non-unique."""
     amount = format(row.amount, "f")
@@ -101,6 +134,114 @@ def statement_fingerprint(rows: list[FinancialTransaction]) -> str | None:
         line = "|".join("" if v is None else str(v) for v in values)
         digest.update((line + "\n").encode("utf-8"))
     return digest.hexdigest()
+
+
+def result_fingerprint(result: StatementResult) -> str | None:
+    """Fingerprint a statement, covering every field if it has a key.
+
+    The original fingerprint ignores fields such as segment and voucher, and
+    is empty without rows. Stored statements depend on it, so only documents
+    with a key use this version. Only the file location is left out.
+    """
+    if (
+        result.trades
+        or result.charges
+        or result.assets
+        or result.source_type in {"contract_note", "cas"}
+    ):
+        contract = (
+            result.source_type == "contract_note"
+            and result.trades
+            and result.charges
+            and not result.assets
+        )
+        cas = (
+            result.source_type == "cas"
+            and result.assets
+            and not result.trades
+            and not result.charges
+        )
+        if (
+            not (contract or cas)
+            or result.transactions
+            or result.orders
+            or not result.document_key
+        ):
+            raise StatementValidationError("Invalid investment PDF result")
+        content = json.dumps(
+            [
+                "investment-pdf-v1",
+                result.document_key,
+                result.reader_key,
+                result.source_type,
+                result.account_identifier,
+                result.metadata,
+                *[
+                    [asdict(row) for row in rows]
+                    for rows in (result.trades, result.charges, result.assets)
+                ],
+            ],
+            default=_encode_exact_value,
+            ensure_ascii=False,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return sha256(content.encode()).hexdigest()
+    if result.orders:
+        if (
+            not result.document_key
+            or result.transactions
+            or result.pdf_sha256
+            or result.source_type not in {"coin_allotment", "coin_redemption"}
+            or any(
+                "coin_" + row.report_type != result.source_type
+                for row in result.orders
+            )
+        ):
+            raise StatementValidationError("Invalid investment email result")
+        content = json.dumps(
+            [
+                "coin-v1",
+                result.document_key,
+                result.reader_key,
+                result.source_type,
+                result.metadata,
+                [asdict(row) for row in result.orders],
+            ],
+            default=_encode_exact_value,
+            ensure_ascii=False,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return sha256(content.encode()).hexdigest()
+    if result.source_type.startswith("coin_"):
+        raise StatementValidationError("Empty investment email")
+    if result.document_key is None:
+        return statement_fingerprint(result.transactions)
+    rows = []
+    for index, row in enumerate(result.transactions, start=1):
+        fields = json.loads(encode_source_row(index, row))
+        del fields["raw_fields"]["source_uri"]
+        rows.append(fields)
+    content = json.dumps(
+        [
+            "investment-v1",
+            result.document_key,
+            result.reader_key,
+            result.source_type,
+            result.account_identifier,
+            result.metadata,
+            rows,
+        ],
+        default=_encode_exact_value,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return sha256(content.encode("utf-8")).hexdigest()
 
 
 def encode_source_row(index: int, row: FinancialTransaction) -> str:

@@ -19,6 +19,8 @@ from tests.book_keeper.samples import (
     SBI_CARD_SUMMARY,
     context_for,
     context_of,
+    funds_context,
+    funds_row,
     page_for,
     ruled_page,
     sbi_card_context,
@@ -192,7 +194,23 @@ def sbi_card(data):
     return sbi_card_context(header + "\n".join(rows) + "\n", summary)
 
 
+def zerodha_funds(data):
+    return funds_context(
+        [
+            funds_row(
+                f"2026-{r.month}-{r.day}",
+                r.debit or "0.00",
+                r.credit or "0.00",
+                r.balance,
+                r.text,
+            )
+            for r in data.rows
+        ]
+    )
+
+
 BUILDERS = {
+    "zerodha_broker_ledger": zerodha_funds,
     "bob_bank_account": bob_bank,
     "hdfc_bank_account": hdfc_bank,
     "icici_bank_account": icici_bank,
@@ -231,6 +249,14 @@ CASES = {
 
 # These layouts give the reader no figure to compare, or it does not use one.
 NOT_CHECKED = {
+    # No opening, closing summary or totals in the weekly layout.
+    "zerodha_broker_ledger": {
+        "missing row",
+        "changed amount",
+        "wrong debit total",
+        "wrong credit total",
+        "wrong closing balance",
+    },
     "bob_bank_account": {"wrong debit total", "wrong credit total"},
     "sbi_bank_account": {"wrong debit total", "wrong credit total"},
     "hdfc_credit_card": {"date outside the period"},
@@ -244,7 +270,10 @@ def registry():
 
 
 def test_every_registered_reader_has_a_sample(registry):
-    assert {reader.reader_key for reader in registry._readers} == set(BUILDERS)
+    # Investment documents hold no cash rows, so they have their own cases
+    # in test_investment_readers.py.
+    keys = {reader.reader_key for reader in registry._readers}
+    assert keys == {*BUILDERS, "zerodha_contract_note", "cdsl_cas"}
 
 
 @pytest.mark.parametrize("key", BUILDERS)

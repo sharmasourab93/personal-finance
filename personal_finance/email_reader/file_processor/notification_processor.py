@@ -16,6 +16,7 @@ from email_reader.core.errors import (
     EmailReaderError,
     NotificationExcludedError,
 )
+from email_reader.file_processor.coin import COIN_LABELS
 
 _FIELDS = (
     "transaction_date",
@@ -1521,8 +1522,13 @@ def _processor(label: str) -> type[NotificationProcessor]:
         raise EmailReaderError("unsupported_notification_label") from None
 
 
+_COIN_TEMPLATE = object()
+
+
 def notification_template(label: object) -> object | None:
     """Identify a label's template so discovery can compare overlaps."""
+    if isinstance(label, str) and label in COIN_LABELS:
+        return _COIN_TEMPLATE
     processor = _PROCESSORS.get(label) if isinstance(label, str) else None
     return processor.patterns if processor is not None else None
 
