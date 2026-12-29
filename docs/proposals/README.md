@@ -10,7 +10,8 @@ One design document for each phase, from email to database.
 | [Notification matching](notification-matching.md) | 2E | Planned | Linking each alert to its confirmed transaction |
 | [NPS statements](nps.md) | Current | Live on `dev` | Monthly and annual NPS statement PDFs |
 | [Salary records](salary.md) | Current | Live on `dev` | Salary slips uploaded by hand: earnings, deductions and net pay |
-| [Next sources and the asset register](next-sources.md) | Next | Partly built | Checks before the ledger, releasing Vested, and the asset register |
+| [Next sources and the asset register](next-sources.md) | Next | Partly built | Checks before the ledger, and the asset register |
+| [Ledger](ledger.md) | Next | Planned | What the ledger needs that no statement gives |
 
 Update the status here and at the top of the proposal when a phase changes.
 The [roadmap](../roadmap.md) shows how the phases fit the wider plan.

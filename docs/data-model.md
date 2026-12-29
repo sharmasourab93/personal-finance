@@ -220,9 +220,16 @@ name of the fund. `v_us_cash` is an estimate until the yearly tax is typed in. T
 [US account queries](../personal_finance/data-auto-deploy/review/us_transactions.sql) list
 possible repeats, missing tax and deposits without a bank row.
 
+Migration 0026 adds `loan_payments`, a loan schedule typed by hand. It splits each payment into
+principal and interest, and points to the bank row. `v_loan_payments` compares the two amounts.
+
+Migration 0027 adds `holding_changes` for what no document gives: the units and cost of a holding
+from before the records start, and splits, bonuses and demergers. These only move cost, so
+`v_holding_changes_check` lists any event that does not add up to zero.
+
 These rows repeat money that is already in a slip or a bank statement, so never add them together.
 
-Migrations 0014 to 0024 are applied on `dev`. Migration 0025 is not applied yet.
+Migrations 0014 to 0025 are applied on `dev`. Migrations 0026 and 0027 are not applied yet.
 
 ## Rules and what enforces them
 
