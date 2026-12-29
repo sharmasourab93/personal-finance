@@ -8,6 +8,21 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Loan, holding changes and quiet HDFC months
+
+- Migration 0026 for a loan schedule, with a view that compares each payment
+  with its bank row.
+- Migration 0027 for opening holdings, splits, bonuses and demergers, with a
+  view that lists an event whose cost does not add up.
+- The HDFC Bank reader accepts a month without transactions when the printed
+  totals and counts are zero.
+
+### SBI Card statements
+
+- The Email Reader unlocks card statements whose buttons repeat a setting. It
+  accepts this only for buttons, which hold no statement data.
+- A proposal that lists what the ledger needs and no statement gives.
+
 ### Vested
 
 - A reader for Vested order, dividend and deposit emails. It refuses an email
