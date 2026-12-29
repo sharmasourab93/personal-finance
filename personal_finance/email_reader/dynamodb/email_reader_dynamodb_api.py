@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from boto3.dynamodb.types import Binary
+
 from email_reader.core.errors import (
     DynamoDBConditionFailedError,
     DynamoDBError,

@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import boto3
+
 from aws_mocks import aws_client
 from book_keeper.database_writer.aurora_client import AuroraClient
 from book_keeper.recover import RecoveryBlocked, Target, main, recover

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
 from book_keeper.book_keeper import BookKeeper
 from book_keeper.database_writer.aurora_writer import (
     AuroraWriter,
@@ -22,7 +23,6 @@ from email_reader.core.errors import (
 )
 from email_reader.core.models import EmailBodyPart, EmailContent
 from email_reader.file_processor.coin import export_table
-
 from tests.book_keeper.fake_database import FakeDatabase
 
 PREFIX = "statements/investments/"

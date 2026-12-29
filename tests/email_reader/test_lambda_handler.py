@@ -9,13 +9,12 @@ from unittest.mock import Mock, call
 import boto3
 import pytest
 
-from email_reader.extraction_queue import read_extraction_task
 from email_reader.core.errors import EmailReaderError
 from email_reader.core.models import ExtractionResult
 from email_reader.email_discovery import EmailDiscovery
 from email_reader.email_extraction import EmailExtraction
 from email_reader.execution_context import ExecutionContext
-from email_reader.extraction_queue import ExtractionQueue
+from email_reader.extraction_queue import ExtractionQueue, read_extraction_task
 
 _HANDLER = (
     Path(__file__).resolve().parents[2]

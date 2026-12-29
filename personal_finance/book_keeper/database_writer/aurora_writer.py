@@ -293,7 +293,7 @@ class AuroraWriter:
                         "Aurora did not insert every source row"
                     )
 
-            for table,batch in investments:
+            for table, batch in investments:
                 # Table names come from the fixed list above. Set the owner
                 # from the claim, never from values in the document.
                 inserted = self.client.execute_statement(

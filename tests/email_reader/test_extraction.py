@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
+
 from email_reader.core.contracts import (
     DocumentStorage,
     EmailReader,
@@ -730,7 +731,6 @@ def test_vested_email_uses_the_investments_path(
     from datetime import datetime, timedelta
 
     from email_reader import email_extraction
-
     from tests.book_keeper import vested_samples
 
     monkeypatch.setattr(email_extraction, "VESTED_LABELS", {_LABEL})

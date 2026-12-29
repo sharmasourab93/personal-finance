@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
 from book_keeper.book_keeper import BookKeeper
 from book_keeper.database_writer.aurora_writer import (
     AuroraWriter,
@@ -21,7 +22,6 @@ from email_reader.core.errors import (
     NotificationExcludedError,
 )
 from email_reader.file_processor.vested import export_event
-
 from tests.book_keeper import vested_samples as samples
 from tests.book_keeper.fake_database import FakeDatabase
 

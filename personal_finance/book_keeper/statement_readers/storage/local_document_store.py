@@ -27,7 +27,9 @@ class LocalDocumentStore:
         # Windows absolute paths can look like "G:/..." after normalization.
         return len(location) > 1 and location[1] == ":"
 
-    def read(self, location: str, *, version_id: str | None = None) -> StatementInput:
+    def read(
+        self, location: str, *, version_id: str | None = None
+    ) -> StatementInput:
         """Read the local file into a statement input."""
 
         if version_id is not None:
