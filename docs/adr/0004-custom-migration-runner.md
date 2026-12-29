@@ -26,8 +26,10 @@ takes a database lock and rejects statements that would delete stored data.
 - **Good:** works through the Data API, and the safety checks fit this project.
 - **Cost:** it has to be maintained here, and has fewer features than either
   alternative.
-- **Known flaw:** if one file fails, the runner still attempts the files after it.
+- **Failures:** the runner stops at the first file that fails. A later push does
+  not select the remaining files, so the maintainer must run them manually.
 - **Known gap:** the safety checks do not cover procedural code or dynamic SQL.
+  The runner only requires a comment that records their review.
 
 ## Revisit when
 

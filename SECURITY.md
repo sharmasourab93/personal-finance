@@ -43,7 +43,7 @@ These controls are defined in this repository.
 | Database | Aurora is encrypted and not publicly accessible. The `bookkeeper_writer` role can add transactions but is not granted update or delete on them. | [Aurora template](infra/cfn/book-keeper-aurora.yml), [migration 0005](personal_finance/data-auto-deploy/sql/source/0005_grant_bookkeeper_writer.sql) |
 | Database access | Local access uses an SSM session through a tunnel instance that has no inbound rules. | [Tunnel template](infra/cfn/book-keeper-aurora-tunnel.yml) |
 | Repository contents | A check on every pull request, and an optional commit hook, reject private file types and values that look like credentials, account numbers or personal identifiers. | [check-sensitive-data.py](.github/scripts/check-sensitive-data.py) |
-| Schema changes | The migration runner rejects edited migrations and direct statements that delete rows, truncate tables, or drop tables or columns. | [deploy.py](personal_finance/data-auto-deploy/deploy.py) |
+| Schema changes | The migration runner rejects edited migrations and direct statements that delete rows, truncate tables, or drop tables or columns. It also requires a recorded review for updates, column type changes and procedural code. | [deploy.py](personal_finance/data-auto-deploy/deploy.py) |
 
 ## Known gaps
 
@@ -57,7 +57,8 @@ These controls are defined in this repository.
 - **Git history holds AWS identifiers.** Earlier commits contain an account ID,
   a database endpoint and resource IDs. They are not credentials.
 - **Migration checks are not a sandbox.** They do not inspect procedural code
-  or dynamic SQL.
+  or dynamic SQL. A review comment shows that someone checked the file, not that
+  it is safe.
 - **Outbound HTTPS is not restricted by destination** in the committed network
   parameters. Traffic still needs an egress route.
 - **There are no security alarms** and no automated dependency

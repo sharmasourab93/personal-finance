@@ -153,10 +153,25 @@ is part of the transaction hash.
 - Do not delete rows, truncate tables, or drop tables or columns. The runner
   rejects direct statements that do this, but it cannot check procedural code
   or dynamic SQL.
-- Submit one migration per pull request. If a file fails, the runner still
-  attempts the files after it.
-- If a migration fails after merging, a later push will not select it again
-  unless the file changes. The maintainer must run the workflow manually.
+- Review anything that can change stored data or hide a change, then name it in
+  the opening comment. Tests and the runner refuse the file if this comment does
+  not match its contents:
+
+  ```sql
+  -- Reviewed: update, column type
+  ```
+
+  | Item | Covers | Check that |
+  |---|---|---|
+  | `update` | `UPDATE`, `MERGE` updates and `ON CONFLICT DO UPDATE` | Only the intended rows change, and their old values are not needed |
+  | `column type` | `ALTER COLUMN ... TYPE` | Every stored value converts without losing precision |
+  | `procedural code` | `DO`, `CALL`, functions and procedures | The body does not delete or overwrite data, because the runner cannot read it |
+
+- Submit one migration per pull request. If a file fails, the runner stops and
+  lists the files that it did not run.
+- If a migration fails after merging, a later push will not select it, or the
+  files after it, unless they change. The maintainer must run the workflow
+  manually with the files that the workflow summary lists.
 
 ## Open a pull request
 
