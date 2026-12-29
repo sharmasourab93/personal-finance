@@ -94,13 +94,14 @@ provides.
 | Income, deductions and tax | Income documents, checked against the bank credit | Planned |
 | Mutual fund orders | Coin reports, checked by CDSL | Readers deployed |
 | Indian shares | Contract notes and CDSL | Readers deployed |
-| Bonds, including gold bonds | CDSL for units, Wint Wealth for interest | Wint Wealth planned |
+| Bonds, including gold bonds | Typed by hand. CDSL checks the units, and bank statements show the interest. | Migration `0022` built, not applied |
 | US shares and funds | Vested | Planned |
-| Employer share plan | Plan statements | Source not identified |
-| NPS and EPF | Their statements | Planned |
-| PPF and fixed deposits | Bank statements, through the ledger | Rows are stored. The ledger is missing. |
+| Employer share plan | Typed by hand, checked by the salary slips | Migration `0024` built, not applied |
+| NPS | Its statements | Live on `dev` |
+| EPF and PPF | Typed by hand for now, checked by salary slips and bank statements | Migration `0023` built, not applied. Statement readers can follow. |
+| Fixed deposits | Bank statements, through the ledger | Rows are stored. The ledger is missing. |
 | Loans: principal, interest and balance | Lender schedules | No reader. Bank statements show only the payment. |
-| Physical gold and silver | Typed by hand | Migration `0021` built, not applied |
+| Physical gold and silver | Typed by hand | Tables on `dev` |
 | Other physical assets | Typed by hand | Needs an asset register |
 | Goals, targets and assumptions | Typed by hand | Needs a small settings table |
 | Net worth, allocation and gains | All of the above, with prices | Needs the register, prices and ledger |

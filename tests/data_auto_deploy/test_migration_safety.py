@@ -80,6 +80,9 @@ class MigrationSafetyTests(TestCase):
             "0019_create_pension_source_tracker.sql",
             "0020_create_salary_source_tracker.sql",
             "0021_create_metal_tables.sql",
+            "0022_create_bond_tables.sql",
+            "0023_create_retirement_transactions.sql",
+            "0024_create_share_plan_transactions.sql",
         ):
             migration = root / "source" / name
             deploy.MigrationChecks()(
