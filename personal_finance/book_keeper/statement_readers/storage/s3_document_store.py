@@ -24,16 +24,18 @@ class S3DocumentStore:
 
         return location.lower().startswith("s3://")
 
-    def read(self, location: str, *, version_id: str | None = None) -> StatementInput:
+    def read(
+        self, location: str, *, version_id: str | None = None
+    ) -> StatementInput:
         """Read an S3 object into a statement input."""
 
         bucket, key = self._parse_s3_uri(location)
 
         try:
             import boto3  # type: ignore[import-not-found]
-            from botocore.exceptions import (
+            from botocore.exceptions import (  # type: ignore[import-not-found]
                 ClientError,
-            )  # type: ignore[import-not-found]
+            )
         except ImportError as exc:
             raise DocumentReadError(
                 "boto3 is required for S3 statement reads"
@@ -49,7 +51,12 @@ class S3DocumentStore:
             content = response["Body"].read()
         except ClientError as exc:
             error_code = exc.response.get("Error", {}).get("Code")
-            if error_code in {"NoSuchBucket", "NoSuchKey", "NoSuchVersion", "404"}:
+            if error_code in {
+                "NoSuchBucket",
+                "NoSuchKey",
+                "NoSuchVersion",
+                "404",
+            }:
                 raise DocumentNotFoundError(
                     f"S3 statement not found: {location}"
                 ) from exc

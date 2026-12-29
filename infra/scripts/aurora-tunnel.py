@@ -3,12 +3,12 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import socket
 import subprocess
 import sys
+from pathlib import Path
 from time import monotonic, sleep
 
 
@@ -39,7 +39,9 @@ def session_environment(port):
 
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
-        plugin_directory = Path(local_app_data) / "PersonalFinance" / "AuroraTunnel"
+        plugin_directory = (
+            Path(local_app_data) / "PersonalFinance" / "AuroraTunnel"
+        )
         if (plugin_directory / "session-manager-plugin.exe").is_file():
             environment = os.environ.copy()
             environment["PATH"] = (
@@ -47,15 +49,23 @@ def session_environment(port):
             )
             return environment
 
-    raise ValueError("Install the AWS Session Manager plugin before connecting.")
+    raise ValueError(
+        "Install the AWS Session Manager plugin before connecting."
+    )
 
 
 def tunnel_target(aws, stack_name, fallback_instance_id):
     try:
         response = aws_command(
             aws,
-            "cloudformation", "describe-stacks", "--stack-name", stack_name,
-            "--query", "Stacks[0].Outputs", "--output", "json",
+            "cloudformation",
+            "describe-stacks",
+            "--stack-name",
+            stack_name,
+            "--query",
+            "Stacks[0].Outputs",
+            "--output",
+            "json",
             capture=True,
         )
     except subprocess.CalledProcessError as exc:
@@ -67,7 +77,9 @@ def tunnel_target(aws, stack_name, fallback_instance_id):
         ):
             raise
         if not re.fullmatch(r"i-[a-f0-9]+", fallback_instance_id):
-            raise ValueError("The fallback EC2 instance ID is invalid.") from exc
+            raise ValueError(
+                "The fallback EC2 instance ID is invalid."
+            ) from exc
         print(f"Stack {stack_name} is absent. Using the fallback instance.")
         return fallback_instance_id, None
 
@@ -82,7 +94,9 @@ def tunnel_target(aws, stack_name, fallback_instance_id):
         or not re.fullmatch(r"[a-zA-Z0-9_.-]{3,128}", document)
         or outputs.get("LocalPort") != "15432"
     ):
-        raise ValueError(f"Stack {stack_name} lacks the expected tunnel outputs.")
+        raise ValueError(
+            f"Stack {stack_name} lacks the expected tunnel outputs."
+        )
     return instance_id, document
 
 
@@ -90,8 +104,14 @@ def resize_tunnel(aws, instance_id, state, instance_type):
     """Change the size of a stopped host. A running host is never resized."""
     current = aws_command(
         aws,
-        "ec2", "describe-instances", "--instance-ids", instance_id,
-        "--query", "Reservations[0].Instances[0].InstanceType", "--output", "text",
+        "ec2",
+        "describe-instances",
+        "--instance-ids",
+        instance_id,
+        "--query",
+        "Reservations[0].Instances[0].InstanceType",
+        "--output",
+        "text",
         capture=True,
     )
     if current == instance_type:
@@ -101,11 +121,17 @@ def resize_tunnel(aws, instance_id, state, instance_type):
             f"The tunnel is running as {current}. Stop it before changing "
             f"it to {instance_type}."
         )
-    print(f"Changing the tunnel from {current} to {instance_type}.", flush=True)
+    print(
+        f"Changing the tunnel from {current} to {instance_type}.", flush=True
+    )
     aws_command(
         aws,
-        "ec2", "modify-instance-attribute", "--instance-id", instance_id,
-        "--instance-type", json.dumps({"Value": instance_type}),
+        "ec2",
+        "modify-instance-attribute",
+        "--instance-id",
+        instance_id,
+        "--instance-type",
+        json.dumps({"Value": instance_type}),
         capture=True,
     )
 
@@ -120,8 +146,13 @@ def manage_tunnel(
     instance = ("--instance-ids", instance_id)
     state = aws_command(
         aws,
-        "ec2", "describe-instances", *instance,
-        "--query", "Reservations[0].Instances[0].State.Name", "--output", "text",
+        "ec2",
+        "describe-instances",
+        *instance,
+        "--query",
+        "Reservations[0].Instances[0].State.Name",
+        "--output",
+        "text",
         capture=True,
     )
     if state not in {"pending", "running", "stopping", "stopped"}:
@@ -149,20 +180,34 @@ def manage_tunnel(
         aws_command(aws, "ec2", "wait", "instance-running", *instance)
 
     if document is None:
-        print("The tunnel instance is running. Connect using the local launcher.")
+        print(
+            "The tunnel instance is running. Connect using the local launcher."
+        )
         return
 
-    print("Waiting for Session Manager to connect to the instance.", flush=True)
+    print(
+        "Waiting for Session Manager to connect to the instance.", flush=True
+    )
     deadline = monotonic() + 240
     while True:
         status = aws_command(
-            aws, "ssm", "get-connection-status", "--target", instance_id,
-            "--query", "Status", "--output", "text", capture=True,
+            aws,
+            "ssm",
+            "get-connection-status",
+            "--target",
+            instance_id,
+            "--query",
+            "Status",
+            "--output",
+            "text",
+            capture=True,
         )
         if status == "connected":
             break
         if monotonic() >= deadline:
-            raise ValueError("Session Manager has not connected to the tunnel instance.")
+            raise ValueError(
+                "Session Manager has not connected to the tunnel instance."
+            )
         sleep(5)
 
     if action == "start":
@@ -171,8 +216,14 @@ def manage_tunnel(
 
     print("Opening the Aurora tunnel at 127.0.0.1:15432.", flush=True)
     aws_command(
-        aws, "ssm", "start-session", "--target", instance_id,
-        "--document-name", document, env=environment,
+        aws,
+        "ssm",
+        "start-session",
+        "--target",
+        instance_id,
+        "--document-name",
+        document,
+        env=environment,
     )
 
 
@@ -180,7 +231,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("start", "stop", "connect"))
     parser.add_argument(
-        "--stack-name", default="personal-finance-dev-book-keeper-aurora-tunnel"
+        "--stack-name",
+        default="personal-finance-dev-book-keeper-aurora-tunnel",
     )
     parser.add_argument(
         "--fallback-instance-id",

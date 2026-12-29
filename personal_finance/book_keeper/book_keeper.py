@@ -3,6 +3,8 @@
 import json
 import logging
 
+from botocore.exceptions import ClientError
+
 from book_keeper.database_writer import AuroraWriter, NotificationWriter
 from book_keeper.database_writer.aurora_writer import (
     StatementBusyError,
@@ -51,7 +53,6 @@ from book_keeper.statement_readers.models.statement_result import (
 from book_keeper.statement_readers.statement_extraction_service import (
     StatementExtractionService,
 )
-from botocore.exceptions import ClientError
 
 logger = logging.getLogger(__name__)
 

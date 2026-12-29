@@ -16,6 +16,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  formatting:
+    name: Check formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install the pinned formatters
+        run: |
+          python -m pip install --upgrade "pip>=25.1"
+          python -m pip install --disable-pip-version-check --group format
+
+      # Tracked files only, so nothing that a step creates is checked.
+      - name: Check import order
+        run: git ls-files -z '*.py' | xargs -0 python -m isort --check-only --diff
+
+      - name: Check Black formatting
+        run: git ls-files -z '*.py' | xargs -0 python -m black --check --diff
+
   privacy:
     name: Check for sensitive data
     runs-on: ubuntu-latest
@@ -124,7 +151,7 @@ jobs:
   # Require only this check in the branch rule. It always reports a result.
   tests-passed:
     name: tests-passed
-    needs: [privacy, select, tests, postgres]
+    needs: [formatting, privacy, select, tests, postgres]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

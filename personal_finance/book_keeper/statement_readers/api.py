@@ -13,13 +13,13 @@ from book_keeper.statement_readers.readers.bank_accounts import (
     IciciBankStatementReader,
     SbiBankStatementReader,
 )
+from book_keeper.statement_readers.readers.cdsl_cas import CdslCasReader
 from book_keeper.statement_readers.readers.credit_cards import (
     FederalCreditCardReader,
     HdfcCreditCardReader,
     IciciCreditCardReader,
     SbiCreditCardReader,
 )
-from book_keeper.statement_readers.readers.cdsl_cas import CdslCasReader
 from book_keeper.statement_readers.readers.nps_statement import (
     NpsStatementReader,
 )

@@ -18,6 +18,7 @@ from decimal import Decimal
 from unittest.mock import Mock, patch
 
 import boto3
+
 from book_keeper.database_writer.aurora_client import AuroraClient
 
 _OWNED = (

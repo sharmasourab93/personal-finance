@@ -186,7 +186,6 @@ INVESTMENT_TABLES = (
 def investments(name):
     """Read both synthetic PDFs, then give them an identity for one test."""
     from book_keeper.statement_readers.readers.cdsl_cas import CdslCasReader
-
     from tests.book_keeper.investment_samples import (
         cas_pages,
         investment_context,
@@ -403,8 +402,9 @@ class IdentityTests(unittest.TestCase):
     def test_current_redemption_needs_all_or_no_settlement_fields(self):
         from datetime import datetime, timezone
 
-        from book_keeper.investments.order import FundOrder
         from psycopg.errors import CheckViolation
+
+        from book_keeper.investments.order import FundOrder
 
         order = FundOrder(
             "redemption",
@@ -442,8 +442,9 @@ class IdentityTests(unittest.TestCase):
     def test_coin_atomic_save(self):
         from datetime import datetime, timezone
 
-        from book_keeper.investments.order import FundOrder
         from psycopg.errors import CheckViolation
+
+        from book_keeper.investments.order import FundOrder
 
         order = FundOrder(
             "allotment",
@@ -604,7 +605,6 @@ class IdentityTests(unittest.TestCase):
         from book_keeper.statement_readers.readers.zerodha_funds import (
             ZerodhaFundsReader,
         )
-
         from tests.book_keeper.samples import funds_context, funds_row
 
         reader = ZerodhaFundsReader()
@@ -766,11 +766,11 @@ class IdentityTests(unittest.TestCase):
 
     def test_older_cas_round_trip(self):
         """Pledges and fund transactions pass, and altered ones do not."""
+        from psycopg.errors import CheckViolation
+
         from book_keeper.statement_readers.readers.cdsl_cas import (
             CdslCasReader,
         )
-        from psycopg.errors import CheckViolation
-
         from tests.book_keeper.investment_samples import (
             investment_context,
             older_cas_pages,
@@ -807,7 +807,6 @@ class IdentityTests(unittest.TestCase):
         from book_keeper.statement_readers.readers.cdsl_cas import (
             CdslCasReader,
         )
-
         from tests.book_keeper.investment_samples import (
             cas_pages,
             investment_context,
@@ -858,14 +857,13 @@ class IdentityTests(unittest.TestCase):
         from book_keeper.statement_readers.readers.nps_statement import (
             NpsStatementReader,
         )
-
         from tests.book_keeper.investment_samples import investment_context
         from tests.book_keeper.pension_samples import (
             ACCOUNT,
             alter,
-            pension_pages,
         )
         from tests.book_keeper.pension_samples import annual as yearly
+        from tests.book_keeper.pension_samples import pension_pages
 
         pages = pension_pages(**options)
         pages = alter(pages, ACCOUNT, account, every=True)
@@ -1356,7 +1354,6 @@ class IdentityTests(unittest.TestCase):
         from book_keeper.statement_readers.readers.salary_slip import (
             SalarySlipReader,
         )
-
         from tests.book_keeper.investment_samples import investment_context
         from tests.book_keeper.salary_samples import salary_pages
 

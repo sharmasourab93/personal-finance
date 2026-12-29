@@ -54,6 +54,10 @@ python -m pytest tests/book_keeper
 python -m pytest tests/data_auto_deploy
 python -m pytest tests/privacy
 
+# Formatting, which pull requests must pass. On Windows, set PYTHONUTF8=1 first.
+python -m isort infra personal_finance tests .github/scripts
+python -m black infra personal_finance tests .github/scripts
+
 # Look for sensitive data in staged and committed files
 python .github/scripts/check-sensitive-data.py
 ```

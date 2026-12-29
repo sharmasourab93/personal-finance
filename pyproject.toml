@@ -15,25 +15,46 @@ namespaces = false
 pythonpath = ["personal_finance"]
 testpaths = ["tests"]
 
+[tool.black]
+line-length = 79
+# A 3.14 target removes the brackets from "except (A, B):", and a test requires
+# the BookKeeper source to parse on Python 3.13.
+target-version = ["py313"]
+
+[tool.isort]
+profile = "black"
+line_length = 79
+src_paths = ["personal_finance", "."]
+known_first_party = [
+    "aws_mocks",
+    "book_keeper",
+    "email_reader",
+    "notification_samples",
+    "tests",
+]
+
 [project]
 name = "personal-finance"
 version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
-    "black>=26.10.1",
     "boto3>=1.43.114",
     "google>=3.0.0",
     "google-api-python-client>=2.201.0",
     "google-auth>=2.0.0",
     "google-auth-oauthlib>=1.5.0",
     "googleapi>=0.1.0",
-    "isort>=9.0.2",
     "pdfplumber==0.11.10",
     "pypdf[crypto]>=6.0.0",
     "pytesseract>=0.3.13",
 ]
 
 [dependency-groups]
+# Pinned exactly, because a new version can format the same code differently.
+format = [
+    "black==26.10.1",
+    "isort==9.0.2",
+]
 schema-test = ["pglast>=7.25,<8"]
 email-reader-test = [
     "pytest>=9.0",

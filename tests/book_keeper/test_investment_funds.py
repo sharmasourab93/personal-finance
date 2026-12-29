@@ -3,6 +3,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+
 from book_keeper.database_writer.serialization import result_fingerprint
 from book_keeper.investments.funds import FundsLedgerBuilder
 from book_keeper.statement_readers.exceptions import (

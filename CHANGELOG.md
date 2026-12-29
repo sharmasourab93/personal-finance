@@ -8,6 +8,13 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Formatting
+
+- isort and Black are configured in `pyproject.toml`, pinned to exact versions
+  and checked on every pull request. They moved from the project dependencies to
+  the `format` group.
+- All Python files follow this formatting. Behaviour is unchanged.
+
 ### Privacy checks
 
 - A check for private files, credentials, account numbers and personal

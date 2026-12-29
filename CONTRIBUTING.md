@@ -42,7 +42,7 @@ Then install the project and its test dependencies:
 
 ```shell
 python -m pip install --upgrade pip
-python -m pip install -e . --group email-reader-test --group schema-test
+python -m pip install -e . --group email-reader-test --group schema-test --group format
 ```
 
 ## Run the tests
@@ -101,8 +101,16 @@ It also builds the BookKeeper and Email Reader Lambda packages after their tests
   [`parse_money`](personal_finance/book_keeper/statement_readers/utils/money.py).
 - Raise an error when a document is unclear. Do not guess or skip a row.
 - Log fixed reason codes, not document content or exception messages.
-- Most code follows Black with a line length of 79. This is not enforced, so
-  keep unrelated formatting changes out of your pull request.
+- Format Python with isort and then Black. Both are configured in
+  [`pyproject.toml`](pyproject.toml), and pull requests must pass both checks.
+
+```shell
+python -m isort infra personal_finance tests .github/scripts
+python -m black infra personal_finance tests .github/scripts
+```
+
+On Windows, first run `$env:PYTHONUTF8 = 1`. Without it, isort skips files that
+contain characters such as the rupee sign, and only prints a warning.
 
 ## Add a statement reader
 

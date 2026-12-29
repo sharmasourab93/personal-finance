@@ -17,7 +17,9 @@ class DocumentStoreFactory:
 
         self._stores = stores
 
-    def read(self, location: str, *, version_id: str | None = None) -> StatementInput:
+    def read(
+        self, location: str, *, version_id: str | None = None
+    ) -> StatementInput:
         """Read a statement using the matching storage adapter."""
 
         for store in self._stores:
