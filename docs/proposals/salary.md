@@ -1,6 +1,6 @@
 # Salary records
 
-**Built and tested locally. Not deployed, and nothing is uploaded.** This page describes how
+**Live on `dev`, and the slips are loaded.** This page describes how
 salary slips are loaded, so that pay, its splits and its deductions are kept with the other
 records. See
 [all proposals](README.md) and the [next sources](next-sources.md).

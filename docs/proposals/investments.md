@@ -1,7 +1,7 @@
 # Investments
 
 **Phase 2B is deployed to dev, and its history is being loaded.** The remaining steps are in
-[next sources](next-sources.md#finish-phase-2b-first). See [all proposals](README.md).
+[next sources](next-sources.md#finish-before-the-ledger). See [all proposals](README.md).
 
 ## Goal
 

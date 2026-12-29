@@ -715,6 +715,60 @@ def test_coin_reservation_and_masked_logging(
     assert extraction.run(**_IDENTITY).status == "EXCLUDED"
 
 
+@pytest.mark.parametrize(
+    ("received", "status"),
+    [
+        ("2026-08-12T16:10:30", "COMPLETED"),
+        # The older rows are typed by hand.
+        ("2025-03-05T16:10:30", "EXCLUDED"),
+    ],
+)
+def test_vested_email_uses_the_investments_path(
+    ports, extraction, monkeypatch, caplog, received, status
+):
+    from dataclasses import replace
+    from datetime import datetime, timedelta
+
+    from email_reader import email_extraction
+
+    from tests.book_keeper import vested_samples
+
+    monkeypatch.setattr(email_extraction, "VESTED_LABELS", {_LABEL})
+    local = datetime.fromisoformat(received) + timedelta(hours=5, minutes=30)
+    ports.repository.load.return_value = replace(
+        ports.repository.load.return_value,
+        processing_type="NOTIFICATION",
+        thread_id="test",
+        received_at_utc=received + "Z",
+        received_at_local=local.isoformat() + "+05:30",
+    )
+    ports.settings.get_settings.return_value = StatementSettings(
+        None, "root/statements"
+    )
+
+    def run(content):
+        ports.reader.read_message.return_value = EmailMessage(
+            _IDENTITY["message_id"], (), content
+        )
+        return extraction.run(**_IDENTITY)
+
+    result = run(vested_samples.order())
+    assert result.status == status
+    if status == "EXCLUDED":
+        ports.storage.put_metadata.assert_not_called()
+        return
+    exported, target = ports.storage.put_metadata.call_args.args
+    assert target["key"].startswith("root/statements/investments/2026/Aug/")
+    assert exported["schema_version"] == "vested-v1"
+    assert "Person" not in str(exported)
+    assert "SMPL" not in caplog.text
+
+    result = run(vested_samples.recurring("and 1 others "))
+    assert result.status == "FAILED"
+    assert result.error_code == "unrecognized_vested_layout"
+    assert ports.storage.put_metadata.call_count == 1
+
+
 def test_redemption_nested_tables_and_unrecognized_rows():
     from email_reader.core.models import EmailBodyPart
     from email_reader.file_processor.coin import export_table
@@ -885,6 +939,10 @@ def test_each_investment_label_uses_its_own_rules():
     from email_reader.core import attachment_selection as selection
     from email_reader.email_discovery import _is_eligible
     from email_reader.file_processor.coin import COIN_LABELS
+    from email_reader.file_processor.notification_processor import (
+        notification_template,
+    )
+    from email_reader.file_processor.vested import VESTED_LABELS
 
     assert selection.PDF_RULES == {
         "Market/Brokers/Zerodha/Statements": (
@@ -896,11 +954,17 @@ def test_each_investment_label_uses_its_own_rules():
         "IT/Retirals/NPS": (selection.NPS_STATEMENT,),
     }
     assert COIN_LABELS == {"Market/Brokers/Zerodha/Alerts"}
+    assert VESTED_LABELS == {"Market/Brokers/Vested"}
+    templates = [
+        notification_template(label)
+        for label in (*COIN_LABELS, *VESTED_LABELS)
+    ]
+    assert None not in templates and templates[0] is not templates[1]
 
-    # Discovery scans the Coin label once its row enables notifications.
-    row = {"Label_Name": "Market/Brokers/Zerodha/Alerts"}
-    row |= {"is_email_notif": True, "is_pdf": False}
-    assert _is_eligible(row, has_attachment=False)
+    # Discovery scans these labels once their rows enable notifications.
+    for label in (*COIN_LABELS, *VESTED_LABELS):
+        row = {"Label_Name": label, "is_email_notif": True, "is_pdf": False}
+        assert _is_eligible(row, has_attachment=False)
 
 
 def test_the_cdsl_label_separates_statements_from_other_pdfs():

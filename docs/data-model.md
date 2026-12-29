@@ -213,9 +213,16 @@ views are `v_share_plan_holdings` and `v_share_plan_salary_check`. The
 [retirement queries](../personal_finance/data-auto-deploy/review/retirement_matches.sql) suggest
 bank rows and list what is missing.
 
+Migration 0025 adds `us_transactions` for the US investment account, in dollars. A row comes from
+an email or is typed by hand, and a typed row has no statement. The amount is always positive and
+`kind` gives the direction. A recurring order has no symbol, so `v_us_holdings` finds it by the
+name of the fund. `v_us_cash` is an estimate until the yearly tax is typed in. The
+[US account queries](../personal_finance/data-auto-deploy/review/us_transactions.sql) list
+possible repeats, missing tax and deposits without a bank row.
+
 These rows repeat money that is already in a slip or a bank statement, so never add them together.
 
-Migrations 0014 to 0021 are applied on `dev`. Migrations 0022 to 0024 are not applied yet.
+Migrations 0014 to 0024 are applied on `dev`. Migration 0025 is not applied yet.
 
 ## Rules and what enforces them
 

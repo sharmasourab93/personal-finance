@@ -30,6 +30,7 @@ from email_reader.file_processor.notification_processor import (
     check_notification_source,
     extract_notification,
 )
+from email_reader.file_processor.vested import VESTED_LABELS, export_event
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -87,6 +88,7 @@ _TERMINAL_DOCUMENT_ERRORS = frozenset(
         "unreadable_pdf",
         "unrecognized_notification_layout",
         "unrecognized_coin_layout",
+        "unrecognized_vested_layout",
         "investment_reservation_mismatch",
         "unsupported_email_provider",
         "unsupported_notification_attachment",
@@ -375,7 +377,7 @@ class EmailExtraction:
         """Never reroute a message to the other type's exporter."""
         expected = registration.processing_type
         if (
-            registration.password_alias in COIN_LABELS
+            registration.password_alias in COIN_LABELS | VESTED_LABELS
             and expected != "NOTIFICATION"
         ):
             # Older untyped rows must never fall back to exporting the full body.
@@ -425,11 +427,15 @@ class EmailExtraction:
         check_time: Callable[[], None],
     ) -> Destination:
         """Validate the transaction before reserving its receipt-month key."""
-        if registration.password_alias in COIN_LABELS:
+        if registration.password_alias in COIN_LABELS | VESTED_LABELS:
             if not message.content:
                 raise EmailReaderError("message_body_unavailable")
-            document = export_table(message.content)
             received = self._mail_exporter.local_receipt(registration)
+            document = (
+                export_event(message.content, received)
+                if registration.password_alias in VESTED_LABELS
+                else export_table(message.content)
+            )
             document["received_at"] = received.isoformat()
             settings = self._settings_for(registration)
             proposed = self._mail_exporter.prepare(

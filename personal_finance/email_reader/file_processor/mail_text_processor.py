@@ -73,7 +73,7 @@ class _HtmlText(HTMLParser):
         return "\n".join(line for line in lines if line)
 
 
-def _html_text(content: str, *, keep_cells: bool = False) -> str:
+def html_text(content: str, *, keep_cells: bool = False) -> str:
     """Parse HTML with or without a surrounding document."""
     try:
         parser = _HtmlText(keep_cells=keep_cells)
@@ -98,7 +98,7 @@ class MailTextProcessor:
         body = []
         for part in content.parts:
             if part.mime_type == "text/html":
-                text = _html_text(part.content)
+                text = html_text(part.content)
             else:
                 text = part.content.strip()
             if text:
@@ -137,7 +137,7 @@ class MailTextProcessor:
         texts: dict[str, str] = {}
         for part in content.parts:
             if part.mime_type == "text/html" or _HTML_TAG.search(part.content):
-                text = _html_text(part.content, keep_cells=True)
+                text = html_text(part.content, keep_cells=True)
             else:
                 text = _clean_lines(part.content)
             # Plain and HTML copies of one alert must not count twice.

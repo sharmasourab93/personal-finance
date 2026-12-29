@@ -1,4 +1,4 @@
-"""Read only the reviewed Coin table shapes from versioned exports."""
+"""Read the reviewed investment email shapes from versioned exports."""
 
 import json
 import re
@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from book_keeper.ingestion_models import StatementRevision
 from book_keeper.investments.order import FundOrder
+from book_keeper.investments.vested import read_transactions
 from book_keeper.notification_readers.models import UnsupportedNotificationPath
 from book_keeper.statement_readers.exceptions import StatementValidationError
 from book_keeper.statement_readers.models.statement_result import (
@@ -126,7 +127,10 @@ def _unique(pairs):
 
 
 class CoinReader:
-    """The configured prefix includes the investments directory."""
+    """Read Coin and Vested exports.
+
+    The configured prefix includes the investments directory.
+    """
 
     def __init__(self, bucket: str, prefix: str, store=None):
         self.bucket = bucket
@@ -183,9 +187,11 @@ class CoinReader:
                 }
             )
             family = data["family"]
+            vested = data["schema_version"] == "vested-v1"
+            _require(data["message_key"] == path[3])
             _require(
-                data["schema_version"] == "coin-v1"
-                and data["message_key"] == path[3]
+                vested
+                or data["schema_version"] == "coin-v1"
                 and family in _HEADERS
                 and data["headers"] in _HEADERS[family]
             )
@@ -199,10 +205,15 @@ class CoinReader:
             )
             rows = data["rows"]
             _require(isinstance(rows, list) and rows)
-            orders = tuple(
-                _order(family, received, data["headers"], cells)
-                for cells in rows
-            )
+            if vested:
+                movements = read_transactions(
+                    family, data["headers"], rows, received
+                )
+            else:
+                orders = tuple(
+                    _order(family, received, data["headers"], cells)
+                    for cells in rows
+                )
         except (
             TypeError,
             ValueError,
@@ -212,6 +223,20 @@ class CoinReader:
             raise StatementValidationError(
                 "Malformed investment email"
             ) from None
+        if vested:
+            return StatementResult(
+                reader_key="vested_email_v1",
+                institution="Vested",
+                source_type="vested_" + family,
+                source_uri=revision.location,
+                account_identifier=None,
+                transactions=[],
+                us_transactions=movements,
+                metadata={"headers": data["headers"]},
+                document_key=document_key(
+                    "vested_email_v1", "message", path[3]
+                ),
+            )
         return StatementResult(
             reader_key="coin_report_v1",
             institution="Coin",

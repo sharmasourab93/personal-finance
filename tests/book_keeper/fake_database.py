@@ -85,6 +85,7 @@ _OPERATIONS = (
     ("INSERT INTO source.asset_source_tracker", "insert_investment", ()),
     ("INSERT INTO source.pension_source_tracker", "insert_investment", ()),
     ("INSERT INTO source.salary_source_tracker", "insert_investment", ()),
+    ("INSERT INTO source.us_transactions", "insert_investment", ()),
     ("INSERT INTO source.investment_source_tracker", "insert_orders", ()),
     ("INSERT INTO source.source_tracker", "insert_rows", ()),
     (
@@ -423,10 +424,12 @@ class FakeDatabase:
 
     def _insert_investment(self, sql, *, statement_uuid, rows):
         owner = self.statements[statement_uuid]
-        assert owner["document_type"] == "STATEMENT" and owner["leased"]
+        table = sql.split()[2]
+        emailed = table == "source.us_transactions"
+        kind = "INVESTMENT_EMAIL" if emailed else "STATEMENT"
+        assert owner["document_type"] == kind and owner["leased"]
         assert owner["status"] == "IN_PROGRESS" and owner["document_key"]
         values = json.loads(rows)
-        table = sql.split()[2]
         self.investments.extend(
             dict(row, table=table, statement_uuid=statement_uuid)
             for row in values

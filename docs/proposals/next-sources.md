@@ -1,57 +1,50 @@
 # Next sources and the asset register
 
-**Planned. Nothing here is built.** This page lists the work left in Phase 2B, the
-sources that follow it, and what the project must hold to replace the maintainer's
-finance spreadsheet. See [all proposals](README.md).
+**Partly built.** This page lists the checks to finish before the ledger, the last planned
+source, and what the project must hold to replace the maintainer's finance spreadsheet. See [all proposals](README.md).
 
 Never add amounts, holdings, account references or the spreadsheet's address here.
 
-## Finish Phase 2B first
+## Finish before the ledger
 
-Written on 29 December 2026. Work in this order, and start no new source before the last
-step.
+Updated on 29 December 2026.
 
-- [x] Deploy the empty-week ledgers and the paced PDF scan.
-- [x] Finish PDF discovery for `Market/Brokers/Zerodha/Statements` and `Market/Brokers/CDSL`.
-- [x] Deploy BookKeeper again. It now reads a ledger whose table heading moved to the next
-      page. Two ledgers need this.
-- [ ] Redrive the extraction dead-letter queue. Two emails stopped there while the network
-      was down. One is a contract note.
-- [ ] Redrive the attachment dead-letter queue after the deployment. It should hold 18
-      files: 13 empty-week ledgers, the two ledgers above, two files from the network
-      outage, and one CDSL statement that is refused again until it is reviewed.
+- [ ] Redrive both dead-letter queues before their messages expire, 14 days after they
+      arrived. The attachment queue also holds failed salary files. The extraction queue
+      held two emails, and one is a contract note.
 - [ ] Before removing the NAT instance, wait until both queues are empty.
 - [ ] Account for every document: messages registered, files stored and archived, and
       documents completed, duplicate or failed.
-- [ ] Run the review queries `investment_coverage.sql` and `funds_continuity.sql`.
-      Explain each gap and difference.
+- [ ] Run the review queries and explain each gap and difference:
+      `bank_card_coverage.sql`, `investment_coverage.sql`, `funds_continuity.sql`,
+      `pension_coverage.sql` and `salary_coverage.sql`.
+- [ ] Remove the extra slip from any month that has two different salary slips. Its pay is
+      counted twice.
 - [ ] Decide on the reissued CDSL statement for September 2024. Its later version adds
       commission rows and changes the balances of one pledge.
 - [ ] Add the Coin label to the one Coin report that is filed elsewhere, then load it.
       It may be older than the label's checkpoint.
 - [ ] Fix any reader that refused a real document, and add a synthetic test for it.
-- [ ] Open the pull request from `phase-2B-investments` to `dev`. Only the migrations
-      have been merged so far.
+- [ ] Release [Vested](#vested) and compare it with the app.
 
-## Sources, in order
+## Sources
 
-| Order | Source | Take | Leave out | Settle first |
-|---|---|---|---|---|
-| 1 | **[NPS](nps.md)** | Contributions, units, NAV and charges for each tier and scheme | Alerts | How to fill the months that were never emailed |
-| 2 | **Vested** | US trades, dividends, taxes, fees and cash | Marketing and proxy mail | How to store dollars, and which exchange rate applies on which date |
-| 3 | **Wint Wealth** | Only PDFs that state bond details, interest or repayments | All other mail | Whether interest, principal and tax are printed separately |
-| 4 | **EPF** | Employee and employer contributions, interest, transfers and withdrawals | - | How files arrive, because older ones may not be in Gmail |
-| 5 | **[Salary records](salary.md)** | Earnings, deductions and net pay for each month | Personal and employer details | Deployment and the upload |
+| Source | State |
+|---|---|
+| Zerodha, Coin and CDSL | Live on `dev`. The checks above are left. |
+| [NPS](nps.md) | Live on `dev`. Some months were never emailed. |
+| [Salary slips](salary.md) | Live on `dev` |
+| Physical gold and silver | Typed by hand and loaded |
+| Gold bonds and corporate bonds | Typed by hand and loaded |
+| EPF, PPF and the employer share plan | Typed by hand and loaded |
+| **Vested** | **Next.** Built, not deployed. See below. |
 
-**Not planned:** Angel One, Paytm, INDmoney and Appreciate.
+**Not planned:** Wint Wealth, Angel One, Paytm, INDmoney and Appreciate. Wint Wealth is not
+needed, because the bonds are already recorded and their interest is matched to bank rows.
 
-**PPF and fixed deposits need no reader of their own.** The ledger takes them from the bank
-statements that are already stored. See [below](#ppf-and-fixed-deposits).
+Readers for EPF passbooks and PPF statements can follow later.
 
-**EPF has two parts.** Load the older statements once, then add new ones as they are
-issued. Files that are not in Gmail use the [private upload](#private-upload).
-
-Each source follows the same steps:
+A new source follows these steps:
 
 1. Look at real samples from different years, and record the layouts without their values.
 2. Agree on the fields, the identity of a document and the totals that prove it complete.
@@ -60,18 +53,54 @@ Each source follows the same steps:
 5. Deploy BookKeeper, then the Email Reader. Add the label last.
 6. Load a short period, account for every document, then load the full history.
 
+## Vested
+
+**Built and tested locally. Not deployed.** Vested sends no regular account statement by email.
+It sends an email for each event, and tax files once a year.
+
+| Source | Gives | Limits |
+|---|---|---|
+| Buy or sell order email | Fund, units, price, amount and time | None found |
+| Recurring order email | One table for several orders | Can say "and 1 others" and leave that order out. Some months have no email. |
+| Dividend email | Fund, amount and date | The amount is before US tax. Some dividends have no email. |
+| Deposit email | Dollar amount | One deposit has only a bank approval email |
+| Yearly tax files (Excel and PDF) | Sales, dividends with tax, interest, lending income and the rupee rate of each | No purchases, units held or cash balance |
+
+**How it works:**
+
+- One table, `us_transactions`, holds every movement in dollars. The
+  [data model](../data-model.md#investment-drafts) describes it.
+- The emails use the same route as the Coin reports. The Email Reader exports only the printed
+  cells, and BookKeeper checks them. A recurring email that leaves out an order is refused.
+- Emails received before 1 April 2025 are excluded, because they leave out orders and round the
+  units. Those rows are typed by hand and loaded once from a private file.
+- Tax, interest, lending income and dividends without an email are typed from the yearly files.
+  Excel files have no reader.
+- For rupee values, use the rate in the yearly files for tax. Current value needs a daily rate
+  later.
+
+**Release in this order:**
+
+1. Deploy migration 0025, then BookKeeper, then the Email Reader.
+2. Load the private rows.
+3. Fix the Gmail filter. Some recent Vested emails do not have the label, and discovery would
+   miss them.
+4. Enable the `Market/Brokers/Vested` label row last, and run discovery.
+5. Run the [review queries](../../personal_finance/data-auto-deploy/review/us_transactions.sql),
+   and compare the units and cash with the Vested app.
+
+**Every year:** type in the tax, interest, lending income and missing dividends from the new tax
+file. Until then, cash is an estimate.
+
 ## Private upload
 
-Some documents are downloaded by hand and never reach Gmail. They need one small upload
-route, which does not exist yet. Build it after NPS, which has missing months, and use it for EPF
-and income documents too.
+Some documents are downloaded by hand and never reach Gmail. A local command checks and
+uploads them. It exists for [salary slips](salary.md) only, and other documents can reuse
+it.
 
 - Keep the files in a private folder outside the repository. Never commit a file, its name
   or a real sample.
-- A local command checks each file, removes its password in memory and uploads it. It
-  prints counts and reason codes only.
-- Start with the [salary records](salary.md), which have no password. That design covers the S3
-  folder and the event.
+- Print counts and reason codes only.
 - Use a separate S3 prefix. Only the uploader may write to it, and only BookKeeper may
   read it.
 - Store the fields that are needed. Do not store names, employee or tax numbers, bank
@@ -79,8 +108,8 @@ and income documents too.
 - Use the same identity checks as other documents, so uploading a file twice is safe.
 - Decide how long the original stays in S3 after its rows are verified.
 
-**Decide first:** BookKeeper must not unlock files, and today only the Email Reader does.
-The upload command would be a second, reviewed place that does.
+**Decide before adding files with a password:** BookKeeper must not unlock files, and today
+only the Email Reader does. The upload command would be a second, reviewed place that does.
 
 ## The goal: replace the spreadsheet
 
@@ -91,17 +120,17 @@ provides.
 | View | Can come from | State |
 |---|---|---|
 | Income and spending by month and category | Bank and card statements | Rows are stored. The ledger and categories are missing. |
-| Income, deductions and tax | Income documents, checked against the bank credit | Planned |
-| Mutual fund orders | Coin reports, checked by CDSL | Readers deployed |
-| Indian shares | Contract notes and CDSL | Readers deployed |
-| Bonds, including gold bonds | Typed by hand. CDSL checks the units, and bank statements show the interest. | Migration `0022` built, not applied |
-| US shares and funds | Vested | Planned |
-| Employer share plan | Typed by hand, checked by the salary slips | Migration `0024` built, not applied |
+| Income, deductions and tax | Salary slips, checked against the bank credit | Slips are live on `dev`. The link to the bank credit is missing. |
+| Mutual fund orders | Coin reports, checked by CDSL | Live on `dev` |
+| Indian shares | Contract notes and CDSL | Live on `dev` |
+| Bonds, including gold bonds | Typed by hand. CDSL checks the units, and bank statements show the interest. | Loaded on `dev` |
+| US shares and funds | Vested | [Built, not deployed](#vested) |
+| Employer share plan | Typed by hand, checked by the salary slips | Loaded on `dev` |
 | NPS | Its statements | Live on `dev` |
-| EPF and PPF | Typed by hand for now, checked by salary slips and bank statements | Migration `0023` built, not applied. Statement readers can follow. |
+| EPF and PPF | Typed by hand for now, checked by salary slips and bank statements | Loaded on `dev`. Statement readers can follow. |
 | Fixed deposits | Bank statements, through the ledger | Rows are stored. The ledger is missing. |
 | Loans: principal, interest and balance | Lender schedules | No reader. Bank statements show only the payment. |
-| Physical gold and silver | Typed by hand | Tables on `dev` |
+| Physical gold and silver | Typed by hand | Loaded on `dev` |
 | Other physical assets | Typed by hand | Needs an asset register |
 | Goals, targets and assumptions | Typed by hand | Needs a small settings table |
 | Net worth, allocation and gains | All of the above, with prices | Needs the register, prices and ledger |
@@ -120,8 +149,8 @@ identity, so that its records can be added up. It needs four parts:
 - **Positions:** units held on a date, calculated from the records and compared with the
   units that a statement prints.
 
-**Avoid counting twice.** CDSL can report holdings that Coin, contract notes or Wint Wealth
-also report. For each asset, choose one source for units and use the others as checks.
+**Avoid counting twice.** CDSL can report holdings that Coin, contract notes or the bond
+table also report. For each asset, choose one source for units and use the others as checks.
 
 ## Order after the sources
 
@@ -129,6 +158,7 @@ also report. For each asset, choose one source for units and use the others as c
 2. **Ledger:** link transfers, card payments, refunds and broker funding. Spending totals
    are wrong without it. See the [data model](../data-model.md#planned-ledger).
    It also covers PPF, fixed deposits, and the link from each income document to its bank credit.
+   Start from the rules that match bond interest to bank rows.
 3. **Prices and positions.**
 4. **Views** that match the spreadsheet. Run both side by side, and stop typing into a
    section only after it agrees for several months.
@@ -148,7 +178,6 @@ Bank statements may not show everything. Check these on real rows first:
 
 ## Open questions
 
-- Do documents exist for the employer share plan?
 - Do the stored bank statements show PPF interest and deposit renewals?
 - Which date should convert dollars to rupees: the trade, the settlement or the month end?
 - How far back should spending go? The spreadsheet has yearly sections.
