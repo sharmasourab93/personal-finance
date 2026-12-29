@@ -183,7 +183,7 @@ two together. An annual statement repeats the rows of its months. Both are store
 [pension queries](../personal_finance/data-auto-deploy/review/pension_coverage.sql) list
 missing months and compare the monthly rows with the annual ones.
 
-Migrations 0014 to 0018 are applied on `dev`. Migration 0019 is not deployed.
+Migrations 0014 to 0019 are applied on `dev`.
 
 ## Rules and what enforces them
 

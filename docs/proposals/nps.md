@@ -1,6 +1,7 @@
 # NPS statements
 
-**Built and tested locally. Not deployed.** This page describes how to read the National
+**Live on `dev`, except for the layout of November 2026, which still needs a BookKeeper
+deployment.** This page describes how to read the National
 Pension System (NPS) transaction statements that Protean sends by email. See
 [all proposals](README.md) and the [next sources](next-sources.md).
 
@@ -9,9 +10,9 @@ Pension System (NPS) transaction statements that Protean sends by email. See
 Read only the statement PDFs under the Gmail label `IT/Retirals/NPS`. The same label holds
 contribution alerts, which have no PDF. They are left out.
 
-The reader accepts all 24 statements that were emailed: two annual and 22 monthly. They
-cover April 2023 to February 2026. They were also saved to a local database, where a second
-copy of each was marked as a duplicate.
+The reader accepts all 25 statements that were emailed: two annual and 23 monthly. They
+cover April 2023 to February 2026, and November 2026. They were also saved to a local
+database, where a second copy of each was marked as a duplicate.
 
 ## What a statement contains
 
@@ -41,9 +42,19 @@ or log them. Notes and fee tables fill the other pages and are not read.
 - If a period ends on a weekend or holiday, the NAV is from an earlier day. The reader
   accepts up to seven days and keeps the date in the metadata.
 
+**The layout of November 2026** prints the same facts in another form:
+
+- Each scheme has its own transaction table, and the scheme summary has one row per scheme.
+- Scheme names end with `POP` or `DIRECT`. The name is stored as printed.
+- There is no NAV date, so it is empty in the metadata.
+- Each section prints only the status of its own tier. The reader cannot notice a missing
+  Tier II section, as it does in the older layout.
+- The transaction tables have no total for a charge. The reader compares the charges with the
+  investment summary. No sample with a charge exists yet.
+
 ## Checks
 
-All of these held in the 24 statements. The reader refuses a statement if one fails.
+All of these held in the 25 statements. The reader refuses a statement if one fails.
 
 | Check | Allowed difference |
 |---|---|
@@ -51,7 +62,8 @@ All of these held in the 24 statements. The reader refuses a statement if one fa
 | Closing units equal the units in the scheme summary | None |
 | Employee share plus employer share equals the contribution | None |
 | A contribution equals the sum of its scheme amounts | None |
-| A charge equals the sum of its scheme amounts | None |
+| A charge equals the sum of its scheme amounts, if the total is printed | None |
+| All charges of a period equal the charges in the investment summary | None |
 | Each contribution has units on the same date, for the same amount | None |
 | Scheme values add up to the value of the tier | None |
 | Gain equals value minus contributions plus withdrawals | None |
@@ -107,8 +119,7 @@ and the annual rows only for months of a tier without a monthly statement.
 
 ## Gaps
 
-- No statement was emailed for December 2025, January 2026, or any month after
-  February 2026. The annual statement for 2025-26 is also missing.
+- No statement was found for December 2025, January 2026, or March to October 2026. The annual statement for 2025-26 is also missing.
 - The first annual statement starts with units from earlier years. Older annual statements
   are needed for their dates and cost.
 
@@ -127,5 +138,5 @@ event starts BookKeeper, which writes the rows. The permissions and the event al
 3. Check that the statement passwords and the label are in place. Both use the name
    `IT/Retirals/NPS`. This was done on 29 December 2026.
 4. Run discovery for the label.
-5. Run the review queries. Expect 2 annual and 22 monthly statements, and December 2025 and
-   January 2026 as the only missing months. The last two queries should return no rows.
+5. Run the review queries. Expect 2 annual and 23 monthly statements. The missing months
+   are December 2025, January 2026, and March to October 2026. The last two queries should return no rows.

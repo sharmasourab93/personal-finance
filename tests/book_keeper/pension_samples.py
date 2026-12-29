@@ -256,3 +256,141 @@ def annual(pages):
     ):
         pages = alter(pages, old, new, every=True)
     return pages
+
+
+def recent_pages(split=False, charged=True):
+    """Print the layout of November 2026, with one table for each scheme.
+
+    The numbers are those of ``pension_pages``. ``split`` moves the last rows
+    of the second scheme to the next page.
+    """
+
+    def name(letter, tier, way):
+        return f"NPS TRUST- A/C SAMPLE\nSCHEME {letter} - TIER {tier} {way}"
+
+    def scheme_table(title, rows):
+        return [
+            [title, None, None, None, None],
+            ["Date", "Description", "Amount", "NAV", "Units"],
+            *rows,
+        ]
+
+    def section(tier, holdings, tables, receipts, summary):
+        header = _header(tier, True)
+        # Each section prints only the status of its own tier.
+        other = "Tier II Status" if tier == "I" else "Tier I Status"
+        header[1] = [
+            ["", "", "", ""] if row[2] == other else row for row in header[1]
+        ]
+        preference, totals, _ = _overview(tier, "E", *summary)
+        head = [
+            "Particulars",
+            "Scheme wise Value of your\nHoldings(Investments) (in Rs) "
+            "( E = U * N)",
+            "Total Units ( U )",
+            "NAV ( N )",
+        ]
+        return [
+            [*header, preference, totals],
+            [
+                "Investment Details - Scheme Wise Summary",
+                [head, *holdings],
+                "Changes made during the selected period\n"
+                "No change affected in this period.\n"
+                "Contribution/Redemption Details during the selected period",
+                _contributions(*receipts),
+                "Transaction Details",
+                *tables,
+            ],
+        ]
+
+    first, second = name("E", "I", "POP"), name("C", "I", "POP")
+    third = name("E", "II", "DIRECT")
+    equity, debt = [
+        scheme_table(
+            title,
+            [
+                ["01-Jan-26", "Opening Balance", "", "", opening],
+                [
+                    "09-Jan-26",
+                    "By Contribution for December,2025",
+                    amount,
+                    nav,
+                    units,
+                ],
+                *(
+                    [["20-Jan-26", "Billing for Q3, 2025-2026", *fee]]
+                    if charged
+                    else []
+                ),
+                ["31-Jan-26", "Closing Balance", "", "", closing],
+            ],
+        )
+        for title, opening, amount, nav, units, fee, closing in (
+            (
+                first,
+                "100.0000" if charged else "99.8000",
+                "750.00",
+                "15.0000",
+                "50.0000",
+                ("(3.00)", "15.0000", "(0.2000)"),
+                "149.8000",
+            ),
+            (
+                second,
+                "40.0000" if charged else "39.9600",
+                "250.00",
+                "25.0000",
+                "10.0000",
+                ("(1.00)", "25.0000", "(0.0400)"),
+                "49.9600",
+            ),
+        )
+    ]
+    rest = []
+    if split:
+        debt, rest = debt[:-2], [[debt[-2:]]]
+    unused = (("0",), ("0",), ("0",))
+    return [
+        *section(
+            "I",
+            [
+                [first, "2,396.80", "149.8000", "16.0000"],
+                [second, "1,298.96", "49.9600", "26.0000"],
+            ],
+            [equity, debt],
+            [
+                [
+                    "09-Jan-26",
+                    "For December, 2025",
+                    "Sample Company",
+                    "0.00",
+                    "1,000.00",
+                    "1,000.00",
+                ]
+            ],
+            (
+                ("3,695.76", "4", "3,000.00", "0.00", "695.76"),
+                unused,
+                "4.00" if charged else None,
+            ),
+        ),
+        *rest,
+        *section(
+            "II",
+            [[third, "475.00", "25.0000", "19.0000"]],
+            [
+                scheme_table(
+                    third,
+                    [
+                        ["01-Jan-26", "Opening Balance", "", "", "25.0000"],
+                        ["31-Jan-26", "Closing Balance", "", "", "25.0000"],
+                    ],
+                )
+            ],
+            [],
+            (("475.00", "1", "500.00", "0.00", "(25.00)"), unused),
+        ),
+        ["Notes\nThis page explains the statement."],
+        [[["Intermediary", "Charge"], ["CRA", "Synthetic fee"]]],
+    ]

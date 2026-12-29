@@ -11,7 +11,6 @@ from decimal import localcontext
 
 from book_keeper.investments.checks import check_sum
 from book_keeper.investments.pension import (
-    check_priced,
     check_receipts,
     check_totals,
     check_units,
@@ -27,27 +26,30 @@ from book_keeper.statement_readers.readers.investment_pdf import (
     require,
     single,
 )
+from book_keeper.statement_readers.readers.nps_statement_2026 import (
+    is_holdings,
+    is_scheme_table,
+    read_2026_holdings,
+    read_2026_transactions,
+)
+from book_keeper.statement_readers.readers.nps_statement_rows import (
+    MONTH,
+    TIERS,
+    read_holding,
+    read_movement,
+    read_schemes,
+)
 from book_keeper.statement_readers.utils.document_identity import document_key
 
 _DATE = re.compile(r"[0-9]{2}-[A-Z][a-z]{2}-[0-9]{2}")
 _DAY = r"[A-Z][a-z]{2} [0-9]{2}, ?[0-9]{4}"
-_TIERS = {"I": 1, "II": 2}
 _NAV_AGE = timedelta(days=7)
 _NO_CHANGE = "No change affected in this period."
-_MONTH = (
-    r"(?:January|February|March|April|May|June|July|August|September|October"
-    r"|November|December), ?[0-9]{4}"
-)
 # A withdrawal, switch or correction matches none of these and is refused.
 _RECEIPT = re.compile(
-    rf"For {_MONTH}|By Voluntary Contributions|Tier-2 Contribution"
+    rf"For {MONTH}|By Voluntary Contributions|Tier-2 Contribution"
 )
-_ALLOTMENT = re.compile(
-    rf"By Contribution for {_MONTH}|By Voluntary Contributions"
-    r"|Tier-2 Contribution"
-)
-_CHARGE = re.compile(r"Billing for Q[1-4], [0-9]{4}-[0-9]{4}")
-_SCHEME = re.compile(r"\S.* SCHEME ([ECGA]) - TIER (I{1,2})")
+_CONTINUED = ("contributions", "transactions", "scheme_transactions")
 _CONTRIBUTION_HEAD = [
     ["Date", "Particulars", "Uploaded By", "Contribution", "", ""],
     [
@@ -82,8 +84,10 @@ def _table_name(table):
         return "preference"
     if head[0].startswith("Value of your Holdings"):
         return "summary"
-    if head[:2] == ["Particulars", "References"]:
+    if head[:2] == ["Particulars", "References"] or is_holdings(head):
         return "holdings"
+    if is_scheme_table(table):
+        return "scheme_transactions"
     if head == ["Date", "Tier Type", "Transaction Type"]:
         return "changes"
     if head[:3] == ["Date", "Particulars", "Uploaded By"]:
@@ -107,7 +111,7 @@ def _sections(pages):
         )
         require(len(heading) <= 1 and (heading or sections), "pension_section")
         if heading:
-            section = {"tier": _TIERS[heading[0]], "text": "", "tables": {}}
+            section = {"tier": TIERS[heading[0]], "text": "", "tables": {}}
             section["period"] = single(rf"({_DAY}) To ({_DAY})", text)
             sections.append(section)
             last = None
@@ -117,22 +121,27 @@ def _sections(pages):
             first = clean(table[0][0])
             if (
                 position == 0
-                and last in ("contributions", "transactions")
+                and last in _CONTINUED
                 and (not first or _DATE.fullmatch(first))
             ):
-                require(
-                    len(table[0]) == len(tables[last][0]), "pension_continued"
-                )
-                tables[last] += table
+                # The newest scheme table is the one that continues.
+                target = tables[last]
+                if last == "scheme_transactions":
+                    target = target[-1]
+                require(len(table[0]) == len(target[0]), "pension_continued")
+                target += table
                 continue
             last = _table_name(table)
+            if last == "scheme_transactions":
+                tables.setdefault(last, []).append(list(table))
+                continue
             require(last not in tables, "pension_repeated_table")
             tables[last] = list(table)
     return sections
 
 
 def _identity(section):
-    """Return the account number and the tiers that need a section."""
+    """Return the account number and the printed status of each tier."""
     table = section["tables"].get("identity", [])
     cells = [
         (clean(row[i]), clean(row[i + 1]))
@@ -145,16 +154,45 @@ def _identity(section):
         len(account) == 1 and re.fullmatch(r"[0-9]{12}", account[0]),
         "pension_account",
     )
-    active = set()
-    for name, tier in _TIERS.items():
-        status = [v.lower() for k, v in cells if k == f"Tier {name} Status"]
-        require(
-            len(status) == 1 and status[0] in ("active", "not activated"),
-            "pension_tier_status",
-        )
-        if status[0] == "active":
-            active.add(tier)
+    active = {}
+    for name, tier in TIERS.items():
+        for label, value in cells:
+            if label == f"Tier {name} Status":
+                require(
+                    tier not in active
+                    and value.lower() in ("active", "not activated"),
+                    "pension_tier_status",
+                )
+                active[tier] = value.lower() == "active"
+    require(active.get(section["tier"]), "pension_tier_status")
     return account[0], active
+
+
+def _account(sections):
+    """Check that the sections belong together, and return the account."""
+    tiers = [section["tier"] for section in sections]
+    period = sections[0]["period"]
+    accounts = set()
+    for section in sections:
+        account, active = _identity(section)
+        accounts.add(account)
+        # The layout of 2026 prints only the status of its own tier, so a
+        # missing section cannot be noticed there.
+        require(
+            section["period"] == period
+            and (
+                (
+                    len(active) == 1
+                    and "scheme_transactions" in section["tables"]
+                )
+                or [tier for tier, on in active.items() if on] == tiers
+            ),
+            "pension_sections",
+        )
+    require(
+        len(accounts) == 1 and tiers == sorted(set(tiers)), "pension_sections"
+    )
+    return accounts.pop()
 
 
 def _period(printed):
@@ -168,19 +206,6 @@ def _period(printed):
         start.day == 1 and end == start.replace(day=last), "pension_period"
     )
     return start, end, "monthly"
-
-
-def _schemes(cells, tier):
-    """Read each scheme heading as its letter and printed name."""
-    schemes = []
-    for cell in cells:
-        name = clean(cell)
-        match = _SCHEME.fullmatch(name)
-        require(match and _TIERS[match[2]] == tier, "pension_scheme")
-        schemes.append((match[1], name))
-    letters = [letter for letter, _ in schemes]
-    require(letters and len(set(letters)) == len(letters), "pension_scheme")
-    return schemes
 
 
 def _holdings(table, tier, end, frequency):
@@ -197,27 +222,14 @@ def _holdings(table, tier, end, frequency):
     nav_date = printed_date(nav_day[1], "%d-%b-%y")
     # A period can end on a weekend or holiday, which has no NAV of its own.
     require(end - _NAV_AGE <= nav_date <= end, "pension_nav_date")
-    result = []
-    schemes = _schemes(table[0][2:], tier)
-    for column, (scheme, name) in enumerate(schemes, 2):
-        cells = tuple(row[column] for row in table[1:])
-        value, units, nav = map(number, cells)
-        require(value >= 0 and units >= 0 and nav > 0, "pension_holdings")
-        entry = PensionEntry(
-            kind="holding",
-            frequency=frequency,
-            tier=tier,
-            scheme=scheme,
-            scheme_name=name,
-            as_of=end,
-            amount=value,
-            nav=nav,
-            units=units,
-            raw_cells=cells,
+    schemes = read_schemes(table[0][2:], tier)
+    holdings = [
+        read_holding(
+            [row[column] for row in table[1:]], scheme, tier, end, frequency
         )
-        check_priced(entry)
-        result.append(entry)
-    return schemes, result, nav_date
+        for column, scheme in enumerate(schemes, 2)
+    ]
+    return schemes, holdings, nav_date
 
 
 def _receipts(table, tier, start, end, frequency):
@@ -283,7 +295,7 @@ def _transactions(table, schemes, tier, start, end, frequency):
     require(
         len(table) >= 5
         and all(len(row) == width for row in table)
-        and _schemes(table[0][first::2], tier) == schemes
+        and read_schemes(table[0][first::2], tier) == schemes
         and not any(head[first + 1 :: 2])
         and [clean(c) for c in table[1]]
         == blank + ["Amount (Rs)", "Units"] * pairs
@@ -297,42 +309,23 @@ def _transactions(table, schemes, tier, start, end, frequency):
     groups = []
     previous = start
     for main, below in zip(rows[::2], rows[1::2], strict=True):
-        text = clean(main[1])
         day = printed_date(clean(main[0]), "%d-%b-%y")
-        charge = _CHARGE.fullmatch(text) is not None
         require(
-            (charge or _ALLOTMENT.fullmatch(text))
-            and previous <= day <= end
+            previous <= day <= end
             and not any(map(clean, below[:first] + below[first + 1 :: 2])),
             "pension_movement",
         )
         previous = day
         group = []
-        for index, (scheme, name) in enumerate(schemes):
+        for index, scheme in enumerate(schemes):
             at = first + 2 * index
-            cells = (main[at], main[at + 1], below[at])
-            amount, units, nav = map(number, cells)
-            require(
-                nav > 0
-                and (max(amount, units) <= 0 if charge else True)
-                and (min(amount, units) >= 0 if not charge else True),
-                "pension_direction",
+            cells = (main[1], main[at], main[at + 1], below[at])
+            group.append(
+                read_movement(
+                    cells, scheme, tier, day, frequency, (main[0], *cells)
+                )
             )
-            entry = PensionEntry(
-                kind="charge" if charge else "allotment",
-                frequency=frequency,
-                tier=tier,
-                scheme=scheme,
-                scheme_name=name,
-                as_of=day,
-                description=text,
-                amount=amount,
-                nav=nav,
-                units=units,
-                raw_cells=(main[0], main[1], *cells),
-            )
-            check_priced(entry)
-            group.append(entry)
+        charge = group[0].kind == "charge"
         printed = clean(main[2]) if first == 3 else ""
         require(bool(printed) == charge, "pension_charge")
         if charge:
@@ -420,17 +413,26 @@ def _read_tier(section, start, end, frequency):
             "summary",
             "holdings",
             "contributions",
-            "transactions",
         }
-        <= tables.keys(),
+        <= tables.keys()
+        and ("transactions" in tables) != ("scheme_transactions" in tables),
         "pension_missing_table",
     )
-    schemes, holdings, nav_date = _holdings(
-        tables["holdings"], tier, end, frequency
-    )
+    printed = tables["holdings"]
+    if "scheme_transactions" in tables:
+        require(is_holdings([clean(c) for c in printed[0]]), "pension_layout")
+        schemes, holdings = read_2026_holdings(printed, tier, end, frequency)
+        nav_date = None
+        movements_in, table = (
+            read_2026_transactions,
+            tables["scheme_transactions"],
+        )
+    else:
+        schemes, holdings, nav_date = _holdings(printed, tier, end, frequency)
+        movements_in, table = _transactions, tables["transactions"]
     receipts = _receipts(tables["contributions"], tier, start, end, frequency)
-    opening, groups, closing = _transactions(
-        tables["transactions"], schemes, tier, start, end, frequency
+    opening, groups, closing = movements_in(
+        table, schemes, tier, start, end, frequency
     )
     movements = [entry for group in groups for entry in group]
     check_units(opening, movements, closing, holdings)
@@ -438,6 +440,12 @@ def _read_tier(section, start, end, frequency):
         receipts, [group for group in groups if group[0].kind == "allotment"]
     )
     summary = _summary(tables["summary"], end)
+    # A summary without this column says that the period has no charges.
+    require(
+        -sum(e.amount for e in movements if e.kind == "charge")
+        == summary.get("charges", 0),
+        "pension_charge_total",
+    )
     check_totals(
         summary["value"],
         summary["contributed"],
@@ -447,7 +455,7 @@ def _read_tier(section, start, end, frequency):
     )
     details = {
         "tier": tier,
-        "nav_date": nav_date.isoformat(),
+        "nav_date": nav_date and nav_date.isoformat(),
         "summary": {name: str(value) for name, value in summary.items()},
         "opening_units": {k: str(v) for k, v in opening.items()},
         "preference": _preference(tables["preference"]),
@@ -470,17 +478,8 @@ class NpsStatementReader:
     def read(self, context):
         require(self.can_read(context), "pension_layout")
         sections = _sections(context.pdf_document.pdf.pages)
-        account, active = _identity(sections[0])
-        printed = sections[0]["period"]
-        require(
-            all(
-                _identity(s) == (account, active) and s["period"] == printed
-                for s in sections
-            )
-            and [s["tier"] for s in sections] == sorted(active),
-            "pension_sections",
-        )
-        start, end, frequency = _period(printed)
+        account = _account(sections)
+        start, end, frequency = _period(sections[0]["period"])
         entries, tiers = [], []
         with localcontext() as ctx:
             ctx.prec = 64

@@ -15,7 +15,8 @@ by merged pull request, newest first. Dates are merge dates.
 - An NPS statement reader for the monthly and annual PDFs of both tiers. It
   stores contributions, units, charges and holdings by scheme, and checks them
   against the printed totals. Personal details are not stored.
-- Draft migration 0019 for pension rows. Monthly and annual rows are both stored
+- Support for the NPS layout of November 2026, with one table for each scheme.
+- Migration 0019 for pension rows. Monthly and annual rows are both stored
   and marked, and a view counts each movement once.
 - A selection rule for the NPS label, and review queries that find missing months
   and compare the monthly statements with the annual one.
