@@ -8,6 +8,12 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Ledger plan
+
+- The ledger proposal has rules for matching, transfers, spending and missing data,
+  with proposed tables, checks and an order of work.
+- A list of data tests that close the source phase.
+
 ### Migration runner safety
 
 - The runner stops at the first migration that fails and lists the files that it
