@@ -8,6 +8,20 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Provident funds and share plan
+
+- Migration 0023 for PPF and EPF. EPF months point to their salary slip, and PPF
+  deposits point to their bank row.
+- Migration 0024 for shares bought through an employer share plan, with the
+  amount in the currency of the shares and in rupees.
+- Review queries that suggest bank rows and list what is missing.
+
+### Bonds
+
+- Migration 0022 for gold bonds and corporate bonds, and their purchases, sales,
+  interest and repayments. Each payment can point to its bank row.
+- Review queries that suggest the bank row of a bond payment.
+
 ### Physical gold and silver
 
 - Migration 0021 for items that are held and their purchases. Inherited items

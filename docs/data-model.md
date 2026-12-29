@@ -194,7 +194,28 @@ Migration 0021 adds two tables for physical gold and silver, which are typed by 
 is held. An item without a purchase is `inherited` and never shows a cost. `v_metal_items` gives
 each item its share of the purchase, by weight. The rows are loaded from a private file.
 
-Migrations 0014 to 0020 are applied on `dev`. Migration 0021 is not applied yet.
+Migration 0022 adds `bonds` and `bond_transactions` for gold bonds and corporate bonds, which are
+also typed by hand. A transaction is a `buy`, `sell`, `interest` or `repayment`. Its
+`bank_record_id` points to the bank row in `source_tracker` that shows the same money, so never
+add the two together. `v_bond_holdings` gives the units, cost and interest of each bond. The
+[bond queries](../personal_finance/data-auto-deploy/review/bond_bank_matches.sql) suggest bank
+rows for a person to confirm.
+
+Migration 0023 adds `retirement_transactions` for PPF and EPF. An EPF contribution points to its
+salary slip and uses the amount on it. A PPF deposit points to its bank row. Interest is added
+inside the account, so it points to neither. `v_retirement_balances` adds up each account, and
+`v_epf_salary_check` compares each month with its slip. The part that an employer pays into the
+pension scheme (EPS) is not in the balance.
+
+Migration 0024 adds `share_plan_transactions` for shares bought through an employer. Units, price
+and amount are in the currency of the shares, and `salary_amount` is the rupees on the slip. The
+views are `v_share_plan_holdings` and `v_share_plan_salary_check`. The
+[retirement queries](../personal_finance/data-auto-deploy/review/retirement_matches.sql) suggest
+bank rows and list what is missing.
+
+These rows repeat money that is already in a slip or a bank statement, so never add them together.
+
+Migrations 0014 to 0021 are applied on `dev`. Migrations 0022 to 0024 are not applied yet.
 
 ## Rules and what enforces them
 
