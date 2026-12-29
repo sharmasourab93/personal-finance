@@ -33,8 +33,8 @@ The [changelog](../CHANGELOG.md) has the details.
 
 ## Later
 
-1. **Investment statements:** finish loading Zerodha, Coin and CDSL, then add NPS,
-   Vested, Wint Wealth, EPF and income documents.
+1. **Investment statements:** finish checking Zerodha, Coin and CDSL, then release Vested. NPS,
+   salary slips, bonds, metals, provident funds and the share plan are on `dev`.
 2. **Alert matching:** link each saved alert to its confirmed transaction once
    the statement arrives.
 3. **Asset register:** give each asset one identity, and record assets that have no

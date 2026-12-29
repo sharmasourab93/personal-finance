@@ -8,6 +8,21 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Vested
+
+- A reader for Vested order, dividend and deposit emails. It refuses an email
+  that leaves out an order, and excludes emails received before April 2025.
+- Migration 0025 for the movements of the US account, with views for the units
+  held and the cash. Older rows, tax and interest are typed by hand.
+- Review queries that list possible repeats, dividends without tax and deposits
+  without a bank row.
+
+### Bank and card coverage
+
+- Review queries that list the days no bank or card statement covers, for each
+  account, without printing account numbers.
+- The plan for the next sources drops Wint Wealth.
+
 ### Provident funds and share plan
 
 - Migration 0023 for PPF and EPF. EPF months point to their salary slip, and PPF
