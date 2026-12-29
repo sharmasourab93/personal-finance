@@ -859,9 +859,12 @@ class IdentityTests(unittest.TestCase):
         )
 
         from tests.book_keeper.investment_samples import investment_context
-        from tests.book_keeper.pension_samples import ACCOUNT, pension_pages
-        from tests.book_keeper.test_nps_statement import alter
-        from tests.book_keeper.test_nps_statement import annual as yearly
+        from tests.book_keeper.pension_samples import (
+            ACCOUNT,
+            alter,
+            pension_pages,
+        )
+        from tests.book_keeper.pension_samples import annual as yearly
 
         pages = pension_pages(**options)
         pages = alter(pages, ACCOUNT, account, every=True)

@@ -1,4 +1,9 @@
-"""Invented pension statements in the printed layout. No real values."""
+"""Invented pension statements in the printed layout. No real values.
+
+The PostgreSQL checks also use this module, and they run without pytest.
+"""
+
+from tests.book_keeper.investment_samples import change
 
 ACCOUNT = "123456789012"
 PERSON = "SYNTHETIC PERSON"
@@ -215,3 +220,39 @@ def pension_pages(second=True, split=False, contributed=True):
         ["Notes\nThis page explains the statement."],
         [[["Intermediary", "Charge"], ["CRA", "Synthetic fee"]]],
     ]
+
+
+def alter(pages, old, new, *, every=False):
+    """Replace a whole cell, or else the first text that contains ``old``."""
+    if not every:
+        try:
+            return change(pages, old, new)
+        except IndexError:
+            pass
+    count = 0
+
+    def swap(value):
+        nonlocal count
+        if isinstance(value, (list, tuple)):
+            return [swap(item) for item in value]
+        if value is None or old not in value or (count and not every):
+            return value
+        count += 1
+        return value.replace(old, new)
+
+    result = swap(pages)
+    assert count
+    return result
+
+
+def annual(pages):
+    """Print the same rows as the statement of a financial year."""
+    for old, new in (
+        ("Jan 01, 2026 To Jan 31, 2026", "Apr 01, 2025 To Mar 31, 2026"),
+        ("01-Jan-26", "01-Apr-25"),
+        ("31-Jan-26", "31-Mar-26"),
+        ("NAV as on 30-Jan-26", "NAV as on 31-Mar-26"),
+        ("Jan 31, 2026", "Mar 31, 2026"),
+    ):
+        pages = alter(pages, old, new, every=True)
+    return pages
