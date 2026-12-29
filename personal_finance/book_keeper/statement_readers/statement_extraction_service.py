@@ -91,7 +91,8 @@ class StatementExtractionService:
                 result.transactions
                 or result.trades
                 or result.assets
-                or result.pensions,
+                or result.pensions
+                or result.salaries,
                 validated_empty=result.metadata.get("validated_empty") is True,
             )
         return replace(

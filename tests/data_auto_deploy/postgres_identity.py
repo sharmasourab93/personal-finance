@@ -179,6 +179,7 @@ INVESTMENT_TABLES = (
     "charge_source_tracker",
     "asset_source_tracker",
     "pension_source_tracker",
+    "salary_source_tracker",
 )
 
 
@@ -232,10 +233,10 @@ class IdentityTests(unittest.TestCase):
         admin.execute("CREATE SCHEMA source")
         admin.execute("SET search_path TO source, public")
         paths = sorted(SQL.glob("*.sql"))
-        if [p.name[:4] for p in paths[:19]] != [
-            f"{i:04d}" for i in range(1, 20)
+        if [p.name[:4] for p in paths[:20]] != [
+            f"{i:04d}" for i in range(1, 21)
         ]:
-            raise RuntimeError("Expected the 0001 through 0019 snapshot")
+            raise RuntimeError("Expected the 0001 through 0020 snapshot")
         for path in paths:
             if path.name.startswith("0014"):
                 # Seed a completed legacy document before the upgrade.
@@ -1019,6 +1020,168 @@ class IdentityTests(unittest.TestCase):
             [*before, (date(2026, 1, 1), 1, "charge", "monthly", 1)],
         )
 
+    def salary(self, code, layout="cells", month="May 2025"):
+        """Read an invented slip under an employee number of its own."""
+        from book_keeper.statement_readers.readers.salary_slip import (
+            SalarySlipReader,
+        )
+
+        from tests.book_keeper.investment_samples import investment_context
+        from tests.book_keeper.salary_samples import salary_pages
+
+        return SalarySlipReader().read(
+            investment_context(salary_pages(layout, month, code))
+        )
+
+    def test_salary_round_trip_and_correction(self):
+        result = self.salary("1111111", "lines")
+        self.assertTrue(self.save("salary", result))
+        self.assertFalse(
+            self.save("salary-copy", replace(result, pdf_sha256="e" * 64))
+        )
+        first = replace(result.salaries[0], description="Corrected")
+        with self.assertRaises(StatementRevisionConflict):
+            self.save(
+                "salary-changed",
+                replace(result, salaries=(first, *result.salaries[1:])),
+            )
+        fields = [
+            "month",
+            "kind",
+            "category",
+            "description",
+            "amount",
+            "year_to_date",
+            "raw_cells",
+        ]
+        stored = self.admin.execute(
+            f"""SELECT {", ".join(fields)}
+                FROM source.salary_source_tracker
+                JOIN source.bookkeeper_tracker USING (statement_uuid)
+                WHERE document_key = %s
+                ORDER BY source_row_locator::integer""",
+            (result.document_key,),
+        ).fetchall()
+        self.assertEqual(
+            [(*row[:-1], tuple(row[-1])) for row in stored],
+            [tuple(getattr(r, f) for f in fields) for r in result.salaries],
+        )
+        self.assertEqual(str(stored[0][4]), "50000.00")
+
+    def test_salary_constraints(self):
+        from psycopg.errors import CheckViolation, NotNullViolation
+
+        result = self.salary("2222222", "columns")
+        rows = {row.kind: row for row in reversed(result.salaries)}
+        cases = (
+            ("earning", {"amount": None}),
+            ("earning", {"year_to_date": None}),
+            ("earning", {"category": "guess"}),
+            ("earning", {"description": " "}),
+            ("earning", {"month": date(2025, 5, 2)}),
+            ("deduction", {"kind": "total"}),
+            ("deduction", {"amount": Decimal("NaN")}),
+            ("employer", {"year_to_date": None}),
+        )
+        for number, (kind, change) in enumerate(cases):
+            claim = self.writer.claim_statement(revision(f"salary-{number}"))
+            broken = replace(result, salaries=(replace(rows[kind], **change),))
+            with self.subTest(kind=kind, change=change):
+                with self.assertRaises((CheckViolation, NotNullViolation)):
+                    self.writer.save_statement(claim, broken)
+                self.assert_rolled_back(claim)
+
+    def test_salary_views_and_review_queries(self):
+        """Run in a database without the slips of the other tests."""
+        from psycopg.errors import InsufficientPrivilege
+
+        path = SQL.parents[1] / "review" / "salary_coverage.sql"
+        queries = path.read_text(encoding="utf-8").split(";")[:-1]
+        # March and April are in different financial years. May is missing,
+        # and June is from another employer.
+        slips = [
+            self.salary("3333333", month="March 2031"),
+            self.salary("3333333", "lines", month="April 2031"),
+            self.salary("4444444", "wide", month="June 2031"),
+        ]
+        slips[0].metadata["year_to_date_check"] = "MISMATCH"
+        with self.admin.transaction(force_rollback=True):
+            self.admin.execute("DELETE FROM source.salary_source_tracker")
+            self.admin.execute("""DELETE FROM source.bookkeeper_tracker
+                   WHERE duplicate_of IN (
+                       SELECT statement_uuid FROM source.bookkeeper_tracker
+                       WHERE statement_type = 'salary_slip')""")
+            self.admin.execute("""DELETE FROM source.bookkeeper_tracker
+                   WHERE statement_type = 'salary_slip'""")
+            writer = AuroraWriter(LocalClient(self.admin))
+            for number, slip in enumerate(slips):
+                claim = writer.claim_statement(revision(f"p/salary/{number}"))
+                self.assertTrue(writer.save_statement(claim, slip))
+            months = self.admin.execute(
+                """SELECT month, financial_year, employer, gross,
+                          provident_fund, pension, income_tax,
+                          professional_tax, other_deductions,
+                          total_deductions, net_pay
+                   FROM source.v_salary_by_month ORDER BY month"""
+            ).fetchall()
+            amounts = tuple(
+                map(
+                    Decimal,
+                    "71000.50 6000 0 5000.25 0 0 11000.25 60000.25".split(),
+                )
+            )
+            self.assertEqual(
+                months,
+                [
+                    (date(2031, 3, 1), 2030, "Employer 1", *amounts),
+                    (date(2031, 4, 1), 2031, "Employer 1", *amounts),
+                    (date(2031, 6, 1), 2031, "Employer 2", *amounts),
+                ],
+            )
+            years = self.admin.execute(
+                """SELECT financial_year, employer, months, net_pay
+                   FROM source.v_salary_by_year ORDER BY 1, 2"""
+            ).fetchall()
+            net = Decimal("60000.25")
+            self.assertEqual(
+                years,
+                [
+                    (2030, "Employer 1", 1, net),
+                    (2031, "Employer 1", 1, net),
+                    (2031, "Employer 2", 1, net),
+                ],
+            )
+            review = [self.admin.execute(q).fetchall() for q in queries]
+            # The year to date does not grow from June to July.
+            slip = self.salary("4444444", "wide", month="July 2031")
+            claim = writer.claim_statement(revision("p/salary/next"))
+            self.assertTrue(writer.save_statement(claim, slip))
+            lines = self.admin.execute(queries[4]).fetchall()
+        self.assertEqual(
+            review,
+            [
+                [("salary_slip", "COMPLETED", 3)],
+                [(date(2031, 5, 1),)],
+                [(date(2031, 3, 1),)],
+                [("earning", "Sample Award", 3)],
+                [],
+            ],
+        )
+        july = date(2031, 7, 1)
+        self.assertEqual(
+            lines,
+            [
+                (july, "deduction", "income_tax"),
+                (july, "deduction", "provident_fund"),
+                (july, "earning", "basic"),
+                (july, "earning", "house_rent"),
+                (july, "earning", None),
+            ],
+        )
+        for table in ("salary_source_tracker", "v_salary_by_month"):
+            with self.assertRaises(InsufficientPrivilege):
+                self.db.execute(f"SELECT * FROM source.{table}")
+
     def test_investment_failures_leave_no_rows(self):
         """Fail after the trades, and in the last of three asset batches."""
         from psycopg.errors import CheckViolation
@@ -1051,6 +1214,7 @@ class IdentityTests(unittest.TestCase):
             ("note", note),
             ("cas", cas),
             ("pension", pension),
+            ("salary", self.salary("6666666")),
         ):
             lost = self.writer.claim_statement(revision(f"lost-{name}"))
             self.admin.execute(
@@ -1172,6 +1336,8 @@ class IdentityTests(unittest.TestCase):
                     + (SELECT count(*) FROM source.asset_source_tracker s
                        WHERE s.statement_uuid = b.statement_uuid)
                     + (SELECT count(*) FROM source.pension_source_tracker s
+                       WHERE s.statement_uuid = b.statement_uuid)
+                    + (SELECT count(*) FROM source.salary_source_tracker s
                        WHERE s.statement_uuid = b.statement_uuid)
                FROM source.bookkeeper_tracker b WHERE b.statement_uuid = %s""",
             (claim.statement_uuid,),

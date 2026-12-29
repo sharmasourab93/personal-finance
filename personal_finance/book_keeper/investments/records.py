@@ -99,3 +99,21 @@ class PensionEntry:
     nav: Decimal | None = None
     units: Decimal | None = None
     raw_cells: tuple[str, ...]
+
+
+@dataclass(frozen=True, repr=False, kw_only=True)
+class SalaryEntry:
+    """One printed line of a salary slip.
+
+    ``kind`` is ``earning``, ``deduction`` or ``employer``, for what the
+    employer pays apart from the earnings. ``category`` is None when the label
+    is not a common one. It is never guessed.
+    """
+
+    month: date
+    kind: str
+    category: str | None
+    description: str
+    amount: Decimal | None
+    year_to_date: Decimal | None
+    raw_cells: tuple[str, ...]

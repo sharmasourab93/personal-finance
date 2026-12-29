@@ -84,6 +84,7 @@ _OPERATIONS = (
     ("INSERT INTO source.charge_source_tracker", "insert_investment", ()),
     ("INSERT INTO source.asset_source_tracker", "insert_investment", ()),
     ("INSERT INTO source.pension_source_tracker", "insert_investment", ()),
+    ("INSERT INTO source.salary_source_tracker", "insert_investment", ()),
     ("INSERT INTO source.investment_source_tracker", "insert_orders", ()),
     ("INSERT INTO source.source_tracker", "insert_rows", ()),
     (

@@ -143,8 +143,12 @@ def result_fingerprint(result: StatementResult) -> str | None:
     is empty without rows. Stored statements depend on it, so only documents
     with a key use this version. Only the file location is left out.
     """
-    if result.pensions or result.source_type == "pension_statement":
-        return _pension_fingerprint(result)
+    if result.source_type == "pension_statement":
+        return _family_fingerprint(result, "pension-v1", "pensions")
+    if result.source_type == "salary_slip":
+        return _family_fingerprint(result, "salary-v1", "salaries")
+    if result.pensions or result.salaries:
+        raise StatementValidationError("Invalid document result")
     if (
         result.trades
         or result.charges
@@ -246,28 +250,35 @@ def result_fingerprint(result: StatementResult) -> str | None:
     return sha256(content.encode("utf-8")).hexdigest()
 
 
-def _pension_fingerprint(result: StatementResult) -> str:
-    """Cover every field of a pension statement except its file location."""
+def _family_fingerprint(
+    result: StatementResult, version: str, family: str
+) -> str:
+    """Cover every field of a one-table document except its file location."""
+    rows = getattr(result, family)
+    others = {
+        "transactions",
+        "orders",
+        "trades",
+        "charges",
+        "assets",
+        "pensions",
+        "salaries",
+    } - {family}
     if (
-        not result.pensions
+        not rows
         or not result.document_key
-        or result.source_type != "pension_statement"
-        or result.transactions
-        or result.orders
-        or result.trades
-        or result.charges
-        or result.assets
+        or any(getattr(result, name) for name in others)
     ):
-        raise StatementValidationError("Invalid pension statement result")
+        raise StatementValidationError("Invalid document result")
     content = json.dumps(
         [
-            "pension-v1",
+            version,
             result.document_key,
             result.reader_key,
             result.source_type,
             result.account_identifier,
             result.metadata,
-            [asdict(row) for row in result.pensions],
+            [asdict(row) for row in rows],
         ],
         default=_encode_exact_value,
         ensure_ascii=False,

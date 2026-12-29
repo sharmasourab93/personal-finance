@@ -67,7 +67,8 @@ def _require_cash_only(client, tx, uid):
                to_regclass('source.asset_source_tracker') IS NOT NULL,
                to_regclass('source.trade_source_tracker') IS NOT NULL,
                to_regclass('source.charge_source_tracker') IS NOT NULL,
-               to_regclass('source.pension_source_tracker') IS NOT NULL
+               to_regclass('source.pension_source_tracker') IS NOT NULL,
+               to_regclass('source.salary_source_tracker') IS NOT NULL
     """,
     )
     for table, exists in zip(
@@ -77,6 +78,7 @@ def _require_cash_only(client, tx, uid):
             "trade_source_tracker",
             "charge_source_tracker",
             "pension_source_tracker",
+            "salary_source_tracker",
         ),
         present,
         strict=True,
