@@ -135,6 +135,11 @@ settings.
    [`test_reader_contract.py`](tests/book_keeper/test_reader_contract.py), which
    runs the same checks on every reader. Add separate tests for anything specific
    to the layout, and for a similar document that must be rejected.
+6. Add the sample to
+   [`test_stored_identity.py`](tests/book_keeper/test_stored_identity.py) and its
+   values to `stored_identity.json`. The failing test prints them. Never change
+   the values of an existing sample without a migration plan, because stored rows
+   depend on them.
 
 Keep an existing `reader_key` unchanged. It is stored with each transaction and
 is part of the transaction hash.

@@ -1,0 +1,167 @@
+{
+  "zerodha_broker_ledger": {
+    "fingerprint": "f500cd8e2a4386de7d83b226205aa5248dd479e4b0c223da59835bdec0f338f1",
+    "document_key": "5da65741060884679ead08f8ecd488ab145a834238e785317497f5a6f1c21d3c",
+    "stored_values": "8b7bf6b4619a54f9f94162654638ad75e32fdb03e61a4240f689ddd6072351dc"
+  },
+  "bob_bank_account": {
+    "fingerprint": "1d9e6c13ee4a32d72db8843a0219aa6da50dc867a90e0a2e62bb0a4f2befcfef",
+    "document_key": null,
+    "stored_values": "d97f46a61527bd30d3597c7067687d66cb84e4d9b0f6c7a9bec7a300fe47284f"
+  },
+  "hdfc_bank_account": {
+    "fingerprint": "e28d3bf1bb5b615c3fe6cecc76834a999f134d08fa077b418a6a7025e371dcbb",
+    "document_key": null,
+    "stored_values": "e44665cf99df7bf5f99609c90184eebe2db9e7ea8e2e5a05c454355003b58fcf"
+  },
+  "icici_bank_account": {
+    "fingerprint": "a26f608849672cae2b34555fdfcac57e92dda056d8f28ad7e435ad21f294ce2f",
+    "document_key": null,
+    "stored_values": "e40d3246ea7ce6d3531c929c860cc493d422bb77defa0c8242ff172cb643be12"
+  },
+  "sbi_bank_account": {
+    "fingerprint": "b32e14d3b0047f5518a477f7d510b4b9bc6a2aa0776cecaabf4782d7d5f34e39",
+    "document_key": null,
+    "stored_values": "85d1d6fdfa595ad16045cc2077a1998a357dcd83507cdee930690bfc16b3ccdf"
+  },
+  "federal_credit_card": {
+    "fingerprint": "088ce50b3cdabbe758f393ea363e3be8b45daec72b035b45f5de8e0902547c43",
+    "document_key": null,
+    "stored_values": "84e6226262f24b13c04527f0ea162db7d3921c5e31cd97853294f693df370698"
+  },
+  "hdfc_credit_card": {
+    "fingerprint": "929bf0a0754a2b29eb8ff4d6ac94b146b92dc5bf5595aa327e86669de604d317",
+    "document_key": null,
+    "stored_values": "ad3c8ea408c0922e5a79800a5b568becb23cb7c30b755f4f7d535c5e833e237d"
+  },
+  "icici_credit_card": {
+    "fingerprint": "ae3f5c6dc7fe84d5ad04aaba9aa90d6911a28694fdc0038ad7f2ba006569a2b1",
+    "document_key": null,
+    "stored_values": "00c98e74de330d4b672321a946f1ac6f431bccd6de91bdaa754ba07703b149fe"
+  },
+  "sbi_credit_card": {
+    "fingerprint": "5fdfed2e7897e59d4c754f255c29baa96c848c36a8b7d7f8c63dafff488b78b3",
+    "document_key": null,
+    "stored_values": "43535bb87dc95bd30c168823cc5e09782d1f625e356870480b8031cc4fbddd11"
+  },
+  "icici_credit_card, custom font": {
+    "fingerprint": "1f56bcf2e0319684d0b5a7e2813f09f60e187d5d662fb6c3b59b59f86da4e856",
+    "document_key": null,
+    "stored_values": "1a1879060cc43e792d3c33d67275289011a038011fcf817f7f04af928e676fdd"
+  },
+  "hdfc_bank_account, merged row": {
+    "fingerprint": "fbb4f2037e2e1214bf8afb4f108306a9c6da9ff5e01dd65da1e4c878f2954aa5",
+    "document_key": null,
+    "stored_values": "4e5d9aa4c231c695dab90307780e6f42404c9f7946bf4f4f1c8c90ef93418bbe"
+  },
+  "zerodha_broker_ledger, older": {
+    "fingerprint": "b427e26b04358e2bc5ec250c9ac23fa1bb3d2ac4b9971b9e524f71af01f11bfc",
+    "document_key": "448780961a2eeacf2f7d9097e0efeb7272de9eb6ad522734381b307fa18b7f6f",
+    "stored_values": "e001ac32bd4b1c2761fb224aa0be3e4c3f8db4541fcbe51be92293d0f0d0d491"
+  },
+  "zerodha_contract_note": {
+    "fingerprint": "f33c5fd49063a8380dad0773b47918325457e0d50b1ca73b28ee7a30a4bffdc3",
+    "document_key": "f8adc122797aa3167cc9b51a051255495ad674b48143e4c987777ade20a2c3dd",
+    "stored_values": "57a2b1718ae2faeeffab6cde76a659284bd8b199eadcc711db3dd4c89a37e575"
+  },
+  "zerodha_contract_note, early 2024": {
+    "fingerprint": "4c0311174e24f10b3287001a97eb3441adb8b454ff7488b07d1ae026432f9c87",
+    "document_key": "f8adc122797aa3167cc9b51a051255495ad674b48143e4c987777ade20a2c3dd",
+    "stored_values": "8ff987e541a445c50d243e244c621baaca137e02583fb6d9630cc03008c45c5d"
+  },
+  "zerodha_contract_note, late 2024": {
+    "fingerprint": "4c7a7286ca1d12c27f126cdde0e602c650e0685542fd81d9228e4a5d291b3398",
+    "document_key": "6584b6400af845767ad1f5f372a9f4e3d0e79660fbcf292fc0eac95008d97e68",
+    "stored_values": "ace26d15350e65787f03a7993f204f814e7c22a37a8e372349019d799f12acfa"
+  },
+  "cdsl_cas": {
+    "fingerprint": "489d27d85dcc9e8590c56a4a637260741556d85017d76d108552b1df2e5ee23c",
+    "document_key": "42c87cbc7e66d610cea6977517459b8f11a7b4c5dd1b0c0e659ec1d7fbc79367",
+    "stored_values": "01c9c70b48817b8a27f645de4bdc94202df946d9269bcc6e83a74b7a65c5b651"
+  },
+  "cdsl_cas, wide": {
+    "fingerprint": "863b8ed1d4f6d596888416a22278ddcc816e22a07b569307b3201c1a069308b3",
+    "document_key": "42c87cbc7e66d610cea6977517459b8f11a7b4c5dd1b0c0e659ec1d7fbc79367",
+    "stored_values": "a98eea99c0ac136fe5c1823f4f7437a91aead9aae0861e3c73afba68adea8641"
+  },
+  "cdsl_cas, commission": {
+    "fingerprint": "91f35730f23bc5d92471b4e005b52e568ddde2f4c096a5620b30dd0864f38f5d",
+    "document_key": "42c87cbc7e66d610cea6977517459b8f11a7b4c5dd1b0c0e659ec1d7fbc79367",
+    "stored_values": "7a305aa8b7c02fbd1411acf79bab022f54bc34bfbbd35a5868191caf2bd6bd1d"
+  },
+  "cdsl_cas, older": {
+    "fingerprint": "9dd071eaebd0263de3f398b073d9a5936683abe1a17bae688444c9f409358377",
+    "document_key": "42c87cbc7e66d610cea6977517459b8f11a7b4c5dd1b0c0e659ec1d7fbc79367",
+    "stored_values": "f43f9be3bf593ee3a44ca467ee1850cb302a1628f5ea27d643388275627729b1"
+  },
+  "nps_statement": {
+    "fingerprint": "db0e07a81c03380199ddb66739c786b3fba989118904198dc5a343d58d2a8dc1",
+    "document_key": "561e8b4595d2b1aa113e1020d88703a65ec22a9d6303ef3cb2a69645eb6099a3",
+    "stored_values": "412e598a58db53325a140d7f21a85ab72c8599dcb7e71a5030b766db0fa0e608"
+  },
+  "nps_statement, annual": {
+    "fingerprint": "996fa35cb4b8bc70905986ae2090b6e1a34e1795ed8077414a40271aa65ebe34",
+    "document_key": "27e24091d57aaf6878e81ac945847ab43376871ba4cbf8a28d1cdb4eeb71d633",
+    "stored_values": "5cdb04d9e97de5cd729ae4a0b74427f813131babf8945c435030924de9651f3f"
+  },
+  "nps_statement, 2026": {
+    "fingerprint": "5e226de70aa0775a1fbb4a261be5fc186f6ef50555da80039713bce233584106",
+    "document_key": "561e8b4595d2b1aa113e1020d88703a65ec22a9d6303ef3cb2a69645eb6099a3",
+    "stored_values": "f1116a883329911fb4f6f88511afe511b7904f292361604ea0a56d06c8388d11"
+  },
+  "salary_slip, columns": {
+    "fingerprint": "cbd6028622fd183fab786df4fdf9c198707e3ce064e7d5ddd4ae42b7dff46cf0",
+    "document_key": "d8f2f4ebe8164a6d1ede07f6f6855b7cb20eb130b757fe2d16c88a3bcecff04a",
+    "stored_values": "99029e2700321d49049f3c1d3ad052b26eb02341518659bc9721b37d3c66473d"
+  },
+  "salary_slip, cells": {
+    "fingerprint": "653938a2cf97a525512c2aa078d27cc520b3cd9699af2dcd40f62803a52fbb44",
+    "document_key": "d8f2f4ebe8164a6d1ede07f6f6855b7cb20eb130b757fe2d16c88a3bcecff04a",
+    "stored_values": "f4d1a883ab223ccedbd9afb237ab42943780486a5d0a29147634723848080bcd"
+  },
+  "salary_slip, wide": {
+    "fingerprint": "653938a2cf97a525512c2aa078d27cc520b3cd9699af2dcd40f62803a52fbb44",
+    "document_key": "d8f2f4ebe8164a6d1ede07f6f6855b7cb20eb130b757fe2d16c88a3bcecff04a",
+    "stored_values": "f4d1a883ab223ccedbd9afb237ab42943780486a5d0a29147634723848080bcd"
+  },
+  "salary_slip, lines": {
+    "fingerprint": "a3d7428daaf1d92acba327944fca452c9f27ade87fafcedee135afa7dbf477cb",
+    "document_key": "d8f2f4ebe8164a6d1ede07f6f6855b7cb20eb130b757fe2d16c88a3bcecff04a",
+    "stored_values": "df115eed8ba82463469e48c7664d57fa12d9ed80c40edad7f07e694aa2c3d9c9"
+  },
+  "coin_report_v1, allotment": {
+    "fingerprint": "bd5510361fba000c21f2740a0a317382bf4c5f3debc71a8531b80f9ea6739a1f",
+    "document_key": "5df0dcf24f160df24d8b32103796cb1cd660853d1d04b6688783f09c6c6638dc",
+    "stored_values": "947c8d62c0f3160ea23f2564bb64b1066f30f5edefe47f0268c0381d6639af99"
+  },
+  "coin_report_v1, redemption": {
+    "fingerprint": "64f6627a45583c62348fbab4254fc9d413e9e80b311aff61088e989265ef4e98",
+    "document_key": "5df0dcf24f160df24d8b32103796cb1cd660853d1d04b6688783f09c6c6638dc",
+    "stored_values": "d1bd9158b5f9c7314a4c8d23e88dc03d9170023961c3353520a51364512e2cb6"
+  },
+  "coin_report_v1, shortened amount": {
+    "fingerprint": "a2aca15886b604b3470a8e7422b33d26a8f5fc0d0efe1383da7cf0b2a871c748",
+    "document_key": "5df0dcf24f160df24d8b32103796cb1cd660853d1d04b6688783f09c6c6638dc",
+    "stored_values": "4502fd0a9a646fa95a33671dc8f86c74d4a1b8d1ff9e5adcfa37bfd6bcf85756"
+  },
+  "vested_email_v1, order": {
+    "fingerprint": "bd18b20842cc1f971a31be29b55263fe6fb3b6fc911edc68efd737f2720281fa",
+    "document_key": "4efb15f5bcc65e4d1f3b98384777daf87249ac1934cc74f11564a5b6d6ec10c4",
+    "stored_values": "0b52b3345ece82969f8f9308f43cb7190404dff120f72788827e0b7d28d6481f"
+  },
+  "vested_email_v1, dividend": {
+    "fingerprint": "5a867e13ee7136b487c2b82537c5fec8b36e74c8b66b964990c19412ac55c0d8",
+    "document_key": "4efb15f5bcc65e4d1f3b98384777daf87249ac1934cc74f11564a5b6d6ec10c4",
+    "stored_values": "c4a02be21bb71b5c6af44974bb596f1bcc01594cd379976d8421d72fedb9bddb"
+  },
+  "vested_email_v1, deposit": {
+    "fingerprint": "2491d6d9b4e1803e91a00c01193e6ee783683e345c7b22cdb8392c67e6da3285",
+    "document_key": "4efb15f5bcc65e4d1f3b98384777daf87249ac1934cc74f11564a5b6d6ec10c4",
+    "stored_values": "922e01c23094a25a790ce3424ddb69381bdb7d5bd77dd24126eb17e91f431d02"
+  },
+  "vested_email_v1, recurring": {
+    "fingerprint": "8ff0777ae51c327c5469f09efe29b29d075b11556a511a87aff701f36e6ab396",
+    "document_key": "4efb15f5bcc65e4d1f3b98384777daf87249ac1934cc74f11564a5b6d6ec10c4",
+    "stored_values": "20a5cb18bf759dd75333d76b3c35e00efbfacd20d0c882bced597987f396bf88"
+  }
+}
