@@ -188,7 +188,7 @@ def main():
     )
     parser.add_argument(
         "--instance-type",
-        choices=("t4g.nano", "t4g.micro"),
+        choices=("t4g.nano", "t4g.micro", "t4g.small", "c7g.medium"),
         help="Size to use when starting. Keeps the current size if omitted.",
     )
     parser.add_argument(
@@ -220,7 +220,7 @@ def main():
         print(f"Aurora tunnel: {detail}", file=sys.stderr)
         if "InsufficientInstanceCapacity" in detail:
             print(
-                "AWS has no free hosts of this size. Try the other "
+                "AWS has no free hosts of this size. Try another "
                 "--instance-type, or try again later.",
                 file=sys.stderr,
             )

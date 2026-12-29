@@ -12,13 +12,15 @@ on:
           - start
           - stop
       instance_type:
-        description: Host size when starting. Use micro if nano has no capacity.
+        description: Host size when starting. If one has no capacity, try the next.
         type: choice
         required: true
         default: t4g.nano
         options:
           - t4g.nano
           - t4g.micro
+          - t4g.small
+          - c7g.medium
 
 permissions:
   contents: read
