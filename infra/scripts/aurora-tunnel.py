@@ -86,7 +86,33 @@ def tunnel_target(aws, stack_name, fallback_instance_id):
     return instance_id, document
 
 
-def manage_tunnel(aws, stack_name, action, fallback_instance_id=None):
+def resize_tunnel(aws, instance_id, state, instance_type):
+    """Change the size of a stopped host. A running host is never resized."""
+    current = aws_command(
+        aws,
+        "ec2", "describe-instances", "--instance-ids", instance_id,
+        "--query", "Reservations[0].Instances[0].InstanceType", "--output", "text",
+        capture=True,
+    )
+    if current == instance_type:
+        return
+    if state != "stopped":
+        raise ValueError(
+            f"The tunnel is running as {current}. Stop it before changing "
+            f"it to {instance_type}."
+        )
+    print(f"Changing the tunnel from {current} to {instance_type}.", flush=True)
+    aws_command(
+        aws,
+        "ec2", "modify-instance-attribute", "--instance-id", instance_id,
+        "--instance-type", json.dumps({"Value": instance_type}),
+        capture=True,
+    )
+
+
+def manage_tunnel(
+    aws, stack_name, action, fallback_instance_id=None, instance_type=None
+):
     instance_id, document = tunnel_target(
         aws, stack_name, fallback_instance_id if action != "connect" else None
     )
@@ -114,6 +140,8 @@ def manage_tunnel(aws, stack_name, action, fallback_instance_id=None):
     if state == "stopping":
         aws_command(aws, "ec2", "wait", "instance-stopped", *instance)
         state = "stopped"
+    if instance_type:
+        resize_tunnel(aws, instance_id, state, instance_type)
     if state == "stopped":
         print(f"Starting tunnel instance {instance_id}.", flush=True)
         aws_command(aws, "ec2", "start-instances", *instance, capture=True)
@@ -159,6 +187,11 @@ def main():
         help="Existing EC2 instance to start or stop if the tunnel stack is absent.",
     )
     parser.add_argument(
+        "--instance-type",
+        choices=("t4g.nano", "t4g.micro"),
+        help="Size to use when starting. Keeps the current size if omitted.",
+    )
+    parser.add_argument(
         "--profile",
         help="AWS CLI profile. Defaults to the local tunnel profile when AWS "
         "credentials or a profile are not set in the environment.",
@@ -175,10 +208,22 @@ def main():
     ):
         aws.extend(("--profile", "personal-finance-aurora-tunnel"))
     try:
-        manage_tunnel(aws, args.stack_name, args.action, args.fallback_instance_id)
+        manage_tunnel(
+            aws,
+            args.stack_name,
+            args.action,
+            args.fallback_instance_id,
+            args.instance_type,
+        )
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or "").strip() or str(exc)
         print(f"Aurora tunnel: {detail}", file=sys.stderr)
+        if "InsufficientInstanceCapacity" in detail:
+            print(
+                "AWS has no free hosts of this size. Try the other "
+                "--instance-type, or try again later.",
+                file=sys.stderr,
+            )
         return 1
     except (OSError, ValueError) as exc:
         print(f"Aurora tunnel: {exc}", file=sys.stderr)
