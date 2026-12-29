@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections.abc import Iterator
+from decimal import Decimal
 
 from pdfplumber.page import Page
 
@@ -113,7 +114,7 @@ class HdfcBankStatementReader:
                         row[1] or "",
                         money_cell(row[2]),
                         money_cell(row[3]),
-                        money_cell(row[4]),
+                        _balance(row[4]),
                         page_number,
                         value_date=(
                             parse_date(value_date[1]) if value_date else None
@@ -133,6 +134,14 @@ class HdfcBankStatementReader:
             int(counts[1]) if counts else None,
             int(counts[2]) if counts else None,
         )
+
+
+def _balance(value: str | None) -> Decimal:
+    """Read a running balance, which is negative when overdrawn."""
+    value = (value or "").strip()
+    if value.startswith("-") and value[1:2].isdigit():
+        return -money_cell(value[1:])
+    return money_cell(value)
 
 
 def _transaction_rows(
