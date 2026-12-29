@@ -131,6 +131,7 @@ Resources:
             object:
               key:
                 - wildcard: "*/statements/*"
+                - prefix: "pfin-sourab/salary/"
 
 Outputs:
   QueueArn:
