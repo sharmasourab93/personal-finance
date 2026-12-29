@@ -8,6 +8,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Physical gold and silver
+
+- Migration 0021 for items that are held and their purchases. Inherited items
+  have no cost.
+
 ### Salary slips
 
 - A salary slip reader for four layouts. It stores each earning, deduction and

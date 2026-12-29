@@ -100,7 +100,8 @@ provides.
 | NPS and EPF | Their statements | Planned |
 | PPF and fixed deposits | Bank statements, through the ledger | Rows are stored. The ledger is missing. |
 | Loans: principal, interest and balance | Lender schedules | No reader. Bank statements show only the payment. |
-| Physical assets | Typed by hand | Needs an asset register |
+| Physical gold and silver | Typed by hand | Migration `0021` built, not applied |
+| Other physical assets | Typed by hand | Needs an asset register |
 | Goals, targets and assumptions | Typed by hand | Needs a small settings table |
 | Net worth, allocation and gains | All of the above, with prices | Needs the register, prices and ledger |
 
