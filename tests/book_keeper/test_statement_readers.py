@@ -140,6 +140,40 @@ Debit Count Credit Count
         with self.assertRaisesRegex(ExtractionError, "coverage"):
             reader.read(context_for(text, broken, words))
 
+    def test_hdfc_bank_accepts_a_month_without_transactions(self) -> None:
+        text = """HDFC Bank Savings Account Details
+Account Number : XXXX1234
+Statement From : 01/09/2026 To 30/09/2026
+Opening Balance Debit Amount Credit Amount Closing Balance
+100.00 0.00 0.00 100.00
+Debit Count Credit Count
+0 0
+"""
+        reader = HdfcBankStatementReader()
+        self.assertTrue(reader.can_read(context_for(text, [], [])))
+        result = reader.read(context_for(text, [], []))
+        self.assertEqual(result.transactions, [])
+        self.assertIs(result.metadata["validated_empty"], True)
+        self.assertEqual(
+            result.metadata["statement_period"], ["2026-09-01", "2026-09-30"]
+        )
+        for old, new, error in (
+            # Money moved, so a missing table is not a quiet month.
+            ("0.00 0.00 100.00", "0.00 5.00 105.00", StatementValidationError),
+            ("0.00 0.00 100.00", "5.00 5.00 100.00", StatementValidationError),
+            # The table heading is there, but its rows were not found.
+            (
+                "Opening Balance Debit",
+                "Txn Date Withdrawals\nOpening Balance Debit",
+                ExtractionError,
+            ),
+        ):
+            changed = context_for(text.replace(old, new), [], [])
+            with self.subTest(new), self.assertRaises(error):
+                reader.read(changed)
+        counted = context_for(text.replace("0 0\n", "1 0\n"), [], [])
+        self.assertFalse(reader.can_read(counted))
+
     def test_sbi_savings_table_ignores_fixed_deposit_summary(self) -> None:
         text = """SBIN0000001 TRANSACTION DETAILS
 SAVINGS ACCOUNT

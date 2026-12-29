@@ -28,6 +28,9 @@ from book_keeper.statement_readers.utils.statement_pdf import (
 )
 from book_keeper.statement_readers.utils.text import first_match
 
+# A month without transactions prints no table, only these counts.
+_NO_TRANSACTIONS = re.compile(r"Debit Count\s+Credit Count\s+0\s+0\b")
+
 
 class HdfcBankStatementReader:
     """Extract and reconcile HDFC bank account transaction tables."""
@@ -45,7 +48,7 @@ class HdfcBankStatementReader:
         return (
             bool(re.search(r"\bHDFC(?:\s+Bank|\d{7})", text, re.I))
             and "Savings Account Details" in text
-            and "Withdrawals" in text
+            and ("Withdrawals" in text or bool(_NO_TRANSACTIONS.search(text)))
         )
 
     def read(self, context: StatementContext) -> StatementResult:
@@ -117,7 +120,8 @@ class HdfcBankStatementReader:
                         ),
                     )
                     parsed_count += 1
-        if not table_count or parsed_count != anchor_count:
+        quiet = "Txn Date" not in text and _NO_TRANSACTIONS.search(text)
+        if not (table_count or quiet) or parsed_count != anchor_count:
             raise ExtractionError(
                 "HDFC bank transaction table coverage mismatch"
             )

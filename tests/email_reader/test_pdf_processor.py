@@ -388,7 +388,7 @@ def annotations_after_rewrite(processor, monkeypatch, unreadable):
     with monkeypatch.context() as patch:
         patch.setattr(DictionaryObject, "__getitem__", read)
         for page in reader.pages:
-            processor._skip_unreadable_signature_value(page)
+            processor._repair_annotations(page)
     output = processor._rewrite_unencrypted(reader)
     page = PdfReader(BytesIO(output), strict=True).pages[0]
     return [item.get_object() for item in page["/Annots"]]
@@ -423,5 +423,55 @@ def test_another_unreadable_field_value_is_left_to_the_strict_copy(
 def test_a_page_without_annotations_is_unchanged(processor, make_pdf):
     page = PdfReader(BytesIO(make_pdf(pages=1))).pages[0]
     before = dict(page)
-    processor._skip_unreadable_signature_value(page)
+    processor._repair_annotations(page)
     assert dict(page) == before
+
+
+def pdf_with_repeated_setting(field):
+    """Encrypt a page whose form field defines its text style twice."""
+    with PdfWriter() as writer:
+        page = writer.add_blank_page(width=200, height=300)
+        stream = DecodedStreamObject()
+        stream.set_data(_PAGE_CONTENT)
+        page.replace_contents(stream)
+        page[NameObject("/Annots")] = ArrayObject(
+            [
+                writer._add_object(
+                    DictionaryObject(
+                        {
+                            NameObject("/Type"): NameObject("/Annot"),
+                            NameObject("/Subtype"): NameObject("/Widget"),
+                            NameObject("/FT"): NameObject(field),
+                            NameObject("/DA"): TextStringObject("style"),
+                            NameObject("/DX"): TextStringObject("style"),
+                        }
+                    )
+                )
+            ]
+        )
+        writer.encrypt(_PASSWORD, algorithm="AES-256")
+        output = BytesIO()
+        writer.write(output)
+    document = output.getvalue()
+    assert document.count(b"/DX") == 1
+    # The same length, so every offset in the file stays correct.
+    return document.replace(b"/DX", b"/DA")
+
+
+def test_a_button_that_repeats_a_setting_is_unlocked(processor):
+    unlocked = processor.unlock_pdf(
+        pdf_with_repeated_setting("/Btn"), _PASSWORD
+    )
+
+    page = PdfReader(BytesIO(unlocked), strict=True).pages[0]
+    button = page["/Annots"][0].get_object()
+    assert (button["/FT"], button["/DA"]) == ("/Btn", "style")
+    assert page.get_contents().get_data().strip() == _PAGE_CONTENT.strip()
+
+
+@pytest.mark.parametrize("field", ["/Tx", "/Sig"])
+def test_another_field_that_repeats_a_setting_is_refused(processor, field):
+    with pytest.raises(PdfProcessingError) as caught:
+        processor.unlock_pdf(pdf_with_repeated_setting(field), _PASSWORD)
+
+    assert caught.value.code == "pdf_rewrite_failed"

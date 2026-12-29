@@ -1144,6 +1144,71 @@ class IdentityTests(unittest.TestCase):
         reader = CoinReader(source.bucket, "p/investments/", store)
         return source, reader.read(source)
 
+    def test_loan_payments(self):
+        """Split a bank payment, and refuse parts that do not add up."""
+        from psycopg.errors import CheckViolation, UniqueViolation
+
+        self.assertTrue(self.save("loan", sample("loan", kind="bank_account")))
+        record, paid = self.admin.execute(
+            """SELECT source_record_id, amount FROM source.source_tracker
+               ORDER BY source_record_id DESC LIMIT 1"""
+        ).fetchone()
+        add = """INSERT INTO source.loan_payments
+            (loan, instalment, payment_month, payment, principal, interest,
+             extra_repayment, balance, bank_record_id)
+            VALUES ('example', %s, %s, %s, %s, %s, %s, %s, %s)"""
+        good = (1, date(2026, 1, 1), 100, 90, 10, 0, 500, None)
+        self.admin.execute(add, good)
+        self.admin.execute(
+            add, (2, date(2026, 2, 1), 100, 95, 5, 5, 400, record)
+        )
+        rows = self.admin.execute(
+            """SELECT instalment, balance_difference, bank_amount,
+                      bank_difference
+               FROM source.v_loan_payments ORDER BY 1"""
+        ).fetchall()
+        self.assertEqual(
+            rows, [(1, None, None, None), (2, 0, paid, paid - 100)]
+        )
+        month = date(2026, 3, 1)
+        for error, values in (
+            (CheckViolation, (3, month, 100, 90, 11, 0, 300, None)),
+            (CheckViolation, (3, month, 100, 90, 10, 0, -5, None)),
+            (CheckViolation, (3, date(2026, 3, 2), 100, 90, 10, 0, 1, None)),
+            (UniqueViolation, (2, month, 100, 90, 10, 0, 300, None)),
+            (UniqueViolation, (3, month, 100, 90, 10, 0, 300, record)),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(add, values)
+
+    def test_holding_changes(self):
+        """A demerger moves cost, and an unbalanced one is listed."""
+        from psycopg.errors import CheckViolation
+
+        add = """INSERT INTO source.holding_changes
+            (event, kind, change_date, symbol, units, cost)
+            VALUES (%s, %s, '2026-05-01', %s, %s, %s)"""
+        for values in (
+            ("start", "opening", "PARENT", 10, 1000),
+            ("good", "demerger", "PARENT", 0, -300),
+            ("good", "demerger", "CHILD", 10, 300),
+            ("bad", "demerger", "PARENT", 0, -300),
+            ("bad", "demerger", "OTHER", 10, 200),
+        ):
+            self.admin.execute(add, values)
+        self.assertEqual(
+            self.admin.execute("""SELECT event, cost_difference
+                   FROM source.v_holding_changes_check""").fetchall(),
+            [("bad", -100)],
+        )
+        for values in (
+            ("x", "opening", "PARENT", -1, 5),
+            ("x", "demerger", "PARENT", 0, 5),
+            ("x", "demerger", "CHILD", 10, -5),
+        ):
+            with self.subTest(values), self.assertRaises(CheckViolation):
+                self.admin.execute(add, values)
+
     def test_us_transactions(self):
         """Save emails, add typed rows, and check the views and review."""
         from psycopg.errors import (
