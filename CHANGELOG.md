@@ -8,6 +8,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Stored identity tests
+
+- Transaction hashes, statement fingerprints and document keys are pinned to exact
+  values for every reader, so a refactor cannot change them unnoticed.
+
 ### Migration runner safety
 
 - The runner stops at the first migration that fails and lists the files that it

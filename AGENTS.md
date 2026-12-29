@@ -86,6 +86,8 @@ everything on merges to `dev` and manual runs.
 - Do not change `transaction_hash`, `statement_fingerprint` or an existing
   `reader_key` without a migration plan. Stored rows depend on them, and
   migration `0008` contains a matching SQL version of the fingerprint.
+  `tests/book_keeper/test_stored_identity.py` pins these values. If it fails, fix
+  the code instead of updating `stored_identity.json`.
 - `CONFLICT` from `source.prepare_statement` means a person must review the
   statement. Do not resolve it automatically.
 
