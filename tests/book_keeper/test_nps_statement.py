@@ -31,6 +31,7 @@ from tests.book_keeper.pension_samples import (
     alter,
     annual,
     pension_pages,
+    recent_pages,
 )
 
 
@@ -148,7 +149,7 @@ def test_a_rendered_pdf_gives_the_same_result(split):
         ("30-Jan-26", "23-Jan-26", "pension_nav_date"),
         ("30-Jan-26", "02-Feb-26", "pension_nav_date"),
         (ACCOUNT, "12345", "pension_account"),
-        ("Tier II Status", "Tier II State", "pension_tier_status"),
+        ("Tier II Status", "Tier II State", "pension_sections"),
         ("Active", "Frozen", "pension_tier_status"),
         ("Active", "Not Activated", "pension_sections"),
         ("To Jan 31, 2026", "To Jan 30, 2026", "pension_sections"),
@@ -246,3 +247,85 @@ def test_the_fingerprint_covers_every_row_and_rejects_mixed_results():
     ):
         with pytest.raises(StatementValidationError):
             result_fingerprint(changed)
+
+
+def test_the_layout_of_2026_gives_the_same_rows():
+    old, new = read(pension_pages()), read(recent_pages())
+    assert new.document_key == old.document_key
+
+    def rows(result):
+        return [
+            (r.kind, r.scheme, r.as_of, r.amount, r.units, r.nav)
+            for r in result.pensions
+            if r.tier == 1
+        ]
+
+    assert rows(new) == rows(old)
+    assert [r.kind for r in new.pensions if r.tier == 2] == ["holding"]
+    # The name of the fund is stored as printed, with how units are bought.
+    assert {r.scheme_name for r in new.pensions} == {
+        None,
+        "NPS TRUST- A/C SAMPLE SCHEME E - TIER I POP",
+        "NPS TRUST- A/C SAMPLE SCHEME C - TIER I POP",
+        "NPS TRUST- A/C SAMPLE SCHEME E - TIER II DIRECT",
+    }
+    first = new.metadata["tiers"][0]
+    assert first["nav_date"] is None
+    assert first["opening_units"] == {"E": "100.0000", "C": "40.0000"}
+    quiet = read(recent_pages(charged=False))
+    assert "charge" not in {r.kind for r in quiet.pensions}
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_the_layout_of_2026_as_a_pdf(split):
+    pages = recent_pages(split=split)
+    source = StatementInput("renamed.pdf", render_pdf(pages))
+    with PdfDocumentReader().open(source) as document:
+        context = StatementContext(source, document)
+        registry = build_default_service()._reader_registry
+        result = registry.resolve(context).read(context)
+    assert result_fingerprint(result) == result_fingerprint(
+        read(recent_pages())
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "code"),
+    [
+        ("50.0000", "50.0001", "total mismatch"),
+        ("750.00", "750.02", "pension_price"),
+        ("750.00", "750.01", "pension_receipts"),
+        ("(3.00)", "(3.01)", "pension_charge_total"),
+        ("4.00", "5.00", "pension_charge_total"),
+        ("2,396.80", "2,396.81", "total mismatch"),
+        ("Billing for Q3, 2025-2026", "Correction", "pension_movement"),
+        ("09-Jan-26", "10-Jan-26", "pension_receipts"),
+        ("20-Jan-26", "21-Jan-26", "pension_movement"),
+        ("Opening Balance", "Balance", "pension_balance"),
+        ("Description", "Details", "pension_table"),
+        ("NAV ( N )", "NAV", "pension_table"),
+        ("Tier I Status", "Tier I State", "pension_tier_status"),
+        ("TIER I POP", "TIER I OTHER", "pension_scheme"),
+    ],
+)
+def test_a_changed_statement_of_2026_is_refused(old, new, code):
+    pages = recent_pages()
+    if old.startswith("TIER"):
+        # The first match is in the choice of schemes, which is only kept.
+        pages[1:2] = alter(pages[1:2], old, new)
+    else:
+        pages = alter(pages, old, new)
+    with pytest.raises(StatementValidationError, match=code):
+        read(pages)
+
+
+def test_layouts_and_schemes_are_not_mixed():
+    old, new = pension_pages(second=False), recent_pages()
+    both = [*old[:2], new[1], *old[2:]]
+    with pytest.raises(StatementValidationError, match="repeated_table"):
+        read(both)
+    # A scheme table that is missing leaves a holding without movements.
+    pages = recent_pages()
+    del pages[1][-1]
+    with pytest.raises(StatementValidationError, match="pension_scheme"):
+        read(pages)

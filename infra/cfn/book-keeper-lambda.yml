@@ -119,12 +119,18 @@ Resources:
                 Action:
                   - s3:GetObject
                   - s3:GetObjectVersion
-                Resource: !Join
-                  - ""
-                  - - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-attachment-bucket-arn"
-                    - "/"
-                    - !Ref InputObjectPrefix
-                    - "*"
+                Resource:
+                  - !Join
+                    - ""
+                    - - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-attachment-bucket-arn"
+                      - "/"
+                      - !Ref InputObjectPrefix
+                      - "*"
+                  # Salary slips, uploaded by hand.
+                  - !Join
+                    - ""
+                    - - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-attachment-bucket-arn"
+                      - "/pfin-sourab/salary/*"
               - Sid: ConsumeInputQueue
                 Effect: Allow
                 Action:

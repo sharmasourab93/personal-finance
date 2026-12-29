@@ -23,6 +23,7 @@ from book_keeper.statement_readers.readers.cdsl_cas import CdslCasReader
 from book_keeper.statement_readers.readers.nps_statement import (
     NpsStatementReader,
 )
+from book_keeper.statement_readers.readers.salary_slip import SalarySlipReader
 from book_keeper.statement_readers.readers.zerodha_contract import (
     ZerodhaContractReader,
 )
@@ -71,6 +72,7 @@ def build_default_service() -> StatementExtractionService:
             ZerodhaContractReader(),
             CdslCasReader(),
             NpsStatementReader(),
+            SalarySlipReader(),
         ]
     )
 

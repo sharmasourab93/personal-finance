@@ -659,4 +659,14 @@ def test_bucket_announces_statements_and_alerts():
         if "Value: " in line
     ]
     prefix = "pfin-sourab/statements/"
-    assert values == [prefix, ".pdf", prefix, ".json"]
+    salary = "pfin-sourab/salary/"
+    assert values == [prefix, ".pdf", salary, ".pdf", prefix, ".json"]
+
+
+def test_salary_slips_reach_the_reader():
+    """The bucket, the queue, the permission and the upload must agree."""
+    from book_keeper.upload_salary import PREFIX
+
+    folder = Path(__file__).resolve().parents[2] / "infra/cfn"
+    for name in ("s3.yml", "sqs.yml", "book-keeper-lambda.yml"):
+        assert PREFIX in (folder / name).read_text("utf-8")

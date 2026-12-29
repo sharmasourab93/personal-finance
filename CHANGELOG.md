@@ -8,6 +8,17 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Salary slips
+
+- A salary slip reader for four layouts. It stores each earning, deduction and
+  employer contribution, and refuses a slip whose totals do not agree.
+- Migration 0020 for the salary rows, with views by month and by financial year,
+  and review queries that find missing months and labels without a category.
+- A command that checks slips locally and uploads them under their own names, in
+  a folder for each financial year. It uploads nothing unless told to.
+- The S3 event, the queue filter and the BookKeeper permission now include the
+  salary folder.
+
 ### NPS statements
 
 #### Added
@@ -15,7 +26,8 @@ by merged pull request, newest first. Dates are merge dates.
 - An NPS statement reader for the monthly and annual PDFs of both tiers. It
   stores contributions, units, charges and holdings by scheme, and checks them
   against the printed totals. Personal details are not stored.
-- Draft migration 0019 for pension rows. Monthly and annual rows are both stored
+- Support for the NPS layout of November 2026, with one table for each scheme.
+- Migration 0019 for pension rows. Monthly and annual rows are both stored
   and marked, and a view counts each movement once.
 - A selection rule for the NPS label, and review queries that find missing months
   and compare the monthly statements with the annual one.
@@ -58,7 +70,8 @@ by merged pull request, newest first. Dates are merge dates.
   AWS has no capacity for the usual one.
 - The investments proposal now covers four document families, in six slices.
 - A [plan](docs/proposals/next-sources.md) for the next sources and the asset register,
-  and a [design](docs/proposals/nps.md) for NPS statements.
+  with designs for [NPS statements](docs/proposals/nps.md) and
+  [salary records](docs/proposals/salary.md).
 - PDF discovery paces its Gmail requests, waits when Gmail limits them and does
   not read registered messages again, so an interrupted scan can be resumed.
 

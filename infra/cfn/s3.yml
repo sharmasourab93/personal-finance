@@ -102,6 +102,16 @@ Resources:
                       Value: pfin-sourab/statements/
                     - Name: suffix
                       Value: .pdf
+            # Salary slips, uploaded by hand.
+            - Event: "s3:ObjectCreated:*"
+              Topic: !Ref AttachmentNotificationTopicArn
+              Filter:
+                S3Key:
+                  Rules:
+                    - Name: prefix
+                      Value: pfin-sourab/salary/
+                    - Name: suffix
+                      Value: .pdf
             # Email alerts. Needs a BookKeeper that reads version 3 JSON.
             - Event: "s3:ObjectCreated:*"
               Topic: !Ref AttachmentNotificationTopicArn
