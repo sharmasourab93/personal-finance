@@ -1,0 +1,135 @@
+{
+  "timezone": "Asia/Kolkata",
+  "events": {
+    "ALL_STATEMENTS": {
+      "has_attachment": true,
+      "schedule": "cron(0 2 1 * ? *)",
+      "state": "ENABLED"
+    },
+    "ALL_ALERTS": {
+      "has_attachment": false,
+      "schedule": "cron(0 2 1 * ? *)",
+      "state": "ENABLED"
+    },
+    "BOB_BANK_STATEMENTS": {
+      "label": "Bank/BOB/Statements",
+      "has_attachment": true,
+      "schedule": "cron(0 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "HDFC_BANK_STATEMENTS": {
+      "label": "Bank/HDFC/ACStatements",
+      "has_attachment": true,
+      "schedule": "cron(5 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "HDFC_CARD_STATEMENTS": {
+      "label": "Bank/HDFC/CC-Statements",
+      "has_attachment": true,
+      "schedule": "cron(10 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "ICICI_BANK_STATEMENTS": {
+      "label": "Bank/ICICI",
+      "has_attachment": true,
+      "schedule": "cron(15 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "ICICI_CARD_STATEMENTS": {
+      "label": "Bank/ICICI/ICICI-CC",
+      "has_attachment": true,
+      "schedule": "cron(20 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "SBI_BANK_STATEMENTS": {
+      "label": "Bank/SBI/Statements",
+      "has_attachment": true,
+      "schedule": "cron(25 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "SBI_CARD_STATEMENTS": {
+      "label": "Bank/SBI/SBICC",
+      "has_attachment": true,
+      "schedule": "cron(30 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "NPS_STATEMENTS": {
+      "label": "IT/Retirals/NPS",
+      "has_attachment": true,
+      "schedule": "cron(35 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "CDSL_STATEMENTS": {
+      "label": "Market/Brokers/CDSL",
+      "has_attachment": true,
+      "schedule": "cron(40 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "ZERODHA_STATEMENTS": {
+      "label": "Market/Brokers/Zerodha/Statements",
+      "has_attachment": true,
+      "schedule": "cron(45 9 * * ? *)",
+      "state": "DISABLED"
+    },
+    "HDFC_CARD_ALERTS": {
+      "label": "Bank/HDFC/CCExpense",
+      "has_attachment": false,
+      "schedule": "cron(0 0/6 * * ? *)",
+      "state": "DISABLED"
+    },
+    "HDFC_BANK_ALERTS": {
+      "label": "Bank/HDFC/Update",
+      "has_attachment": false,
+      "schedule": "cron(5 0/6 * * ? *)",
+      "state": "DISABLED"
+    },
+    "ICICI_BANK_ALERTS": {
+      "label": "Bank/ICICI",
+      "has_attachment": false,
+      "schedule": "cron(10 0/6 * * ? *)",
+      "state": "DISABLED"
+    },
+    "ICICI_CARD_ALERTS": {
+      "label": "Bank/ICICI/ICICI-CC",
+      "has_attachment": false,
+      "schedule": "cron(15 0/6 * * ? *)",
+      "state": "DISABLED"
+    },
+    "SBI_ALERTS": {
+      "label": "Bank/SBI",
+      "has_attachment": false,
+      "schedule": "cron(20 0/6 * * ? *)",
+      "state": "DISABLED"
+    },
+    "SBI_BANK_ALERTS": {
+      "label": "Bank/SBI/Transactions",
+      "has_attachment": false,
+      "schedule": "cron(25 0/6 * * ? *)",
+      "state": "DISABLED"
+    },
+    "SBI_CARD_ALERTS": {
+      "label": "Bank/SBI/SBICC/Expenses",
+      "has_attachment": false,
+      "schedule": "cron(30 0/6 * * ? *)",
+      "state": "DISABLED"
+    },
+    "SCAPIA_CARD_ALERTS": {
+      "label": "Bank/Scapia",
+      "has_attachment": false,
+      "schedule": "cron(35 0/6 * * ? *)",
+      "state": "DISABLED"
+    },
+    "VESTED_ALERTS": {
+      "label": "Market/Brokers/Vested",
+      "has_attachment": false,
+      "schedule": "cron(40 0/6 * * ? *)",
+      "state": "DISABLED"
+    },
+    "ZERODHA_ALERTS": {
+      "label": "Market/Brokers/Zerodha/Alerts",
+      "has_attachment": false,
+      "schedule": "cron(45 0/6 * * ? *)",
+      "state": "DISABLED"
+    }
+  }
+}

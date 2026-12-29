@@ -21,7 +21,7 @@ The [changelog](../CHANGELOG.md) has the details.
 ## Next
 
 **Run without manual steps**
-- Start discovery on a schedule with EventBridge.
+- Deploy the [discovery schedules](architecture.md#discovery-schedules), which are built.
 - Send an alert when a message reaches a dead-letter queue.
 
 **Make changes safer**

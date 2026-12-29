@@ -17,7 +17,11 @@ while IFS= read -r file; do
       .github/scripts/build-lambda.sh)
       areas+=(book_keeper) ;;
     personal_finance/email_reader/* | tests/email_reader/* | \
-      .github/scripts/build-email-reader-lambda.sh)
+      .github/scripts/build-email-reader-lambda.sh | \
+      .github/scripts/render-discovery-schedules.py | \
+      .github/workflows/invoke-email-discovery.yml | \
+      infra/cfn/eventbridge.yml | \
+      infra/params/email-discovery-schedules.json)
       areas+=(email_reader) ;;
     personal_finance/data-auto-deploy/* | tests/data_auto_deploy/* | \
       .github/scripts/select-schema-files.py)

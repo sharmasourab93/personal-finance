@@ -470,6 +470,13 @@ def test_icici_card_reads_amounts_from_the_visible_font(registry):
     assert shop.reward_points == 3
 
 
+def test_icici_card_reads_every_digit_of_the_fourth_font(registry):
+    context = icici_glyphs(["KBCDE.FG", "HIJ.BK"], fonts=("VartaSet4",))
+    result = registry.resolve(context).read(context)
+    amounts = [str(row.amount) for row in result.transactions]
+    assert amounts == ["1234.56", "789.10"]
+
+
 @pytest.mark.parametrize(
     ("options", "reason"),
     [

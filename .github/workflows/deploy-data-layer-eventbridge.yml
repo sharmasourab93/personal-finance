@@ -7,17 +7,12 @@ on:
         description: Create a CloudFormation change set without executing it.
         type: boolean
         default: true
-      schedule_expression:
-        description: Cron, rate, or at expression for a disabled schedule. Leave blank to use the stack's current setting.
-        type: string
-        required: false
-        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: personal-finance-eventbridge-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-ap-south-1
+  group: personal-finance-eventbridge-dev-ap-south-1
   queue: max
   cancel-in-progress: false
 
@@ -25,14 +20,19 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+    environment: dev
     env:
-      ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+      ENV_NAME: dev
       AWS_REGION: ap-south-1
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
 
       - name: Configure deployment role
         uses: aws-actions/configure-aws-credentials@v4
@@ -49,10 +49,11 @@ jobs:
         shell: bash
         env:
           PREVIEW_ONLY: ${{ inputs.preview_only }}
-          SCHEDULE_EXPRESSION: ${{ inputs.schedule_expression }}
         run: |
           set -euo pipefail
-          template=infra/cfn/eventbridge.yml
+          # Schedules come from infra/params/email-discovery-schedules.json.
+          template="$RUNNER_TEMP/eventbridge.yml"
+          python .github/scripts/render-discovery-schedules.py > "$template"
           aws cloudformation validate-template --template-body "file://$template" >/dev/null
           deploy_args=(
             --stack-name "personal-finance-$ENV_NAME-eventbridge"
@@ -62,9 +63,6 @@ jobs:
             --tags Project=personal-finance "Environment=$ENV_NAME"
             --parameter-overrides "EnvironmentName=$ENV_NAME"
           )
-          if [[ -n "$SCHEDULE_EXPRESSION" ]]; then
-            deploy_args+=("ScheduleExpression=$SCHEDULE_EXPRESSION")
-          fi
           if [[ "$PREVIEW_ONLY" != false ]]; then
             deploy_args+=(--no-execute-changeset)
           fi

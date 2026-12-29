@@ -60,6 +60,7 @@ class IciciCreditCardReader:
     _translations = {
         "VartaSet2": str.maketrans("QHIJKLMNOP", "0123456789"),
         "VartaSet3": str.maketrans("ARSTUVWXYZ", "0123456789"),
+        "VartaSet4": str.maketrans("KBCDEFGHIJ", "0123456789"),
     }
     _summary_header = (
         "Previous Balance Purchases / Charges Cash Advances Payments / Credits"

@@ -8,7 +8,8 @@ the same statement twice.
 - **Works today:** the pipeline is deployed on AWS and processes real statements
   for one person, from four banks and four credit card issuers. Discovery is
   started manually.
-- **Planned:** scheduled discovery, investment statements, transaction alerts, a
+- **Built, not deployed:** scheduled discovery.
+- **Planned:** investment statements, transaction alerts, a
   ledger and reporting.
 
 ## Getting started
