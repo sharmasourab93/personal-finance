@@ -1,7 +1,7 @@
 """Exact investment evidence. Positions are assigned separately per collection."""
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 
@@ -116,4 +116,25 @@ class SalaryEntry:
     description: str
     amount: Decimal | None
     year_to_date: Decimal | None
+    raw_cells: tuple[str, ...]
+
+
+@dataclass(frozen=True, repr=False, kw_only=True)
+class UsTransaction:
+    """One movement in the US investment account.
+
+    ``kind`` is ``buy``, ``sell``, ``dividend`` or ``deposit``. The amount is
+    always positive. ``price`` is for one unit, and for a dividend it is what
+    each unit paid. A recurring order prints no symbol.
+    """
+
+    kind: str
+    transaction_date: date
+    executed_at: datetime | None
+    symbol: str | None
+    name: str | None
+    units: Decimal | None
+    price: Decimal | None
+    amount: Decimal
+    currency: str
     raw_cells: tuple[str, ...]
