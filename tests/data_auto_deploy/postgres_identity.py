@@ -1020,6 +1020,272 @@ class IdentityTests(unittest.TestCase):
             [*before, (date(2026, 1, 1), 1, "charge", "monthly", 1)],
         )
 
+    def test_bank_and_card_coverage(self):
+        """List each gap once, and never print an account number."""
+        path = SQL.parents[1] / "review" / "bank_card_coverage.sql"
+        queries = path.read_text(encoding="utf-8").split(";")[:-1]
+
+        def save(name, kind, account, first, last, period=True):
+            base = sample(name, kind=kind)
+            rows = [
+                replace(
+                    base.transactions[0],
+                    institution_key="coverage_" + kind,
+                    account_identifier=account,
+                    transaction_date=day,
+                )
+                for day in (first, last)
+            ]
+            metadata = dict(base.metadata)
+            if period:
+                metadata["statement_period"] = [
+                    first.isoformat(),
+                    last.isoformat(),
+                ]
+            if account is None:
+                rows, metadata["validated_empty"] = [], True
+            result = replace(
+                base,
+                reader_key="coverage_" + kind,
+                transactions=rows,
+                metadata=metadata,
+            )
+            self.assertTrue(self.save("coverage-" + name, result))
+
+        day = date
+        # The same account is masked in two ways. February is missing.
+        save(
+            "b1", "bank_account", "XX991234", day(2025, 1, 1), day(2025, 1, 31)
+        )
+        save("b2", "bank_account", "**1234", day(2025, 3, 1), day(2025, 3, 31))
+        save(
+            "b3", "bank_account", "XX991234", day(2025, 4, 1), day(2025, 4, 30)
+        )
+        # A second account must not hide the gap of the first.
+        save(
+            "b4", "bank_account", "XX995678", day(2025, 2, 1), day(2025, 2, 28)
+        )
+        save("b5", "bank_account", None, day(2025, 5, 1), day(2025, 5, 31))
+        # Without a printed period, only a long gap is listed.
+        for name, first, last in (
+            ("c1", day(2025, 1, 5), day(2025, 1, 28)),
+            ("c2", day(2025, 2, 10), day(2025, 2, 25)),
+            ("c3", day(2025, 4, 6), day(2025, 4, 20)),
+        ):
+            save(name, "credit_card", "4000XX4321", first, last, False)
+
+        results = [
+            [
+                row
+                for row in self.admin.execute(query).fetchall()
+                if any(str(cell).startswith("coverage_") for cell in row)
+            ]
+            for query in queries
+        ]
+        bank, card = "coverage_bank_account", "coverage_credit_card"
+        self.assertEqual(
+            results[0],
+            [
+                ("other", bank, "COMPLETED", None, 5),
+                ("other", card, "COMPLETED", None, 3),
+            ],
+        )
+        self.assertEqual(
+            [row[:6] for row in results[1]],
+            [
+                (bank, 1, 3, 0, day(2025, 1, 1), day(2025, 4, 30)),
+                (bank, 2, 1, 0, day(2025, 2, 1), day(2025, 2, 28)),
+                (card, 1, 3, 3, day(2025, 1, 5), day(2025, 4, 20)),
+            ],
+        )
+        self.assertEqual(
+            results[2],
+            [
+                (bank, 1, day(2025, 2, 1), day(2025, 2, 28), 28, "missing"),
+                (
+                    card,
+                    1,
+                    day(2025, 2, 26),
+                    day(2025, 4, 5),
+                    39,
+                    "missing or not used",
+                ),
+            ],
+        )
+        self.assertEqual(
+            results[3], [(bank, day(2025, 5, 1), day(2025, 5, 31), 1)]
+        )
+
+    def vested(self, name, content, received="2026-08-12T21:40:30+05:30"):
+        """Save one invented email through the real export and reader."""
+        import json
+        from datetime import datetime
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from book_keeper.investments.coin import CoinReader
+        from email_reader.file_processor.vested import export_event
+
+        when = datetime.fromisoformat(received)
+        key = sha256(name.encode()).hexdigest()
+        data = export_event(content, when) | {
+            "message_key": key,
+            "received_at": received,
+            "processed_at": "2026-08-13T00:00:00Z",
+        }
+        store = Mock()
+        store.read.return_value = SimpleNamespace(
+            content=json.dumps(data).encode()
+        )
+        source = replace(
+            revision("vested-" + name),
+            key=f"p/investments/{when:%Y/%b}/{key}.json",
+        )
+        reader = CoinReader(source.bucket, "p/investments/", store)
+        return source, reader.read(source)
+
+    def test_us_transactions(self):
+        """Save emails, add typed rows, and check the views and review."""
+        from psycopg.errors import (
+            CheckViolation,
+            InsufficientPrivilege,
+            RaiseException,
+            UniqueViolation,
+        )
+
+        from tests.book_keeper import vested_samples as samples
+
+        path = SQL.parents[1] / "review" / "us_transactions.sql"
+        queries = path.read_text(encoding="utf-8").split(";")[:-1]
+        emails = {
+            "buy": samples.order(),
+            "sell": samples.order("sell", "0.5", "$10.1", "$20.2"),
+            "dividend": samples.dividend(),
+            "deposit": samples.deposit(),
+            # One name matches SMPL, apart from its dots and case.
+            "recurring": samples.recurring(),
+        }
+        for name, content in emails.items():
+            source, result = self.vested(name, content)
+            claim = self.writer.claim_statement(source, "INVESTMENT_EMAIL")
+            self.assertTrue(self.writer.save_statement(claim, result))
+        stored = self.admin.execute(
+            """SELECT transaction_date, executed_at, units, price, amount,
+                      raw_cells, bank_record_id
+               FROM source.us_transactions WHERE kind = 'buy' AND units = 7"""
+        ).fetchone()
+        self.assertEqual(stored[0], date(2026, 8, 12))
+        self.assertEqual(
+            stored[1].timestamp(),
+            result.us_transactions[0].executed_at.timestamp() + 35 * 60,
+        )
+        self.assertEqual(
+            [str(v) for v in stored[2:5]], ["7", "20.02", "140.49"]
+        )
+        self.assertEqual(stored[5][0], samples.FUND)
+
+        typed = """INSERT INTO source.us_transactions
+            (source_row_locator, kind, transaction_date, symbol, name, units,
+             price, amount, currency) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'USD')"""
+        day = date(2026, 8, 11)
+        tax = ("tax-1", "tax", day, "SMPL", None, None, None, "0.38")
+        self.admin.execute(typed, tax)
+        self.admin.execute(
+            typed, ("int-1", "interest", day, None, None, None, None, "0.05")
+        )
+        with self.assertRaises(UniqueViolation):
+            self.admin.execute(typed, tax)
+        for row in (
+            ("x", "buy", day, "SMPL", None, None, "2", "2"),
+            ("x", "buy", day, None, None, "1", "2", "2"),
+            ("x", "dividend", day, None, "Fund", None, None, "2"),
+            ("x", "deposit", day, "SMPL", None, None, None, "2"),
+            ("x", "tax", day, "SMPL", None, "1", None, "2"),
+            ("x", "withdrawal", day, None, None, None, None, "-2"),
+            ("x", "fee", day, None, None, None, None, "2"),
+        ):
+            with self.subTest(row=row), self.assertRaises(CheckViolation):
+                self.admin.execute(typed, row)
+
+        self.assertEqual(
+            self.admin.execute(
+                """SELECT symbol, unmatched_name, units, bought, sold,
+                          dividends, tax, last_date
+                   FROM source.v_us_holdings ORDER BY 1"""
+            ).fetchall(),
+            [
+                (
+                    "SMPL",
+                    None,
+                    *map(Decimal, ("7.75", "165.49", "10.1", "1.5", "0.38")),
+                    date(2026, 8, 12),
+                ),
+                (
+                    None,
+                    "Other Fund",
+                    *map(Decimal, ("0.5", "10", "0", "0", "0")),
+                    date(2026, 8, 12),
+                ),
+            ],
+        )
+        cash = Decimal("1234.56") + Decimal("10.1") + Decimal("1.5")
+        cash += Decimal("0.05") - Decimal("0.38") - Decimal("175.49")
+        self.assertEqual(
+            self.admin.execute("SELECT * FROM source.v_us_cash").fetchall(),
+            [("USD", cash, day, Decimal(0))],
+        )
+
+        # An email that arrives again under another identity is reported.
+        source, result = self.vested("resent", emails["dividend"])
+        claim = self.writer.claim_statement(source, "INVESTMENT_EMAIL")
+        self.assertTrue(self.writer.save_statement(claim, result))
+        # A bank debit two days earlier explains the deposit.
+        bank = sample("us-bank", kind="bank_account")
+        debit = replace(
+            bank.transactions[0],
+            direction="debit",
+            amount=Decimal("111110.40"),
+            transaction_date=date(2026, 8, 10),
+        )
+        self.assertTrue(
+            self.save("us-bank", replace(bank, transactions=[debit]))
+        )
+        review = [self.admin.execute(q).fetchall() for q in queries]
+        self.assertIn(("dividend", "email", 2, day, day), review[0])
+        self.assertIn(("tax", "by hand", 1, day, day), review[0])
+        self.assertEqual(
+            [row[:5] for row in review[1]],
+            [("dividend", "SMPL", day, day, Decimal("1.5"))],
+        )
+        self.assertEqual(review[2], [(None, "Other Fund", Decimal("0.5"))])
+        self.assertIn((2026, "tax", 1, Decimal("0.38")), review[3])
+        self.assertEqual(review[4], [])
+        self.assertEqual([row[8] for row in review[5]], [Decimal("90.00")])
+        self.assertEqual(review[6][-1][0], "cash")
+
+        # The database refuses emailed rows without an active claim.
+        with self.assertRaises(RaiseException):
+            self.admin.execute("""INSERT INTO source.us_transactions
+                   SELECT (jsonb_populate_record(
+                       r, '{"source_row_locator": "999"}')).*
+                   FROM source.us_transactions r
+                   WHERE statement_uuid IS NOT NULL LIMIT 1""")
+        for sql in (
+            "SELECT amount FROM source.us_transactions",
+            "DELETE FROM source.us_transactions",
+            "UPDATE source.us_transactions SET amount = 1",
+            "SELECT * FROM source.v_us_cash",
+        ):
+            with self.assertRaises(InsufficientPrivilege):
+                self.db.execute(sql)
+
+        from book_keeper.recover import RecoveryBlocked, _require_cash_only
+
+        with self.assertRaises(RecoveryBlocked):
+            _require_cash_only(
+                TypedClient(self.admin), None, claim.statement_uuid
+            )
+
     def salary(self, code, layout="cells", month="May 2025"):
         """Read an invented slip under an employee number of its own."""
         from book_keeper.statement_readers.readers.salary_slip import (

@@ -98,7 +98,7 @@ class RecoveryTests(TestCase):
         if sql.startswith("SELECT to_regclass"):
             return record(
                 getattr(self, "investment_table", False),
-                *[False] * 5,
+                *[False] * 6,
             )
         if sql.startswith(
             "SELECT EXISTS (SELECT 1 FROM source.investment_source_tracker"
