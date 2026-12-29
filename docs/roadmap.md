@@ -33,12 +33,16 @@ The [changelog](../CHANGELOG.md) has the details.
 
 ## Later
 
-1. **Investment statements:** read broker and depository documents.
+1. **Investment statements:** finish loading Zerodha, Coin and CDSL, then add NPS,
+   Vested, Wint Wealth, EPF and income documents.
 2. **Alert matching:** link each saved alert to its confirmed transaction once
    the statement arrives.
-3. **Ledger:** link transfers, card payments and refunds so nothing is counted
-   twice. The [data model](data-model.md#planned-ledger) explains why.
-4. **Reporting:** summaries built from the ledger, not from raw statements.
+3. **Asset register:** give each asset one identity, and record assets that have no
+   statement.
+4. **Ledger:** link transfers, card payments and refunds so nothing is counted
+   twice. It also covers PPF and fixed deposits. The [data model](data-model.md#planned-ledger) explains why.
+5. **Reporting:** summaries built from the ledger, not from raw statements. The goal is
+   to replace the maintainer's spreadsheet.
 
-The [proposals](proposals/README.md) cover the first two. The ledger comes before
+The [proposals](proposals/README.md) cover the first three. The ledger comes before
 reporting, because totals from raw statements would be wrong.

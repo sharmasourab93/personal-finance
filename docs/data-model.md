@@ -174,7 +174,16 @@ year, so do not add movements across statements. A trigger refuses rows without 
 statement that has a document key. The writer role can insert rows but cannot read
 their values, change them or delete them.
 
-None of the migrations 0014 to 0018 is deployed.
+Migration 0019 adds `pension_source_tracker` for NPS statements, with the same trigger and
+permissions. Each row is a `receipt` (one contribution), an `allotment` (its units in one
+scheme), a `charge` or a `holding`, and its `frequency` says whether a monthly or an annual
+statement printed it. Allotments are the split of a receipt, so never add the
+two together. An annual statement repeats the rows of its months. Both are stored, and
+`v_pension_movements` counts each movement once, using the monthly rows first. The
+[pension queries](../personal_finance/data-auto-deploy/review/pension_coverage.sql) list
+missing months and compare the monthly rows with the annual ones.
+
+Migrations 0014 to 0018 are applied on `dev`. Migration 0019 is not deployed.
 
 ## Rules and what enforces them
 

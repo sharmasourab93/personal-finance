@@ -8,13 +8,26 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### NPS statements
+
+#### Added
+
+- An NPS statement reader for the monthly and annual PDFs of both tiers. It
+  stores contributions, units, charges and holdings by scheme, and checks them
+  against the printed totals. Personal details are not stored.
+- Draft migration 0019 for pension rows. Monthly and annual rows are both stored
+  and marked, and a view counts each movement once.
+- A selection rule for the NPS label, and review queries that find missing months
+  and compare the monthly statements with the annual one.
+
 ### Phase 2B investment ingestion
 
 #### Added
 
 - A Zerodha weekly Funds Ledger reader for active and empty weeks. It reads the
   current layout and the 17-column layout used until June 2026, including rows
-  and digits that ordinary table extraction loses. Pending obligations stay in statement metadata. Continuity can
+  and digits that ordinary table extraction loses, and a table heading that
+  moved to the next page. Pending obligations stay in statement metadata. Continuity can
   check the first movement against the preceding week's last balance.
 - A standalone, local PostgreSQL 16 test for the draft document identity
   migration, covering legacy compatibility, replay, conflicts and rollback.
@@ -41,7 +54,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 #### Changed
 
+- The Aurora tunnel workflow can start the host in one of four sizes, for when
+  AWS has no capacity for the usual one.
 - The investments proposal now covers four document families, in six slices.
+- A [plan](docs/proposals/next-sources.md) for the next sources and the asset register,
+  and a [design](docs/proposals/nps.md) for NPS statements.
 - PDF discovery paces its Gmail requests, waits when Gmail limits them and does
   not read registered messages again, so an interrupted scan can be resumed.
 

@@ -60,7 +60,7 @@ python tests/data_auto_deploy/postgres_identity.py
 
 The check creates a temporary cluster under /tmp with TCP disabled. It
 applies migrations 0001 through 0013, saves a synthetic legacy statement,
-applies the remaining drafts, 0014 to 0018, and exercises the writer as the
+applies the remaining drafts, 0014 to 0019, and exercises the writer as the
 database writer role. It checks both investment review queries.
 It uses a private Unix socket and accepts no connection string. It stops
 the server on exit. This tests PostgreSQL behaviour only. The Aurora Data
@@ -92,10 +92,9 @@ It also builds the BookKeeper and Email Reader Lambda packages after their tests
 
 ## Add a statement reader
 
-To describe a private document without sharing its contents, use the
-[layout capture tool](docs/proposals/investments.md#capture-a-layout).
-Only reviewed first rows can show labels. Check the masked output locally
-before sharing it. Never post the original file or password settings.
+To describe a private document, replace its digits and personal details, and
+check the result before sharing it. Never post the original file or password
+settings.
 
 1. Add a reader under
    [`readers/bank_accounts/`](personal_finance/book_keeper/statement_readers/readers/bank_accounts)

@@ -1,8 +1,7 @@
 # Investments
 
-**Phase 2B is implemented locally and awaits review. No investment routes are enabled.** See
-[all proposals](README.md). Live access, deployment and backfills require
-separate approval.
+**Phase 2B is deployed to dev, and its history is being loaded.** The remaining steps are in
+[next sources](next-sources.md#finish-phase-2b-first). See [all proposals](README.md).
 
 ## Goal
 
@@ -28,7 +27,7 @@ cost basis, capital gains, valuation and dashboards.
 | Contract Note | `zerodha_contract_note` | `trade_source_tracker`, `charge_source_tracker` | 0016, 0017 |
 | CDSL CAS | `cdsl_cas` | `asset_source_tracker` | 0018 |
 
-Nothing is deployed, and no label is enabled. The
+The labels are set in `PDF_RULES` and `COIN_LABELS`. The
 [validation report](investment-validation.md) lists the checks for each family and
 what is still unverified.
 
