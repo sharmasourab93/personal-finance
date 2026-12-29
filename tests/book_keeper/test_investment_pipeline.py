@@ -40,6 +40,7 @@ from tests.book_keeper.investment_samples import (
     note_pages,
     render_pdf,
 )
+from tests.book_keeper.pension_samples import pension_pages
 from tests.book_keeper.samples import document
 
 _LABEL = "Synthetic/Investments"
@@ -58,6 +59,7 @@ def locked(content):
 
 
 NOTE = locked(render_pdf(note_pages()))
+PENSION = locked(render_pdf(pension_pages()))
 CAS = locked(render_pdf(cas_pages(commission=True), True))
 
 
@@ -76,6 +78,7 @@ class Pipeline:
                 for name, action in (
                     (r"note.*\.pdf", "PROCESS"),
                     (r"cas.*\.pdf", "PROCESS"),
+                    (r"[0-9]+_[A-Za-z]+[0-9]+\.pdf", "PROCESS"),
                     (r"terms\.pdf", "EXCLUDE"),
                 )
             ),
@@ -192,6 +195,17 @@ def test_locked_attachments_become_rows_exactly_once(pipeline):
     assert pipeline.notify(_ACTIVE + "note-2.pdf", "four") == 0
     assert pipeline.notify(_ACTIVE + "cas-2.pdf", "five") == 0
     assert pipeline.tables() == expected
+
+
+def test_a_locked_pension_statement_becomes_rows_once(pipeline):
+    name = "1_Jan2026.pdf"
+    assert pipeline.receive({name: PENSION}).error_code is None
+    assert set(pipeline.objects) == {_ACTIVE + name}
+    assert pipeline.notify(_ACTIVE + name, "one") == 1
+    assert pipeline.tables() == {"pension_source_tracker": 10}
+    pipeline.receive({"2_Jan2026.pdf": PENSION}, "other")
+    assert pipeline.notify(_ACTIVE + "2_Jan2026.pdf", "two") == 0
+    assert pipeline.tables() == {"pension_source_tracker": 10}
 
 
 def test_an_archived_file_is_acknowledged_without_being_read(

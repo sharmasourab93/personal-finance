@@ -273,7 +273,12 @@ def test_every_registered_reader_has_a_sample(registry):
     # Investment documents hold no cash rows, so they have their own cases
     # in test_investment_readers.py.
     keys = {reader.reader_key for reader in registry._readers}
-    assert keys == {*BUILDERS, "zerodha_contract_note", "cdsl_cas"}
+    assert keys == {
+        *BUILDERS,
+        "zerodha_contract_note",
+        "cdsl_cas",
+        "nps_statement",
+    }
 
 
 @pytest.mark.parametrize("key", BUILDERS)

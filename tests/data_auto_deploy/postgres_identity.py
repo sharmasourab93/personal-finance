@@ -178,6 +178,7 @@ INVESTMENT_TABLES = (
     "trade_source_tracker",
     "charge_source_tracker",
     "asset_source_tracker",
+    "pension_source_tracker",
 )
 
 
@@ -231,10 +232,10 @@ class IdentityTests(unittest.TestCase):
         admin.execute("CREATE SCHEMA source")
         admin.execute("SET search_path TO source, public")
         paths = sorted(SQL.glob("*.sql"))
-        if [p.name[:4] for p in paths[:18]] != [
-            f"{i:04d}" for i in range(1, 19)
+        if [p.name[:4] for p in paths[:19]] != [
+            f"{i:04d}" for i in range(1, 20)
         ]:
-            raise RuntimeError("Expected the 0001 through 0018 snapshot")
+            raise RuntimeError("Expected the 0001 through 0019 snapshot")
         for path in paths:
             if path.name.startswith("0014"):
                 # Seed a completed legacy document before the upgrade.
@@ -851,6 +852,139 @@ class IdentityTests(unittest.TestCase):
             [tuple(getattr(row, f) for f in fields) for row in cas.assets],
         )
 
+    def pension(self, account, annual=False, **options):
+        """Read an invented statement under an account of its own."""
+        from book_keeper.statement_readers.readers.nps_statement import (
+            NpsStatementReader,
+        )
+
+        from tests.book_keeper.investment_samples import investment_context
+        from tests.book_keeper.pension_samples import ACCOUNT, pension_pages
+        from tests.book_keeper.test_nps_statement import alter
+        from tests.book_keeper.test_nps_statement import annual as yearly
+
+        pages = pension_pages(**options)
+        pages = alter(pages, ACCOUNT, account, every=True)
+        return NpsStatementReader().read(
+            investment_context(yearly(pages) if annual else pages)
+        )
+
+    def test_pension_round_trip_and_correction(self):
+        result = self.pension("111111111111")
+        self.assertTrue(self.save("pension", result))
+        self.assertFalse(
+            self.save("pension-copy", replace(result, pdf_sha256="e" * 64))
+        )
+        first = replace(result.pensions[0], description="Corrected")
+        with self.assertRaises(StatementRevisionConflict):
+            self.save(
+                "pension-changed",
+                replace(result, pensions=(first, *result.pensions[1:])),
+            )
+        fields = [
+            "kind",
+            "tier",
+            "scheme",
+            "scheme_name",
+            "as_of",
+            "description",
+            "employee_amount",
+            "employer_amount",
+            "amount",
+            "nav",
+            "units",
+            "raw_cells",
+        ]
+        stored = self.admin.execute(
+            f"""SELECT {", ".join(fields)}
+                FROM source.pension_source_tracker
+                JOIN source.bookkeeper_tracker USING (statement_uuid)
+                WHERE document_key = %s
+                ORDER BY source_row_locator::integer""",
+            (result.document_key,),
+        ).fetchall()
+        self.assertEqual(
+            [(*row[:-1], tuple(row[-1])) for row in stored],
+            [tuple(getattr(r, f) for f in fields) for r in result.pensions],
+        )
+        self.assertEqual(str(stored[1][-2]), "50.0000")
+
+    def test_pension_constraints(self):
+        from psycopg.errors import CheckViolation
+
+        result = self.pension("222222222222")
+        rows = {row.kind: row for row in reversed(result.pensions)}
+        cases = (
+            ("receipt", {"amount": Decimal(1)}),
+            ("receipt", {"employer_amount": None}),
+            ("receipt", {"scheme": "E"}),
+            ("receipt", {"units": Decimal(1)}),
+            ("allotment", {"units": Decimal(-1)}),
+            ("allotment", {"nav": None}),
+            ("allotment", {"nav": Decimal(0)}),
+            ("allotment", {"description": None}),
+            ("allotment", {"scheme": "X"}),
+            ("allotment", {"employee_amount": Decimal(1)}),
+            ("charge", {"units": Decimal(1)}),
+            ("charge", {"amount": Decimal(1)}),
+            ("holding", {"description": "text"}),
+            ("holding", {"tier": 3}),
+            ("holding", {"kind": "withdrawal"}),
+            ("holding", {"amount": Decimal("NaN")}),
+        )
+        for number, (kind, change) in enumerate(cases):
+            claim = self.writer.claim_statement(revision(f"pension-{number}"))
+            broken = replace(result, pensions=(replace(rows[kind], **change),))
+            with self.subTest(kind=kind, change=change):
+                with self.assertRaises(CheckViolation):
+                    self.writer.save_statement(claim, broken)
+                self.assert_rolled_back(claim)
+
+    def test_pension_movements_are_counted_once(self):
+        """Prefer the annual rows, but only for a tier and year with them."""
+
+        def movements(result):
+            return self.admin.execute(
+                """SELECT frequency, tier, financial_year, count(*),
+                          sum(units)
+                   FROM source.v_pension_movements WHERE account_group = %s
+                   GROUP BY 1, 2, 3 ORDER BY 1, 2, 3""",
+                (result.metadata["account_group"],),
+            ).fetchall()
+
+        month = self.pension("333333333333")
+        self.assertTrue(self.save("month/1_Mar2026", month))
+        first = ("monthly", 1, 2025, 5, Decimal("59.7600"))
+        second = ("monthly", 2, 2025, 2, Decimal("25.0000"))
+        self.assertEqual(movements(month), [first, second])
+
+        # This annual statement has no second tier, so its month stays.
+        year = self.pension("333333333333", annual=True, second=False)
+        self.assertTrue(self.save("year/1_Mar2026", year))
+        self.assertEqual(movements(month), [("annual", *first[1:]), second])
+
+        # Another account keeps its own monthly rows.
+        other = self.pension("444444444444")
+        self.assertTrue(self.save("other/1_Mar2026", other))
+        self.assertEqual(movements(other), [first, second])
+
+        # The writer can add rows, but cannot read them.
+        from psycopg.errors import InsufficientPrivilege
+
+        for table in ("pension_source_tracker", "v_pension_movements"):
+            with self.assertRaises(InsufficientPrivilege):
+                self.db.execute(f"SELECT amount FROM source.{table}")
+
+    def test_pension_review_queries_run(self):
+        self.assertTrue(self.save("review", self.pension("555555555555")))
+        path = SQL.parents[1] / "review" / "pension_coverage.sql"
+        queries = path.read_text(encoding="utf-8").split(";")[:-1]
+        results = [self.admin.execute(q).fetchall() for q in queries]
+        self.assertEqual(len(results), 4)
+        self.assertIn("pension_statement", {row[0] for row in results[0]})
+        self.assertTrue(results[1])
+        self.assertEqual(results[3], [])
+
     def test_investment_failures_leave_no_rows(self):
         """Fail after the trades, and in the last of three asset batches."""
         from psycopg.errors import CheckViolation
@@ -878,7 +1012,12 @@ class IdentityTests(unittest.TestCase):
         from psycopg.errors import RaiseException
 
         note, cas = investments("claims")
-        for name, result in (("note", note), ("cas", cas)):
+        pension = self.pension("666666666666")
+        for name, result in (
+            ("note", note),
+            ("cas", cas),
+            ("pension", pension),
+        ):
             lost = self.writer.claim_statement(revision(f"lost-{name}"))
             self.admin.execute(
                 """UPDATE source.bookkeeper_tracker SET lease_expires_at=now()
@@ -997,6 +1136,8 @@ class IdentityTests(unittest.TestCase):
                     + (SELECT count(*) FROM source.charge_source_tracker s
                        WHERE s.statement_uuid = b.statement_uuid)
                     + (SELECT count(*) FROM source.asset_source_tracker s
+                       WHERE s.statement_uuid = b.statement_uuid)
+                    + (SELECT count(*) FROM source.pension_source_tracker s
                        WHERE s.statement_uuid = b.statement_uuid)
                FROM source.bookkeeper_tracker b WHERE b.statement_uuid = %s""",
             (claim.statement_uuid,),

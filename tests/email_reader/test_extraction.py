@@ -836,6 +836,20 @@ def test_weekly_funds_requires_all_three_signals(monkeypatch):
             "and Depositories for-JAN2026-123-1-1",
             "JAN2026_AB12_TXN.pdf",
         ),
+        (
+            "NPS_STATEMENT",
+            "mailer.proteantech.in",
+            "Monthly Transaction Statement of your NPS account for the "
+            "period 01-Jan-2026 TO 31-Jan-2026",
+            "123_Jan2026.pdf",
+        ),
+        (
+            "NPS_STATEMENT",
+            "mailer.proteantech.in",
+            "Annual Transaction Statement of your NPS account for the "
+            "period 01-Apr-2025 TO 31-Mar-2026",
+            "123_Mar2026.pdf",
+        ),
     ],
 )
 def test_statement_rules_need_sender_subject_and_filename(
@@ -879,6 +893,7 @@ def test_each_investment_label_uses_its_own_rules():
             selection.CONTRACT_NOTE,
         ),
         "Market/Brokers/CDSL": (selection.CDSL_CAS,),
+        "IT/Retirals/NPS": (selection.NPS_STATEMENT,),
     }
     assert COIN_LABELS == {"Market/Brokers/Zerodha/Alerts"}
 
