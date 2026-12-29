@@ -39,7 +39,9 @@ SOURCE_BASELINE = {
     "source/0006_extend_statement_and_transaction_fields.sql": "20da5327d0fc171896588f60c824b83f9ed80139989f89f229103be3b463ec49",
     "source/0008_statement_identity_and_message_trace.sql": "c6cb4cb9ebbf4174bf6d6a40905a756c499378a0037d0f16f2ae2d33c989bbcc",
 }
-SOURCE_SIGNATURE = (
+# Not a secret. This is a hash of the table structure that those files create. It
+# is used only when a database has no migration history yet.
+PRE_TRACKING_SCHEMA_SHA256 = (
     "dba7ccd6d26a54ac708d7c98b43a524327047f8e3480b623a18bf6b536031ccc"
 )
 # Statements that the checks cannot prove safe. A file that has any of them must
@@ -119,7 +121,7 @@ def _bootstrap(execute):
         return
     execute("SET LOCAL search_path TO pg_catalog")
     signature = execute(SIGNATURE_SQL)["records"][0][0].get("stringValue")
-    if signature != SOURCE_SIGNATURE and execute("""
+    if signature != PRE_TRACKING_SCHEMA_SHA256 and execute("""
         SELECT 1 WHERE to_regclass('source.bookkeeper_active_fingerprint') IS NOT NULL
     """).get("records"):
         raise ValueError(
@@ -136,7 +138,7 @@ def _bootstrap(execute):
             imported boolean NOT NULL DEFAULT false
         )
     """)
-    if signature == SOURCE_SIGNATURE:
+    if signature == PRE_TRACKING_SCHEMA_SHA256:
         execute(
             """
             INSERT INTO deployment.schema_migrations (path, checksum, imported)

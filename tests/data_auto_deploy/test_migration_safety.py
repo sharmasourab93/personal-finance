@@ -204,7 +204,7 @@ class MigrationHistoryTests(TestCase):
         self.db.client.execute_statement.side_effect = self.execute
         self.history = {}
         self.exists = False
-        self.signature = deploy.SOURCE_SIGNATURE
+        self.signature = deploy.PRE_TRACKING_SCHEMA_SHA256
         self.unknown_identity = False
         self.statements = []
         self.migration = next((deploy.SQL_ROOT / "source").glob("0008*.sql"))
