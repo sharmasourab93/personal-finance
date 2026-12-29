@@ -13,7 +13,13 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from pglast import parse_sql, split
-from pglast.enums import AlterTableType, CmdType, DropBehavior, ObjectType
+from pglast.enums import (
+    AlterTableType,
+    CmdType,
+    DropBehavior,
+    ObjectType,
+    OnConflictAction,
+)
 from pglast.parser import ParseError
 from pglast.visitors import Visitor
 
@@ -33,9 +39,28 @@ SOURCE_BASELINE = {
     "source/0006_extend_statement_and_transaction_fields.sql": "20da5327d0fc171896588f60c824b83f9ed80139989f89f229103be3b463ec49",
     "source/0008_statement_identity_and_message_trace.sql": "c6cb4cb9ebbf4174bf6d6a40905a756c499378a0037d0f16f2ae2d33c989bbcc",
 }
-SOURCE_SIGNATURE = (
+# Not a secret. This is a hash of the table structure that those files create. It
+# is used only when a database has no migration history yet.
+PRE_TRACKING_SCHEMA_SHA256 = (
     "dba7ccd6d26a54ac708d7c98b43a524327047f8e3480b623a18bf6b536031ccc"
 )
+# Statements that the checks cannot prove safe. A file that has any of them must
+# name them in its opening comment, such as "-- Reviewed: update, column type".
+UPDATE = "update"
+COLUMN_TYPE = "column type"
+PROCEDURAL_CODE = "procedural code"
+# These files came before that rule. Applied files cannot be edited, so their
+# contents are listed here. Never add a new file.
+REVIEWED_BEFORE_MARKERS = {
+    "source/0005_grant_bookkeeper_writer.sql": {PROCEDURAL_CODE},
+    "source/0008_statement_identity_and_message_trace.sql": {
+        PROCEDURAL_CODE,
+        UPDATE,
+    },
+    "source/0014_add_document_key.sql": {PROCEDURAL_CODE},
+    "source/0015_add_investment_email.sql": {PROCEDURAL_CODE},
+    "source/0016_create_trade_source_tracker.sql": {PROCEDURAL_CODE},
+}
 # Use a fixed search path so PostgreSQL renders object names consistently.
 SIGNATURE_SQL = """
 WITH objects AS (
@@ -96,7 +121,7 @@ def _bootstrap(execute):
         return
     execute("SET LOCAL search_path TO pg_catalog")
     signature = execute(SIGNATURE_SQL)["records"][0][0].get("stringValue")
-    if signature != SOURCE_SIGNATURE and execute("""
+    if signature != PRE_TRACKING_SCHEMA_SHA256 and execute("""
         SELECT 1 WHERE to_regclass('source.bookkeeper_active_fingerprint') IS NOT NULL
     """).get("records"):
         raise ValueError(
@@ -113,7 +138,7 @@ def _bootstrap(execute):
             imported boolean NOT NULL DEFAULT false
         )
     """)
-    if signature == SOURCE_SIGNATURE:
+    if signature == PRE_TRACKING_SCHEMA_SHA256:
         execute(
             """
             INSERT INTO deployment.schema_migrations (path, checksum, imported)
@@ -140,8 +165,30 @@ def _already_applied(execute, name, checksum):
 class MigrationChecks(Visitor):
     """Check parsed SQL, including nested CTEs, before starting a transaction.
 
-    This does not inspect procedural bodies, dynamic SQL or data conversions.
+    Statements that could delete stored data are rejected. Those that could
+    change it, or hide such a change, are collected in ``needs_review``. This
+    does not inspect procedural bodies, dynamic SQL or data conversions.
     """
+
+    def __init__(self):
+        super().__init__()
+        self.needs_review = set()
+
+    def visit_UpdateStmt(self, ancestors, node):
+        self.needs_review.add(UPDATE)
+
+    def visit_OnConflictClause(self, ancestors, node):
+        if node.action == OnConflictAction.ONCONFLICT_UPDATE:
+            self.needs_review.add(UPDATE)
+
+    def visit_DoStmt(self, ancestors, node):
+        self.needs_review.add(PROCEDURAL_CODE)
+
+    def visit_CallStmt(self, ancestors, node):
+        self.needs_review.add(PROCEDURAL_CODE)
+
+    def visit_CreateFunctionStmt(self, ancestors, node):
+        self.needs_review.add(PROCEDURAL_CODE)
 
     def visit_TransactionStmt(self, ancestors, node):
         raise ValueError(
@@ -159,6 +206,8 @@ class MigrationChecks(Visitor):
             raise ValueError(
                 "Automatic migrations cannot delete rows via MERGE"
             )
+        if node.commandType == CmdType.CMD_UPDATE:
+            self.needs_review.add(UPDATE)
 
     def visit_DropStmt(self, ancestors, node):
         if node.behavior == DropBehavior.DROP_CASCADE or node.removeType in {
@@ -177,6 +226,33 @@ class MigrationChecks(Visitor):
             raise ValueError(
                 "Automatic migrations cannot drop columns or cascade"
             )
+        if node.subtype == AlterTableType.AT_AlterColumnType:
+            self.needs_review.add(COLUMN_TYPE)
+
+
+def reviewed_items(sql):
+    """Return what the opening comment of a file says was reviewed."""
+    for line in sql.splitlines():
+        if line.strip() and not line.startswith("--"):
+            break
+        if line.startswith("-- Reviewed:"):
+            items = line.removeprefix("-- Reviewed:").split(",")
+            return {item.strip() for item in items}
+    return set()
+
+
+def check_migration(name, sql):
+    """Reject a file that is unsafe or has not recorded its review."""
+    checks = MigrationChecks()
+    checks(parse_sql(sql))
+    reviewed = REVIEWED_BEFORE_MARKERS.get(name) or reviewed_items(sql)
+    if checks.needs_review != reviewed:
+        expected = ", ".join(sorted(checks.needs_review))
+        raise ValueError(
+            f'Review this file, then start it with "-- Reviewed: {expected}"'
+            if expected
+            else "Remove the Reviewed comment. Nothing here needs it"
+        )
 
 
 class Aurora:
@@ -245,7 +321,7 @@ class Aurora:
         statements = split(sql)
         if not statements:
             raise ValueError("File contains no SQL statements")
-        MigrationChecks()(parse_sql(sql))
+        check_migration(name, sql)
 
         transaction = {**self.auth, "transactionId": self.begin()}
 
@@ -323,6 +399,7 @@ def main() -> int:
     files = args.files
     failures = []
     skipped = []
+    not_run = []
     executed = 0
 
     try:
@@ -333,7 +410,7 @@ def main() -> int:
             {"file": str(path), "description": description} for path in files
         ]
     else:
-        for path in files:
+        for index, path in enumerate(files):
             try:
                 if aurora.execute_file(path, revision=args.revision):
                     executed += 1
@@ -343,6 +420,9 @@ def main() -> int:
                 failures.append(
                     {"file": str(path), "description": describe_failure(exc)}
                 )
+                # A later file can depend on this one.
+                not_run = [str(later) for later in files[index + 1 :]]
+                break
 
     print(
         json.dumps(
@@ -357,6 +437,8 @@ def main() -> int:
                 "skipped": skipped,
                 "failure_count": len(failures),
                 "failures": failures,
+                "not_run_count": len(not_run),
+                "not_run": not_run,
             },
             indent=2,
         )

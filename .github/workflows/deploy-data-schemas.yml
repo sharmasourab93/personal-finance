@@ -112,6 +112,9 @@ jobs:
           python personal_finance/data-auto-deploy/deploy.py --revision "$GITHUB_SHA" -- "${files[@]}" \
             > "$report" || result=$?
           cat "$report"
-          jq -r '"### Schema migrations\nApplied: \(.executed_count) | Skipped: \(.skipped_count) | Failed: \(.failure_count)"' \
+          jq -r '"### Schema migrations\nApplied: \(.executed_count) | Skipped: \(.skipped_count) | Failed: \(.failure_count) | Not run: \(.not_run_count)"' \
+            "$report" >> "$GITHUB_STEP_SUMMARY"
+          # A later push selects only changed files, so it can miss these.
+          jq -r 'select(.not_run_count > 0) | "\nAfter the fix, run this workflow manually with these files, in this order:\n\n```\n\([.failures[].file] + .not_run | join(" "))\n```"' \
             "$report" >> "$GITHUB_STEP_SUMMARY"
           exit "$result"

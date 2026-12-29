@@ -63,39 +63,97 @@ class MigrationSafetyTests(TestCase):
             SELECT 'DELETE FROM t';
         """))
 
-    def test_pending_migrations_and_review_queries(self):
+    def test_every_migration_and_review_query(self):
         root = deploy.SQL_ROOT
-        for name in (
-            "0008_statement_identity_and_message_trace.sql",
-            "0009_add_tracker_document_type.sql",
-            "0010_create_transaction_notifications.sql",
-            "0011_index_transaction_notifications.sql",
-            "0012_grant_transaction_notifications.sql",
-            "0013_limit_statement_summary_to_statements.sql",
-            "0014_add_document_key.sql",
-            "0015_add_investment_email.sql",
-            "0016_create_trade_source_tracker.sql",
-            "0017_create_charge_source_tracker.sql",
-            "0018_create_asset_source_tracker.sql",
-            "0019_create_pension_source_tracker.sql",
-            "0020_create_salary_source_tracker.sql",
-            "0021_create_metal_tables.sql",
-            "0022_create_bond_tables.sql",
-            "0023_create_retirement_transactions.sql",
-            "0024_create_share_plan_transactions.sql",
-            "0025_create_us_transactions.sql",
-            "0026_create_loan_payments.sql",
-            "0027_create_holding_changes.sql",
-        ):
-            migration = root / "source" / name
-            deploy.MigrationChecks()(
-                deploy.parse_sql(migration.read_text(encoding="utf-8"))
-            )
+        migrations = sorted(root.rglob("*.sql"))
+        self.assertGreaterEqual(len(migrations), 27)
+        for path in migrations:
+            name = path.relative_to(root).as_posix()
+            with self.subTest(migration=name):
+                deploy.check_migration(name, path.read_text(encoding="utf-8"))
         for path in (root.parent / "review").glob("*.sql"):
             queries = deploy.parse_sql(path.read_text(encoding="utf-8"))
             deploy.MigrationChecks()(queries)
             for query in queries:
                 self.assertEqual(type(query.stmt).__name__, "SelectStmt")
+
+
+class ReviewMarkerTests(TestCase):
+    def test_risky_statements_need_a_matching_marker(self):
+        for sql, item in (
+            ("UPDATE t SET a = 1", "update"),
+            (
+                "WITH x AS (UPDATE t SET a = 1 RETURNING *) SELECT * FROM x",
+                "update",
+            ),
+            (
+                "INSERT INTO t VALUES (1) ON CONFLICT (a) DO UPDATE SET a = 2",
+                "update",
+            ),
+            (
+                "MERGE INTO t USING q ON t.id = q.id "
+                "WHEN MATCHED THEN UPDATE SET a = 1",
+                "update",
+            ),
+            ("ALTER TABLE t ALTER COLUMN a TYPE integer", "column type"),
+            ("DO $$ BEGIN NULL; END $$", "procedural code"),
+            ("CALL p()", "procedural code"),
+            (
+                "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+                "procedural code",
+            ),
+        ):
+            with self.subTest(sql=sql):
+                for text in (
+                    sql,
+                    f"-- Reviewed: something else\n{sql}",
+                    # Only the opening comment counts.
+                    f"SELECT 1;\n-- Reviewed: {item}\n{sql}",
+                ):
+                    with self.assertRaisesRegex(
+                        ValueError, f"-- Reviewed: {item}"
+                    ):
+                        deploy.check_migration("source/0099_new.sql", text)
+                deploy.check_migration(
+                    "source/0099_new.sql",
+                    f"-- Purpose.\n-- Reviewed: {item}\n\n{sql}",
+                )
+
+    def test_a_marker_lists_every_item_and_nothing_else(self):
+        sql = "UPDATE t SET a = 1; ALTER TABLE t ALTER a TYPE integer;"
+        name = "source/0099_new.sql"
+        deploy.check_migration(
+            name, f"-- Reviewed: update, column type\n{sql}"
+        )
+        with self.assertRaisesRegex(ValueError, "column type, update"):
+            deploy.check_migration(name, f"-- Reviewed: update\n{sql}")
+        with self.assertRaisesRegex(ValueError, "Remove"):
+            deploy.check_migration(name, "-- Reviewed: update\nSELECT 1;")
+
+    def test_ordinary_changes_need_no_marker(self):
+        deploy.check_migration(
+            "source/0099_new.sql",
+            """
+            CREATE TABLE t (a text);
+            ALTER TABLE t ADD COLUMN b text;
+            INSERT INTO t VALUES ('x') ON CONFLICT DO NOTHING;
+            CREATE VIEW v AS SELECT 'UPDATE t SET a = 1' AS b FROM t;
+            """,
+        )
+
+    def test_a_marker_is_required_before_a_transaction(self):
+        db = object.__new__(deploy.Aurora)
+        db.auth = {}
+        db.begin = Mock(side_effect=AssertionError("Unexpected transaction"))
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "source/0099_new.sql"
+            path.parent.mkdir()
+            path.write_text("UPDATE t SET a = 1;", encoding="utf-8")
+            with patch.object(deploy, "SQL_ROOT", root):
+                with self.assertRaisesRegex(ValueError, "Reviewed"):
+                    db.execute_file(path)
+        db.begin.assert_not_called()
 
 
 class FailureDescriptionTests(TestCase):
@@ -146,7 +204,7 @@ class MigrationHistoryTests(TestCase):
         self.db.client.execute_statement.side_effect = self.execute
         self.history = {}
         self.exists = False
-        self.signature = deploy.SOURCE_SIGNATURE
+        self.signature = deploy.PRE_TRACKING_SCHEMA_SHA256
         self.unknown_identity = False
         self.statements = []
         self.migration = next((deploy.SQL_ROOT / "source").glob("0008*.sql"))
@@ -242,7 +300,7 @@ class MigrationHistoryTests(TestCase):
         self.assertEqual(len(self.history), 2)
         self.assertEqual(self.statements, ["SELECT 1", "SELECT 1"])
 
-    def test_failed_migration_is_retryable_and_batch_continues(self):
+    def test_failed_migration_is_retryable_and_stops_the_batch(self):
         self.exists = True
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -251,6 +309,8 @@ class MigrationHistoryTests(TestCase):
             good = bad.with_name("good.sql")
             bad.write_text("SELECT 999;", encoding="utf-8")
             good.write_text("SELECT 1;", encoding="utf-8")
+            later = bad.with_name("later.sql")
+            later.write_text("SELECT 2;", encoding="utf-8")
             output = io.StringIO()
             with (
                 patch.object(deploy, "SQL_ROOT", root),
@@ -263,9 +323,10 @@ class MigrationHistoryTests(TestCase):
                         "--revision",
                         "abc",
                         "--",
+                        str(good),
+                        str(good),
                         str(bad),
-                        str(good),
-                        str(good),
+                        str(later),
                     ],
                 ),
                 redirect_stdout(output),
@@ -275,6 +336,9 @@ class MigrationHistoryTests(TestCase):
             self.assertEqual(result["failure_count"], 1)
             self.assertEqual(result["executed_count"], 1)
             self.assertEqual(result["skipped"], [str(good)])
-            self.assertNotIn("source/bad.sql", self.history)
+            self.assertEqual(result["not_run"], [str(later)])
+            self.assertEqual(result["not_run_count"], 1)
+            self.assertEqual(set(self.history), {"source/good.sql"})
+            self.assertEqual(self.statements, ["SELECT 1"])
             self.db.client.rollback_transaction.assert_called_once()
             self.assertEqual(self.db.client.commit_transaction.call_count, 2)

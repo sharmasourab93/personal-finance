@@ -8,6 +8,15 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Migration runner safety
+
+- The runner stops at the first migration that fails and lists the files that it
+  did not run. Before this, it attempted them.
+- A new migration that updates rows, changes a column type or contains
+  procedural code must say so in a `-- Reviewed:` comment. Existing migrations
+  are unchanged.
+- The safety test finds every migration, instead of using a fixed list.
+
 ### Formatting
 
 - isort and Black are configured in `pyproject.toml`, pinned to exact versions

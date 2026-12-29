@@ -272,7 +272,7 @@ The reasoning is in the [decision records](adr/README.md), which also cover the
 - **Tests do not use a real database.** Migration syntax is checked, but how the
   SQL behaves on PostgreSQL is not.
 - **Permanent failures are retried** like temporary ones.
-- **A failed migration does not stop later ones** in the same run.
+- **A failed migration stops the run.** Later files must then be run manually.
 - **The NAT instance is a single point of failure.**
 - **One user and one environment.** Storage paths are fixed for one person, and
   some workflows support only the development environment.
