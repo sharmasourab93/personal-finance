@@ -143,6 +143,8 @@ def result_fingerprint(result: StatementResult) -> str | None:
     is empty without rows. Stored statements depend on it, so only documents
     with a key use this version. Only the file location is left out.
     """
+    if result.pensions or result.source_type == "pension_statement":
+        return _pension_fingerprint(result)
     if (
         result.trades
         or result.charges
@@ -242,6 +244,38 @@ def result_fingerprint(result: StatementResult) -> str | None:
         sort_keys=True,
     )
     return sha256(content.encode("utf-8")).hexdigest()
+
+
+def _pension_fingerprint(result: StatementResult) -> str:
+    """Cover every field of a pension statement except its file location."""
+    if (
+        not result.pensions
+        or not result.document_key
+        or result.source_type != "pension_statement"
+        or result.transactions
+        or result.orders
+        or result.trades
+        or result.charges
+        or result.assets
+    ):
+        raise StatementValidationError("Invalid pension statement result")
+    content = json.dumps(
+        [
+            "pension-v1",
+            result.document_key,
+            result.reader_key,
+            result.source_type,
+            result.account_identifier,
+            result.metadata,
+            [asdict(row) for row in result.pensions],
+        ],
+        default=_encode_exact_value,
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return sha256(content.encode()).hexdigest()
 
 
 def encode_source_row(index: int, row: FinancialTransaction) -> str:

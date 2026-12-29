@@ -10,7 +10,12 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from book_keeper.investments.order import FundOrder
-from book_keeper.investments.records import Asset, Charge, Trade
+from book_keeper.investments.records import (
+    Asset,
+    Charge,
+    PensionEntry,
+    Trade,
+)
 from book_keeper.statement_readers.models.financial_transaction import (
     FinancialTransaction,
 )
@@ -35,11 +40,12 @@ class StatementResult:
     trades: tuple[Trade, ...] = field(default=(), repr=False)
     charges: tuple[Charge, ...] = field(default=(), repr=False)
     assets: tuple[Asset, ...] = field(default=(), repr=False)
+    pensions: tuple[PensionEntry, ...] = field(default=(), repr=False)
 
     def to_grouped_dict(self) -> dict[str, list[dict[str, Any]]]:
         """Return this result using the API grouping contract."""
 
-        if self.trades or self.assets:
+        if self.trades or self.assets or self.pensions:
             return {
                 self.reader_key: [
                     {"record_type": kind, **asdict(record)}
@@ -47,6 +53,7 @@ class StatementResult:
                         ("trade", self.trades),
                         ("charge", self.charges),
                         ("asset", self.assets),
+                        ("pension", self.pensions),
                     )
                     for record in rows
                 ]

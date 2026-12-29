@@ -88,7 +88,10 @@ class StatementExtractionService:
             result = self._reader_registry.resolve(context).read(context)
             self._validate_result(
                 result.reader_key,
-                result.transactions or result.trades or result.assets,
+                result.transactions
+                or result.trades
+                or result.assets
+                or result.pensions,
                 validated_empty=result.metadata.get("validated_empty") is True,
             )
         return replace(

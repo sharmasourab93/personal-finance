@@ -20,6 +20,9 @@ from book_keeper.statement_readers.readers.credit_cards import (
     SbiCreditCardReader,
 )
 from book_keeper.statement_readers.readers.cdsl_cas import CdslCasReader
+from book_keeper.statement_readers.readers.nps_statement import (
+    NpsStatementReader,
+)
 from book_keeper.statement_readers.readers.zerodha_contract import (
     ZerodhaContractReader,
 )
@@ -67,6 +70,7 @@ def build_default_service() -> StatementExtractionService:
             ZerodhaFundsReader(),
             ZerodhaContractReader(),
             CdslCasReader(),
+            NpsStatementReader(),
         ]
     )
 

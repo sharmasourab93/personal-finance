@@ -64,6 +64,18 @@ CDSL_CAS = AttachmentRule(
     filename=re.compile(r"[A-Z]{3}[0-9]{4}_[A-Z0-9]+_TXN\.pdf", re.IGNORECASE),
     action="PROCESS",
 )
+# The contribution alerts under the same label have no PDF. The statements for
+# March and for its financial year have the same filename.
+NPS_STATEMENT = AttachmentRule(
+    sender_domain="mailer.proteantech.in",
+    subject=re.compile(
+        r"(?:Monthly|Annual) Transaction Statement of your NPS account for "
+        r"the period [0-9]{2}-[A-Z][a-z]{2}-[0-9]{4} TO "
+        r"[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}"
+    ),
+    filename=re.compile(r"[0-9]+_[A-Z][a-z]{2}[0-9]{4}\.pdf", re.IGNORECASE),
+    action="PROCESS",
+)
 
 # BookKeeper uses the same name in notifications.py.
 ARCHIVE_FOLDER = "unsupported"
@@ -77,6 +89,7 @@ PDF_RULES: dict[str, tuple[AttachmentRule, ...]] = {
         CONTRACT_NOTE,
     ),
     "Market/Brokers/CDSL": (CDSL_CAS,),
+    "IT/Retirals/NPS": (NPS_STATEMENT,),
 }
 
 

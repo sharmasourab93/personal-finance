@@ -205,6 +205,7 @@ class AuroraWriter:
             ("trade_source_tracker", result.trades),
             ("charge_source_tracker", result.charges),
             ("asset_source_tracker", result.assets),
+            ("pension_source_tracker", result.pensions),
         )
         investments = [
             (table, batch)

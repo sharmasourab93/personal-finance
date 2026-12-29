@@ -68,3 +68,31 @@ class Asset:
     closing: Decimal | None = None
     reason: str | None = None
     raw_cells: tuple[str, ...]
+
+
+@dataclass(frozen=True, repr=False, kw_only=True)
+class PensionEntry:
+    """One printed row of a pension statement, for one scheme if it has one.
+
+    ``kind`` is one of these:
+
+    * ``receipt``: a contribution, before it is split between schemes.
+    * ``allotment``: the units that one scheme gave for a receipt.
+    * ``charge``: units that one scheme sold for a fee, with negative values.
+    * ``holding``: the units and value of one scheme on the last day.
+
+    ``scheme`` is the asset class letter. The printed name can change.
+    """
+
+    kind: str
+    tier: int
+    as_of: date
+    amount: Decimal
+    scheme: str | None = None
+    scheme_name: str | None = None
+    description: str | None = None
+    employee_amount: Decimal | None = None
+    employer_amount: Decimal | None = None
+    nav: Decimal | None = None
+    units: Decimal | None = None
+    raw_cells: tuple[str, ...]
