@@ -8,11 +8,6 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
-### ICICI card font and overdrawn HDFC balances
-
-- The ICICI card reader decodes a fourth font for printed amounts.
-- The HDFC Bank reader accepts a negative running balance.
-
 ### Loan, holding changes and quiet HDFC months
 
 - Migration 0026 for a loan schedule, with a view that compares each payment

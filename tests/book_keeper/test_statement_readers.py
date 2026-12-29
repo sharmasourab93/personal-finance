@@ -140,38 +140,6 @@ Debit Count Credit Count
         with self.assertRaisesRegex(ExtractionError, "coverage"):
             reader.read(context_for(text, broken, words))
 
-    def test_hdfc_bank_reads_an_overdrawn_balance(self) -> None:
-        text = """HDFC Bank Savings Account Details
-Account Number : XXXX1234
-Statement From : 01/09/2026 To 30/09/2026
-Txn Date Narration Withdrawals Deposits Closing Balance
-Opening Balance Debit Amount Credit Amount Closing Balance
-100.00 1,300.00 1,400.00 200.00
-"""
-
-        def context(withdrawal="1,300.00", balance="-1,200.00"):
-            rows = [
-                ["10/09/2026", "Payment", withdrawal, "0.00", balance],
-                ["11/09/2026", "Deposit", "0.00", "1,400.00", "200.00"],
-            ]
-            heading = "Txn Date|Narration|Withdrawals|Deposits|Closing Balance"
-            words = [{"x0": 50, "text": row[0]} for row in rows]
-            return context_for(text, [[heading.split("|"), *rows]], words)
-
-        reader = HdfcBankStatementReader()
-        payment, _ = reader.read(context()).transactions
-        self.assertEqual(payment.metadata["balance"], "-1200.00")
-        # The sign must agree with the movement.
-        with self.assertRaises(StatementValidationError):
-            reader.read(context(balance="1,200.00"))
-        # Only a balance can be negative.
-        for changed in (
-            context(withdrawal="-1,300.00"),
-            context(balance="--1,200.00"),
-        ):
-            with self.assertRaises(ExtractionError):
-                reader.read(changed)
-
     def test_hdfc_bank_accepts_a_month_without_transactions(self) -> None:
         text = """HDFC Bank Savings Account Details
 Account Number : XXXX1234
