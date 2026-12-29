@@ -7,6 +7,8 @@ CREATE TABLE source.pension_source_tracker (
         CHECK (source_row_locator ~ '^[1-9][0-9]*$'),
     kind text NOT NULL
         CHECK (kind IN ('receipt', 'allotment', 'charge', 'holding')),
+    -- The type of statement that printed the row. Both types are stored.
+    frequency text NOT NULL CHECK (frequency IN ('monthly', 'annual')),
     tier smallint NOT NULL CHECK (tier IN (1, 2)),
     -- The asset class letter follows a scheme when its printed name changes.
     scheme text CHECK (scheme IN ('E', 'C', 'G', 'A')),
@@ -48,31 +50,29 @@ GRANT INSERT, SELECT (statement_uuid)
     ON source.pension_source_tracker TO bookkeeper_writer;
 
 -- An annual statement repeats the rows of its monthly statements. Count each
--- movement once: use the annual rows of a tier for a year that has them.
+-- movement once: use the monthly rows, and the annual rows only for a month
+-- of a tier that has no monthly statement. Every statement has a holding for
+-- each of its tiers on its last day, which shows the months that are covered.
 CREATE VIEW source.v_pension_movements AS
 WITH entries AS (
     SELECT p.*,
            b.statement_metadata ->> 'account_group' AS account_group,
-           b.statement_metadata ->> 'frequency' AS frequency,
-           extract(year FROM p.as_of - interval '3 months')::integer
-               AS financial_year
+           date_trunc('month', p.as_of::timestamp)::date AS month
     FROM source.pension_source_tracker AS p
     JOIN source.bookkeeper_tracker AS b USING (statement_uuid)
     WHERE b.status = 'COMPLETED'
 )
 SELECT e.statement_uuid, e.source_row_locator, e.account_group, e.frequency,
-       e.financial_year, e.kind, e.tier, e.scheme, e.scheme_name, e.as_of,
+       e.month, e.kind, e.tier, e.scheme, e.scheme_name, e.as_of,
        e.description, e.employee_amount, e.employer_amount, e.amount, e.nav,
        e.units
 FROM entries AS e
 WHERE e.kind <> 'holding'
-  AND (e.frequency = 'annual' OR NOT EXISTS (
-      SELECT 1 FROM entries AS a
-      WHERE a.frequency = 'annual'
-        AND a.account_group = e.account_group
-        AND a.tier = e.tier
-        AND a.financial_year = e.financial_year
+  AND (e.frequency = 'monthly' OR NOT EXISTS (
+      SELECT 1 FROM entries AS m
+      WHERE m.frequency = 'monthly'
+        AND m.kind = 'holding'
+        AND m.account_group = e.account_group
+        AND m.tier = e.tier
+        AND m.month = e.month
   ));
-
-COMMENT ON COLUMN source.v_pension_movements.financial_year IS
-    'The year in which the financial year starts, in April.';

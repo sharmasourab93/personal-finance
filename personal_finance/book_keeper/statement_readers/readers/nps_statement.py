@@ -183,7 +183,7 @@ def _schemes(cells, tier):
     return schemes
 
 
-def _holdings(table, tier, end):
+def _holdings(table, tier, end, frequency):
     require(
         len(table) == 4
         and [clean(row[1]) for row in table]
@@ -205,6 +205,7 @@ def _holdings(table, tier, end):
         require(value >= 0 and units >= 0 and nav > 0, "pension_holdings")
         entry = PensionEntry(
             kind="holding",
+            frequency=frequency,
             tier=tier,
             scheme=scheme,
             scheme_name=name,
@@ -219,7 +220,7 @@ def _holdings(table, tier, end):
     return schemes, result, nav_date
 
 
-def _receipts(table, tier, start, end):
+def _receipts(table, tier, start, end, frequency):
     """Return the contributions. An empty period prints one fixed row."""
     require(
         [[clean(c) for c in row] for row in table[:2]] == _CONTRIBUTION_HEAD,
@@ -244,6 +245,7 @@ def _receipts(table, tier, start, end):
         result.append(
             PensionEntry(
                 kind="receipt",
+                frequency=frequency,
                 tier=tier,
                 as_of=day,
                 description=text,
@@ -271,7 +273,7 @@ def _balance(row, label, day, first, count):
     return values
 
 
-def _transactions(table, schemes, tier, start, end):
+def _transactions(table, schemes, tier, start, end, frequency):
     """Read each movement from its two rows. The second one holds the NAV."""
     head = [clean(cell) for cell in table[0]]
     first = 3 if head[2] == _CHARGE_COLUMN else 2
@@ -318,6 +320,7 @@ def _transactions(table, schemes, tier, start, end):
             )
             entry = PensionEntry(
                 kind="charge" if charge else "allotment",
+                frequency=frequency,
                 tier=tier,
                 scheme=scheme,
                 scheme_name=name,
@@ -409,7 +412,7 @@ def _changes(section, start, end):
     return [[clean(cell) for cell in row] for row in table[1:]]
 
 
-def _read_tier(section, start, end):
+def _read_tier(section, start, end, frequency):
     tables, tier = section["tables"], section["tier"]
     require(
         {
@@ -422,10 +425,12 @@ def _read_tier(section, start, end):
         <= tables.keys(),
         "pension_missing_table",
     )
-    schemes, holdings, nav_date = _holdings(tables["holdings"], tier, end)
-    receipts = _receipts(tables["contributions"], tier, start, end)
+    schemes, holdings, nav_date = _holdings(
+        tables["holdings"], tier, end, frequency
+    )
+    receipts = _receipts(tables["contributions"], tier, start, end, frequency)
     opening, groups, closing = _transactions(
-        tables["transactions"], schemes, tier, start, end
+        tables["transactions"], schemes, tier, start, end, frequency
     )
     movements = [entry for group in groups for entry in group]
     check_units(opening, movements, closing, holdings)
@@ -480,7 +485,7 @@ class NpsStatementReader:
         with localcontext() as ctx:
             ctx.prec = 64
             for section in sections:
-                rows, details = _read_tier(section, start, end)
+                rows, details = _read_tier(section, start, end, frequency)
                 entries += rows
                 tiers.append(details)
         # The time of generation is left out, so a copy sent again matches.

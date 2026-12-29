@@ -82,9 +82,12 @@ class PensionEntry:
     * ``holding``: the units and value of one scheme on the last day.
 
     ``scheme`` is the asset class letter. The printed name can change.
+    ``frequency`` is ``monthly`` or ``annual``, from the statement. An annual
+    statement repeats the rows of its months.
     """
 
     kind: str
+    frequency: str
     tier: int
     as_of: date
     amount: Decimal

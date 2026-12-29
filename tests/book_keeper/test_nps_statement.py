@@ -251,6 +251,9 @@ def test_copies_are_saved_once_and_corrections_are_held():
 def test_an_annual_statement_has_its_own_identity():
     month, year = read(pension_pages()), read(annual(pension_pages()))
     assert year.metadata["frequency"] == "annual"
+    # Each stored row says which type of statement printed it.
+    assert {row.frequency for row in year.pensions} == {"annual"}
+    assert {row.frequency for row in month.pensions} == {"monthly"}
     assert year.metadata["statement_period"] == ["2025-04-01", "2026-03-31"]
     assert year.document_key != month.document_key
     assert year.metadata["account_group"] == month.metadata["account_group"]

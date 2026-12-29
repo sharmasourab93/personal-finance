@@ -883,6 +883,7 @@ class IdentityTests(unittest.TestCase):
             )
         fields = [
             "kind",
+            "frequency",
             "tier",
             "scheme",
             "scheme_name",
@@ -910,7 +911,7 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(str(stored[1][-2]), "50.0000")
 
     def test_pension_constraints(self):
-        from psycopg.errors import CheckViolation
+        from psycopg.errors import CheckViolation, NotNullViolation
 
         result = self.pension("222222222222")
         rows = {row.kind: row for row in reversed(result.pensions)}
@@ -929,6 +930,8 @@ class IdentityTests(unittest.TestCase):
             ("charge", {"amount": Decimal(1)}),
             ("holding", {"description": "text"}),
             ("holding", {"tier": 3}),
+            ("holding", {"frequency": "weekly"}),
+            ("holding", {"frequency": None}),
             ("holding", {"kind": "withdrawal"}),
             ("holding", {"amount": Decimal("NaN")}),
         )
@@ -936,37 +939,44 @@ class IdentityTests(unittest.TestCase):
             claim = self.writer.claim_statement(revision(f"pension-{number}"))
             broken = replace(result, pensions=(replace(rows[kind], **change),))
             with self.subTest(kind=kind, change=change):
-                with self.assertRaises(CheckViolation):
+                with self.assertRaises((CheckViolation, NotNullViolation)):
                     self.writer.save_statement(claim, broken)
                 self.assert_rolled_back(claim)
 
     def test_pension_movements_are_counted_once(self):
-        """Prefer the annual rows, but only for a tier and year with them."""
+        """Use the annual rows only where a tier has no monthly statement."""
 
         def movements(result):
             return self.admin.execute(
-                """SELECT frequency, tier, financial_year, count(*),
-                          sum(units)
+                """SELECT frequency, tier, count(*), sum(units)
                    FROM source.v_pension_movements WHERE account_group = %s
-                   GROUP BY 1, 2, 3 ORDER BY 1, 2, 3""",
+                   GROUP BY 1, 2 ORDER BY 2""",
                 (result.metadata["account_group"],),
             ).fetchall()
 
-        month = self.pension("333333333333")
-        self.assertTrue(self.save("month/1_Mar2026", month))
-        first = ("monthly", 1, 2025, 5, Decimal("59.7600"))
-        second = ("monthly", 2, 2025, 2, Decimal("25.0000"))
-        self.assertEqual(movements(month), [first, second])
-
-        # This annual statement has no second tier, so its month stays.
-        year = self.pension("333333333333", annual=True, second=False)
+        # The month has no second tier, so the annual statement fills it. The
+        # invented rows are all in January, which is the month in both.
+        month = self.pension("333333333333", second=False)
+        year = self.pension("333333333333", annual=True)
+        first, second = (1, 5, Decimal("59.7600")), (2, 2, Decimal("25.0000"))
         self.assertTrue(self.save("year/1_Mar2026", year))
-        self.assertEqual(movements(month), [("annual", *first[1:]), second])
+        self.assertEqual(
+            movements(year), [("annual", *first), ("annual", *second)]
+        )
+        self.assertTrue(self.save("month/1_Jan2026", month))
+        self.assertEqual(
+            movements(year), [("monthly", *first), ("annual", *second)]
+        )
+        # Both statements stay stored in full.
+        self.assertEqual(self.rows("pension_source_tracker", year), 10)
+        self.assertEqual(self.rows("pension_source_tracker", month), 7)
 
-        # Another account keeps its own monthly rows.
-        other = self.pension("444444444444")
+        # Another account keeps its own annual rows.
+        other = self.pension("444444444444", annual=True)
         self.assertTrue(self.save("other/1_Mar2026", other))
-        self.assertEqual(movements(other), [first, second])
+        self.assertEqual(
+            movements(other), [("annual", *first), ("annual", *second)]
+        )
 
         # The writer can add rows, but cannot read them.
         from psycopg.errors import InsufficientPrivilege
@@ -975,15 +985,36 @@ class IdentityTests(unittest.TestCase):
             with self.assertRaises(InsufficientPrivilege):
                 self.db.execute(f"SELECT amount FROM source.{table}")
 
-    def test_pension_review_queries_run(self):
-        self.assertTrue(self.save("review", self.pension("555555555555")))
+    def test_pension_review_queries(self):
+        """The annual statement must confirm the rows of its months."""
         path = SQL.parents[1] / "review" / "pension_coverage.sql"
         queries = path.read_text(encoding="utf-8").split(";")[:-1]
-        results = [self.admin.execute(q).fetchall() for q in queries]
-        self.assertEqual(len(results), 4)
-        self.assertIn("pension_statement", {row[0] for row in results[0]})
-        self.assertTrue(results[1])
-        self.assertEqual(results[3], [])
+
+        def review():
+            return [self.admin.execute(q).fetchall() for q in queries]
+
+        # Other tests can leave a month that its annual statement extends.
+        before = review()[4]
+        month = self.pension("555555555555")
+        year = self.pension("555555555555", annual=True)
+        self.assertTrue(self.save("review-month", month))
+        self.assertTrue(self.save("review-year", year))
+        families, kinds, _, breaks, differences = review()
+        self.assertIn("pension_statement", {row[0] for row in families})
+        self.assertEqual({row[0] for row in kinds}, {"monthly", "annual"})
+        self.assertEqual((breaks, differences), ([], before))
+
+        # The annual statement leaves out one charge.
+        month = self.pension("777777777777")
+        year = self.pension("777777777777", annual=True)
+        charge = next(r for r in year.pensions if r.kind == "charge")
+        rest = tuple(r for r in year.pensions if r is not charge)
+        self.assertTrue(self.save("short-month", month))
+        self.assertTrue(self.save("short-year", replace(year, pensions=rest)))
+        self.assertCountEqual(
+            review()[4],
+            [*before, (date(2026, 1, 1), 1, "charge", "monthly", 1)],
+        )
 
     def test_investment_failures_leave_no_rows(self):
         """Fail after the trades, and in the last of three asset batches."""
