@@ -189,7 +189,12 @@ Net pay is in the statement metadata. It is the same money as the salary credit 
 statement, so never add the two together. `v_salary_by_month` and `v_salary_by_year` add up
 the lines.
 
-Migrations 0014 to 0019 are applied on `dev`. Migration 0020 is not applied yet.
+Migration 0021 adds two tables for physical gold and silver, which are typed by hand.
+`metal_purchases` has one row for each purchase, and `metal_items` has one row for each item that
+is held. An item without a purchase is `inherited` and never shows a cost. `v_metal_items` gives
+each item its share of the purchase, by weight. The rows are loaded from a private file.
+
+Migrations 0014 to 0020 are applied on `dev`. Migration 0021 is not applied yet.
 
 ## Rules and what enforces them
 
