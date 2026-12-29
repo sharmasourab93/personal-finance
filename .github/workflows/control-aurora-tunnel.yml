@@ -62,7 +62,9 @@ jobs:
         env:
           TUNNEL_ACTION: ${{ inputs.action }}
           INSTANCE_TYPE: ${{ inputs.instance_type }}
+          # Used only if the tunnel stack is absent. A secret is masked in logs.
+          FALLBACK_INSTANCE_ID: ${{ secrets.TUNNEL_FALLBACK_INSTANCE_ID }}
         run: >-
           python infra/scripts/aurora-tunnel.py "$TUNNEL_ACTION"
           --instance-type "$INSTANCE_TYPE"
-          --fallback-instance-id i-017a830585d28f89c
+          --fallback-instance-id "$FALLBACK_INSTANCE_ID"

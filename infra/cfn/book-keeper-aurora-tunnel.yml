@@ -13,10 +13,10 @@ Parameters:
   AuroraEndpoint:
     Type: String
     AllowedPattern: '^[a-z0-9][a-z0-9.-]*\.rds\.amazonaws\.com(\.cn)?$'
-    Description: Writer endpoint of the existing Aurora cluster, without a port.
+    Description: Writer endpoint of the existing Aurora cluster, without a port. Supply it when deploying, and never commit it.
   AuroraSecurityGroupId:
     Type: AWS::EC2::SecurityGroup::Id
-    Description: Security group attached to the existing Aurora cluster in the imported VPC.
+    Description: Security group attached to the existing Aurora cluster in the imported VPC. Supply it when deploying, and never commit it.
   PublicSubnetIndex:
     Type: String
     Default: "1"

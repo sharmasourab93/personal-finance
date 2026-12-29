@@ -8,6 +8,17 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Privacy checks
+
+- A check for private files, credentials, account numbers and personal
+  identifiers. It runs on every pull request and as an optional commit hook.
+- Git ignores statement, spreadsheet, key and environment files everywhere.
+- Failed migrations report the SQLSTATE. The database message is shown only for
+  errors about the SQL itself, because others can contain row values.
+- The Aurora endpoint, its security group and the tunnel instance ID are no
+  longer in the repository. The tunnel workflow reads its fallback instance from
+  the `TUNNEL_FALLBACK_INSTANCE_ID` secret.
+
 ### Scheduled discovery
 
 - An EventBridge schedule for each label and `has_attachment` value that can
