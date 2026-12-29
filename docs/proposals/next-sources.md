@@ -41,7 +41,7 @@ step.
 | 2 | **Vested** | US trades, dividends, taxes, fees and cash | Marketing and proxy mail | How to store dollars, and which exchange rate applies on which date |
 | 3 | **Wint Wealth** | Only PDFs that state bond details, interest or repayments | All other mail | Whether interest, principal and tax are printed separately |
 | 4 | **EPF** | Employee and employer contributions, interest, transfers and withdrawals | - | How files arrive, because older ones may not be in Gmail |
-| 5 | **Income documents** | Only the totals that the ledger needs | Personal and employer details | The [private upload](#private-upload), and which fields are needed |
+| 5 | **[Salary records](salary.md)** | Earnings, deductions and net pay for each month | Personal and employer details | Deployment and the upload |
 
 **Not planned:** Angel One, Paytm, INDmoney and Appreciate.
 
@@ -70,6 +70,8 @@ and income documents too.
   or a real sample.
 - A local command checks each file, removes its password in memory and uploads it. It
   prints counts and reason codes only.
+- Start with the [salary records](salary.md), which have no password. That design covers the S3
+  folder and the event.
 - Use a separate S3 prefix. Only the uploader may write to it, and only BookKeeper may
   read it.
 - Store the fields that are needed. Do not store names, employee or tax numbers, bank

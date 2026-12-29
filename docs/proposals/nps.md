@@ -1,7 +1,6 @@
 # NPS statements
 
-**Live on `dev`, except for the layout of November 2026, which still needs a BookKeeper
-deployment.** This page describes how to read the National
+**Live on `dev`.** This page describes how to read the National
 Pension System (NPS) transaction statements that Protean sends by email. See
 [all proposals](README.md) and the [next sources](next-sources.md).
 

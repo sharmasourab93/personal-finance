@@ -183,7 +183,13 @@ two together. An annual statement repeats the rows of its months. Both are store
 [pension queries](../personal_finance/data-auto-deploy/review/pension_coverage.sql) list
 missing months and compare the monthly rows with the annual ones.
 
-Migrations 0014 to 0019 are applied on `dev`.
+Migration 0020 adds `salary_source_tracker` for [salary slips](proposals/salary.md), with the same
+trigger and permissions. Each row is one printed `earning`, `deduction` or `employer` line.
+Net pay is in the statement metadata. It is the same money as the salary credit in the bank
+statement, so never add the two together. `v_salary_by_month` and `v_salary_by_year` add up
+the lines.
+
+Migrations 0014 to 0019 are applied on `dev`. Migration 0020 is not applied yet.
 
 ## Rules and what enforces them
 
