@@ -17,7 +17,7 @@ running cost.
 | F5 | Save each statement and its transactions once | Deployed, Tested |
 | F6 | Detect copies, and flag conflicting versions for review | Deployed, Tested |
 | F7 | Apply database changes in order and only once | Deployed, Tested |
-| F8 | Run discovery on a schedule | Planned |
+| F8 | Run discovery on a schedule | Tested, not deployed |
 | F9 | Read investment statements and transaction alerts | Alerts and the Zerodha, Coin, CDSL, NPS and Vested readers are deployed and tested. Matching alerts to statements is planned; see the [proposals](proposals/README.md). |
 | F10 | Build a ledger that does not count transfers twice, and report on it | Planned |
 
@@ -62,12 +62,27 @@ There is no public API. Components communicate through events.
 
 | Event | From and to | Contains |
 |---|---|---|
-| `EMAIL_DISCOVERY` | Operator to Email Reader | Required `has_attachment` (`true` for PDFs, `false` for notifications) and an optional label name |
+| `EMAIL_DISCOVERY` | Operator, or EventBridge, to Email Reader | Required `has_attachment` (`true` for PDFs, `false` for notifications) and an optional label name |
 | New email record | DynamoDB Streams to Email Reader | The new DynamoDB record |
 | Extraction task | Email Reader to itself, through SQS | `EMAIL_EXTRACTION` marker, connection and message ID only |
 | Statement created | S3 to BookKeeper, through SNS and SQS | S3 bucket, key and version |
 
 Events carry references, not statement content.
+
+### Discovery schedules
+
+EventBridge Scheduler sends each discovery event to the event bus, and one rule
+passes it to the Email Reader. All schedules are in
+[one file](../infra/params/email-discovery-schedules.json), with their times and
+`ENABLED` or `DISABLED`. Times are in India time.
+
+- **Change a schedule:** edit the file and run **Deploy Personal Finance
+  EventBridge** with the preview option off.
+- **Run an event now:** run **Invoke Email Discovery** and choose its name. This
+  also works for a disabled schedule. A successful run means the event was sent,
+  so check the Email Reader logs for the result.
+- **Add an event:** add it to the file and to the list in the invoke workflow. A
+  test checks that they match.
 
 ## 4. High-level design
 

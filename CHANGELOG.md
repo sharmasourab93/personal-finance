@@ -8,6 +8,21 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Scheduled discovery
+
+- An EventBridge schedule for each label and `has_attachment` value that can
+  run, kept in one parameter file. Only two are enabled: every label, on the
+  1st of each month at 2 AM India time, once for statements and once for alerts.
+- A workflow that sends any of these events by name, even when its schedule is
+  disabled.
+- The EventBridge stack is limited to `dev` and no longer has a placeholder
+  schedule.
+
+### ICICI card font and overdrawn HDFC balances
+
+- The ICICI card reader decodes a fourth font for printed amounts.
+- The HDFC Bank reader accepts a negative running balance.
+
 ### Loan, holding changes and quiet HDFC months
 
 - Migration 0026 for a loan schedule, with a view that compares each payment

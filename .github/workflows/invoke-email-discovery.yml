@@ -1,0 +1,84 @@
+name: Invoke Email Discovery
+run-name: "Discover ${{ inputs.event_name }} on dev"
+
+# Sends the event of a deployed schedule now, even if the schedule is disabled.
+on:
+  workflow_dispatch:
+    inputs:
+      event_name:
+        description: Event from infra/params/email-discovery-schedules.json.
+        type: choice
+        required: true
+        options:
+          - ALL_STATEMENTS
+          - ALL_ALERTS
+          - BOB_BANK_STATEMENTS
+          - HDFC_BANK_STATEMENTS
+          - HDFC_CARD_STATEMENTS
+          - ICICI_BANK_STATEMENTS
+          - ICICI_CARD_STATEMENTS
+          - SBI_BANK_STATEMENTS
+          - SBI_CARD_STATEMENTS
+          - NPS_STATEMENTS
+          - CDSL_STATEMENTS
+          - ZERODHA_STATEMENTS
+          - HDFC_CARD_ALERTS
+          - HDFC_BANK_ALERTS
+          - ICICI_BANK_ALERTS
+          - ICICI_CARD_ALERTS
+          - SBI_ALERTS
+          - SBI_BANK_ALERTS
+          - SBI_CARD_ALERTS
+          - SCAPIA_CARD_ALERTS
+          - VESTED_ALERTS
+          - ZERODHA_ALERTS
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-dev-email-discovery-ap-south-1
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  invoke:
+    name: Send the discovery event
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 10
+
+    steps:
+      - name: Configure dev deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-dev-deploy
+          role-session-name: personal-finance-discovery-${{ github.run_id }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Send the schedule's event to the event bus
+        shell: bash
+        env:
+          EVENT_NAME: ${{ inputs.event_name }}
+        run: |
+          set -euo pipefail
+          # AWS cannot run a schedule on demand, so send exactly what it sends.
+          entries="$(aws scheduler get-schedule --name "$EVENT_NAME" \
+            --group-name personal-finance-dev-schedules --output json \
+            | jq -c '[{
+                EventBusName: .Target.Arn,
+                Source: .Target.EventBridgeParameters.Source,
+                DetailType: .Target.EventBridgeParameters.DetailType,
+                Detail: .Target.Input
+              }]')"
+          failed="$(aws events put-events --entries "$entries" \
+            --query FailedEntryCount --output text)"
+          if [[ "$failed" != 0 ]]; then
+            echo "::error::EventBridge did not accept $EVENT_NAME."
+            exit 1
+          fi
+          echo "Sent $EVENT_NAME. The Email Reader logs show the result."

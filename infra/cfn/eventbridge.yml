@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Personal Finance event bus, schedule group, and optional disabled placeholder schedule.
+Description: Personal Finance event bus, email discovery rule, and discovery schedules.
 
 Parameters:
   ProjectName:
@@ -9,21 +9,42 @@ Parameters:
   EnvironmentName:
     Type: String
     Default: dev
-    AllowedValues: [dev, int, prod]
-  ScheduleExpression:
-    Type: String
-    Default: ""
-    AllowedPattern: '^(|(cron|rate|at)\([^)]+\))$'
-    Description: Optional EventBridge Scheduler expression in UTC.
-
-Conditions:
-  CreatePlaceholderSchedule: !Not [!Equals [!Ref ScheduleExpression, ""]]
+    # The Email Reader is deployed only to dev.
+    AllowedValues: [dev]
 
 Resources:
   EventBus:
     Type: AWS::Events::EventBus
     Properties:
       Name: !Sub "${ProjectName}-${EnvironmentName}-events"
+
+  EmailDiscoveryRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-email-discovery"
+      EventBusName: !Ref EventBus
+      EventPattern:
+        source: [!Sub "${ProjectName}.${EnvironmentName}.scheduler"]
+        detail-type: [EMAIL_DISCOVERY]
+      Targets:
+        - Id: email-reader
+          Arn:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-lambda"
+              OutputName: LambdaFunctionArn
+          # The Email Reader expects the discovery event without the envelope.
+          InputPath: $.detail
+
+  EmailReaderPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName:
+        Fn::GetStackOutput:
+          StackName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-lambda"
+          OutputName: LambdaFunctionArn
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EmailDiscoveryRule.Arn
 
   ScheduleGroup:
     Type: AWS::Scheduler::ScheduleGroup
@@ -32,7 +53,6 @@ Resources:
 
   ScheduleExecutionRole:
     Type: AWS::IAM::Role
-    Condition: CreatePlaceholderSchedule
     Properties:
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -55,30 +75,12 @@ Resources:
                 Action: events:PutEvents
                 Resource: !GetAtt EventBus.Arn
 
-  PlaceholderSchedule:
-    Type: AWS::Scheduler::Schedule
-    Condition: CreatePlaceholderSchedule
-    Properties:
-      Name: !Sub "${ProjectName}-${EnvironmentName}-placeholder"
-      GroupName: !Ref ScheduleGroup
-      ScheduleExpression: !Ref ScheduleExpression
-      ScheduleExpressionTimezone: UTC
-      State: DISABLED
-      FlexibleTimeWindow:
-        Mode: "OFF"
-      Target:
-        Arn: !GetAtt EventBus.Arn
-        RoleArn: !GetAtt ScheduleExecutionRole.Arn
-        EventBridgeParameters:
-          Source: !Sub "${ProjectName}.${EnvironmentName}.scheduler"
-          DetailType: Scheduled placeholder
-        Input: '{}'
+  # render-discovery-schedules.py replaces the next line with one schedule for
+  # each event in infra/params/email-discovery-schedules.json.
+  # DISCOVERY_SCHEDULES
 
 Outputs:
   EventBusArn:
     Value: !GetAtt EventBus.Arn
   ScheduleGroupName:
     Value: !Ref ScheduleGroup
-  PlaceholderScheduleArn:
-    Condition: CreatePlaceholderSchedule
-    Value: !GetAtt PlaceholderSchedule.Arn

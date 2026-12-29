@@ -36,7 +36,7 @@ and documentation disagree, trust the code and report the mismatch.
 | `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
 | `tests/` | One folder for each area: `book_keeper`, `email_reader` and `data_auto_deploy` |
 
-These are not implemented: scheduled discovery, `sql/ledger/`, `sql/analytics/`
+These are not implemented: `sql/ledger/`, `sql/analytics/`
 and `book_keeper/receipt_readers/`. Do not describe them as working.
 
 ## Commands
