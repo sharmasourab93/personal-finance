@@ -959,6 +959,29 @@ def test_rate_limit_waits_are_bounded(
     store.update_fields.assert_not_called()
 
 
+def test_pdf_scan_waits_for_quota_and_skips_registered_messages(
+    discovery, store, reader, pauses
+):
+    """An interrupted scan must resume without spending quota again."""
+    reader.iter_messages.return_value = iter([{"id": "old"}, {"id": "new"}])
+    reader.get_pdf_message_metadata.side_effect = [
+        GmailReaderError("gmail_rate_limited"),
+        message("new", 2000),
+    ]
+    store.get_email.side_effect = lambda table, connection, message_id: (
+        {"internal_date_ms": Decimal(3000)} if message_id == "old" else None
+    )
+
+    result = discovery.run({"label": _BANK, "has_attachment": True})
+
+    read = [c.args[1] for c in reader.get_pdf_message_metadata.call_args_list]
+    assert read == ["new", "new"]
+    assert result["labels"][0]["registered"] == 1
+    assert result["labels"][0]["skipped"] == 1
+    assert result["labels"][0]["max_timestamp"] == 3000
+    assert pauses.call_args_list == [call(60), call(1.6)]
+
+
 def test_unreadable_body_is_left_to_extraction(discovery, store, reader):
     reader.read_message.side_effect = GmailReaderError("invalid_message_body")
 

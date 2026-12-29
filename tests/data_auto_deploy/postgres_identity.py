@@ -1,0 +1,1223 @@
+"""Standalone PostgreSQL 16 checks. Run directly, outside the pytest suite.
+
+A new private Unix socket is the only connection target. No deployment
+runner, database URL, AWS credentials or existing PostgreSQL data is used.
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
+from threading import Barrier
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "personal_finance"))
+
+from book_keeper.database_writer.aurora_writer import (
+    AuroraWriter,
+    StatementPersistenceError,
+    StatementRevisionConflict,
+)
+from book_keeper.database_writer.serialization import source_batches
+from book_keeper.ingestion_models import StatementRevision
+from book_keeper.statement_readers.models.financial_transaction import (
+    FinancialTransaction,
+)
+from book_keeper.statement_readers.models.statement_result import (
+    StatementResult,
+)
+from book_keeper.statement_readers.readers.zerodha_contract import (
+    ZerodhaContractReader,
+)
+from book_keeper.statement_readers.utils.document_identity import document_key
+
+SQL = ROOT / "personal_finance" / "data-auto-deploy" / "sql" / "source"
+
+
+@contextmanager
+def cluster():
+    """Create a disposable cluster with TCP disabled and no inherited target."""
+    if sys.platform != "linux" or os.geteuid() == 0:
+        raise RuntimeError("Run as a non-root Linux user")
+    import psycopg
+
+    # This is a standalone process. Ignore service files and libpq defaults.
+    for name in list(os.environ):
+        if name.startswith("PG"):
+            del os.environ[name]
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="identity-") as tmp:
+        directory = Path(tmp)
+        data = directory / "db"
+        subprocess.run(
+            [
+                "initdb",
+                "-D",
+                data,
+                "-A",
+                "trust",
+                "-U",
+                "postgres",
+                "--no-locale",
+                "--encoding=UTF8",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        if (data / "PG_VERSION").read_text().strip() != "16":
+            raise RuntimeError("PostgreSQL 16 required")
+        with (data / "postgresql.conf").open("a") as config:
+            config.write(
+                "\nlisten_addresses = ''\n"
+                f"unix_socket_directories = '{tmp}'\n"
+                "unix_socket_permissions = 0700\n"
+                "statement_timeout = '15s'\n"
+                "lock_timeout = '10s'\n"
+            )
+        ctl = ["pg_ctl", "-D", data, "-w", "-t", "30"]
+        try:
+            subprocess.run(
+                [*ctl, "-l", directory / "server.log", "start"], check=True
+            )
+
+            def connect(user="bookkeeper_writer"):
+                return psycopg.connect(
+                    host=tmp,
+                    port=5432,
+                    dbname="postgres",
+                    user=user,
+                    autocommit=True,
+                    connect_timeout=5,
+                )
+
+            yield connect
+        finally:
+            if (data / "postmaster.pid").exists():
+                subprocess.run([*ctl, "-m", "fast", "stop"], check=True)
+
+
+class LocalClient:
+    """Translate only the Data API calls made by claim and save."""
+
+    def __init__(self, connection):
+        self.db = connection
+
+    @contextmanager
+    def transaction(self):
+        with self.db.transaction():
+            yield "local"
+
+    def execute_statement(self, sql, *, parameters, transaction_id=None):
+        if transaction_id not in (None, "local"):
+            raise ValueError("Unexpected transaction")
+        values = {}
+        for item in parameters:
+            field = item["value"]
+            values[item["name"]] = (
+                None if field.get("isNull") else field["stringValue"]
+            )
+        query = re.sub(r"(?<!:):([a-z_]+)", r"%(\1)s", sql)
+        cursor = self.db.execute(query, values)
+        if cursor.description:
+            return {
+                "records": [
+                    [{"stringValue": str(v)} for v in r] for r in cursor
+                ]
+            }
+        return {"numberOfRecordsUpdated": cursor.rowcount}
+
+
+def sample(period, *, kind="broker_ledger", count=2):
+    """Synthetic equal rows intentionally share their transaction hash."""
+    row = FinancialTransaction(
+        source_uri="fixture.pdf",
+        source_type=kind,
+        institution="Synthetic",
+        institution_key=kind,
+        transaction_date=date(2026, 1, 1),
+        description=period,
+        amount=Decimal("1.20"),
+        signed_amount=Decimal("1.20"),
+        currency="INR",
+        direction="credit",
+        account_identifier="fixture",
+        metadata={"voucher": "initial"},
+    )
+    return StatementResult(
+        reader_key=kind,
+        institution="Synthetic",
+        source_type=kind,
+        source_uri=row.source_uri,
+        account_identifier="fixture",
+        transactions=[row] * count,
+        metadata={
+            "validated_empty": count == 0,
+            "reported_debit_total": "0",
+            "reported_credit_total": str(row.amount * count),
+        },
+        pdf_sha256=sha256(period.encode()).hexdigest(),
+        document_key=(
+            document_key(kind, "fixture", period)
+            if kind == "broker_ledger"
+            else None
+        ),
+    )
+
+
+INVESTMENT_TABLES = (
+    "investment_source_tracker",
+    "trade_source_tracker",
+    "charge_source_tracker",
+    "asset_source_tracker",
+    "pension_source_tracker",
+)
+
+
+def investments(name):
+    """Read both synthetic PDFs, then give them an identity for one test."""
+    from book_keeper.statement_readers.readers.cdsl_cas import CdslCasReader
+
+    from tests.book_keeper.investment_samples import (
+        cas_pages,
+        investment_context,
+        note_pages,
+    )
+
+    return [
+        replace(
+            reader.read(investment_context(pages)),
+            document_key=document_key(reader.reader_key, "fixture", name),
+        )
+        for reader, pages in (
+            (ZerodhaContractReader(), note_pages()),
+            (CdslCasReader(), cas_pages()),
+        )
+    ]
+
+
+class TypedClient(LocalClient):
+    """Return booleans as the Data API does."""
+
+    def execute_statement(self, sql, *, parameters=(), transaction_id=None):
+        result = super().execute_statement(
+            sql, parameters=parameters, transaction_id=transaction_id
+        )
+        for record in result.get("records", ()):
+            for field in record:
+                if field["stringValue"] in ("True", "False"):
+                    field["booleanValue"] = field.pop("stringValue") == "True"
+        return result
+
+
+def revision(name):
+    return StatementRevision("fixture", name + ".pdf", "synthetic")
+
+
+class IdentityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        connect = cls.enterClassContext(cluster())
+        cls.connect = staticmethod(connect)
+        admin = cls.enterClassContext(connect("postgres"))
+        cls.admin = admin
+        admin.execute("CREATE SCHEMA source")
+        admin.execute("SET search_path TO source, public")
+        paths = sorted(SQL.glob("*.sql"))
+        if [p.name[:4] for p in paths[:19]] != [
+            f"{i:04d}" for i in range(1, 20)
+        ]:
+            raise RuntimeError("Expected the 0001 through 0019 snapshot")
+        for path in paths:
+            if path.name.startswith("0014"):
+                # Seed a completed legacy document before the upgrade.
+                with connect() as db:
+                    writer = AuroraWriter(LocalClient(db))
+                    claim = writer.claim_statement(revision("before/legacy"))
+                    if not writer.save_statement(
+                        claim, sample("legacy", kind="bank_account")
+                    ):
+                        raise RuntimeError("Legacy insert failed")
+            with admin.transaction():
+                admin.execute(path.read_text(encoding="utf-8"))
+
+    def setUp(self):
+        self.db = self.enterContext(self.connect())
+        self.writer = AuroraWriter(LocalClient(self.db))
+
+    def save(self, name, result):
+        claim = self.writer.claim_statement(revision(name))
+        self.assertIsNotNone(claim)
+        return self.writer.save_statement(claim, result)
+
+    def test_legacy_filename_rules_and_keyed_reuse(self):
+        self.assertFalse(
+            self.save("copy", sample("legacy", kind="bank_account"))
+        )
+        with self.assertRaises(StatementRevisionConflict):
+            self.save("after/legacy", sample("new", kind="bank_account"))
+        self.assertTrue(self.save("keyed/legacy", sample("week-a")))
+        self.assertTrue(self.save("another/legacy", sample("week-b")))
+        self.assertTrue(self.save("card", sample("card", kind="credit_card")))
+        self.assertTrue(self.save("keyed/card", sample("week-c")))
+
+    def test_replay_correction_and_summary(self):
+        original = sample("replay")
+        self.assertTrue(self.save("original", original))
+        self.assertIsNone(self.writer.claim_statement(revision("original")))
+        moved = replace(original, pdf_sha256="a" * 64)
+        self.assertFalse(self.save("renamed", moved))
+        first, second = moved.transactions
+        changed = replace(first, metadata={"voucher": "changed"})
+        with self.assertRaises(StatementRevisionConflict):
+            self.save(
+                "correction", replace(moved, transactions=[changed, second])
+            )
+        with self.assertRaises(StatementRevisionConflict):
+            self.save(
+                "total",
+                replace(moved, metadata={"reported_credit_total": "1"}),
+            )
+        row = self.admin.execute(
+            """SELECT transaction_count, reconciliation_status, total_credits
+               FROM source.v_statement_summary JOIN source.bookkeeper_tracker
+               USING (statement_uuid)
+               WHERE document_key = %s AND bookkeeper_tracker.status = 'COMPLETED'""",
+            (original.document_key,),
+        ).fetchall()
+        self.assertEqual(row, [(2, "MATCHED", Decimal("2.40"))])
+        linked = self.admin.execute(
+            """SELECT copy.duplicate_of = orig.statement_uuid
+               FROM source.bookkeeper_tracker copy, source.bookkeeper_tracker orig
+               WHERE copy.s3_key = 'renamed.pdf' AND orig.s3_key = 'original.pdf'"""
+        ).fetchone()
+        self.assertEqual(linked, (True,))
+
+    def test_coin_html_to_postgres(self):
+        import json
+        from datetime import datetime
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from book_keeper.book_keeper import BookKeeper
+        from book_keeper.investments.coin import CoinReader
+        from email_reader.core.models import EmailBodyPart, EmailContent
+        from email_reader.core.routing import email_json_destination
+        from email_reader.file_processor.coin import export_table
+
+        head = [
+            "Fund",
+            "Settl. type*",
+            "Units",
+            "Nav",
+            "Amount",
+            "Exit Load",
+            "STT",
+        ]
+        values = [
+            "synthetic",
+            "synthetic",
+            "1.015",
+            "2.005",
+            "Rs. 2.00",
+            "Rs. 0",
+            "Rs. 0.01",
+        ]
+        html = (
+            "<p>Your mutual fund redemption has been processed "
+            "successfully.</p><table><tr>"
+            + "".join(f"<th>{c}</th>" for c in head)
+            + "</tr><tr>"
+        )
+        html += "".join(f"<td>{c}</td>" for c in values) + "</tr></table>"
+        content = EmailContent(
+            "test" + chr(64) + "mailer.zerodha.com",
+            "",
+            "Coin by Zerodha - Redemption report - 01-01-2026",
+            "",
+            (EmailBodyPart("text/html", html),),
+        )
+        received = "2026-01-03T02:00:00+05:30"
+        dest = email_json_destination(
+            "fixture",
+            "test/statements",
+            {"connection_id": "test", "message_id": "example"},
+            datetime.fromisoformat(received),
+            investment=True,
+        )
+        data = dict(
+            export_table(content),
+            message_key=dest["key"].split("/")[-1][:-5],
+            received_at=received,
+            processed_at=received,
+        )
+        store = Mock()
+        store.read.return_value = SimpleNamespace(
+            content=json.dumps(data).encode()
+        )
+        keeper = BookKeeper(
+            self.writer,
+            Mock(),
+            coin_reader=CoinReader(
+                "fixture", "test/statements/investments/", store
+            ),
+        )
+        rev = StatementRevision(**dest, version_id="fixture")
+        self.assertTrue(keeper.process_coin(rev))
+        self.assertFalse(keeper.process_coin(rev))
+        self.assertFalse(keeper.process_coin(replace(rev, version_id="copy")))
+        rows = self.admin.execute("""
+            SELECT units,nav,exit_load,stt,transaction_date,raw_cells
+            FROM source.investment_source_tracker
+            WHERE report_type='redemption' AND stt IS NOT NULL""").fetchall()
+        self.assertEqual(
+            rows,
+            [
+                (
+                    Decimal("1.015"),
+                    Decimal("2.005"),
+                    Decimal(0),
+                    Decimal(".01"),
+                    None,
+                    values,
+                )
+            ],
+        )
+        self.assertEqual(
+            self.admin.execute(
+                """SELECT count(*) FROM source.v_statement_summary
+            WHERE statement_type='coin_redemption'"""
+            ).fetchone(),
+            (0,),
+        )
+
+    def test_current_redemption_needs_all_or_no_settlement_fields(self):
+        from datetime import datetime, timezone
+
+        from book_keeper.investments.order import FundOrder
+        from psycopg.errors import CheckViolation
+
+        order = FundOrder(
+            "redemption",
+            datetime(2026, 1, 3, tzinfo=timezone.utc),
+            "synthetic",
+            Decimal("9.5"),
+            Decimal("10.5"),
+            Decimal("99.75"),
+            ("synthetic", "synthetic"),
+        )
+        for name, changed in (
+            ("partial", replace(order, stt=Decimal(0))),
+            ("current", order),
+        ):
+            claim = self.writer.claim_statement(
+                revision(f"redemption-{name}"), "INVESTMENT_EMAIL"
+            )
+            result = StatementResult(
+                "coin_report_v1",
+                "Coin",
+                "coin_redemption",
+                "fixture",
+                None,
+                [],
+                orders=(changed,),
+                document_key=document_key("coin_report_v1", "message", name),
+            )
+            if name == "partial":
+                with self.assertRaises(CheckViolation):
+                    self.writer.save_statement(claim, result)
+                self.assert_rolled_back(claim)
+            else:
+                self.assertTrue(self.writer.save_statement(claim, result))
+
+    def test_coin_atomic_save(self):
+        from datetime import datetime, timezone
+
+        from book_keeper.investments.order import FundOrder
+        from psycopg.errors import CheckViolation
+
+        order = FundOrder(
+            "allotment",
+            datetime(2026, 1, 3, tzinfo=timezone.utc),
+            "synthetic",
+            Decimal("1.000000001"),
+            Decimal("2.123400"),
+            Decimal("2.10"),
+            ("synthetic", "synthetic"),
+            stamp_duty=Decimal("0"),
+        )
+        claim = self.writer.claim_statement(
+            revision("order"), "INVESTMENT_EMAIL"
+        )
+        result = StatementResult(
+            "coin_report_v1",
+            "Coin",
+            "coin_allotment",
+            "fixture",
+            None,
+            [],
+            document_key=document_key("coin_report_v1", "message", "test"),
+            orders=(order,) * 101,
+        )
+        invalid = replace(
+            result,
+            orders=(order,) * 100 + (replace(order, units=Decimal("-1")),),
+        )
+        with self.assertRaises(CheckViolation):
+            self.writer.save_statement(claim, invalid)
+        self.assert_rolled_back(claim)
+        query = """SELECT count(*),count(transaction_date),min(units),min(nav)
+                 FROM source.investment_source_tracker WHERE statement_uuid=%s"""
+        self.assertEqual(
+            self.admin.execute(query, (claim.statement_uuid,)).fetchone()[0], 0
+        )
+        self.assertTrue(self.writer.save_statement(claim, result))
+        self.assertEqual(
+            self.admin.execute(query, (claim.statement_uuid,)).fetchone(),
+            (101, 0, order.units, order.nav),
+        )
+        duplicate = self.writer.claim_statement(
+            revision("order-copy"), "INVESTMENT_EMAIL"
+        )
+        self.assertFalse(self.writer.save_statement(duplicate, result))
+        correction = self.writer.claim_statement(
+            revision("order-correction"), "INVESTMENT_EMAIL"
+        )
+        with self.assertRaises(StatementRevisionConflict):
+            self.writer.save_statement(
+                correction,
+                replace(
+                    result,
+                    orders=(replace(order, nav=Decimal("3")),)
+                    + (order,) * 100,
+                ),
+            )
+
+    def test_coverage_and_continuity(self):
+        from datetime import timedelta
+        from types import SimpleNamespace
+
+        from book_keeper.investments.funds import FundsLedgerBuilder
+
+        context = SimpleNamespace(
+            statement_input=SimpleNamespace(source_uri="example")
+        )
+        for i, opening in [(0, "1"), (1, "1"), (2, "2"), (4, "2")]:
+            start = date(2026, 2, 2) + timedelta(weeks=i)
+            builder = FundsLedgerBuilder(
+                context,
+                "example",
+                "example",
+                "test",
+                (start, start + timedelta(days=5)),
+            )
+            builder.opening(Decimal(opening))
+            result = builder.finish(Decimal(opening))
+            self.assertTrue(self.save(f"continuity-{i}", result))
+        # The older layout rounds the balance after an exact amount.
+        start = date(2026, 2, 2) + timedelta(weeks=5)
+        builder = FundsLedgerBuilder(
+            context,
+            "example",
+            "example",
+            "test",
+            (start, start + timedelta(days=5)),
+        )
+        builder.opening(Decimal("1.996"))
+        amount = Decimal("0.004")
+        builder.add(start, "Test", Decimal(0), amount, Decimal(2), 1, "V1")
+        result = builder.finish(Decimal(2))
+        del result.metadata["opening_balance"]
+        self.assertTrue(self.save("continuity-rounded", result))
+        note, cas = investments("coverage")
+        odd = replace(
+            note,
+            metadata=note.metadata | {"reported_check": "ROUNDING_DIFFERENCE"},
+        )
+        # A March statement starts in April of the previous year.
+        later = replace(
+            cas,
+            document_key=document_key("cdsl_cas", "fixture", "november"),
+            metadata=cas.metadata
+            | {"statement_period": ["2025-12-01", "2026-11-30"]},
+        )
+        for name, result in (("note", odd), ("cas", cas), ("later", later)):
+            self.assertTrue(self.save(f"coverage-{name}", result))
+            self.assertFalse(self.save(f"coverage-copy-{name}", result))
+        review = SQL.parent.parent / "review"
+        with self.admin.transaction():
+            self.admin.execute("SET TRANSACTION READ ONLY")
+            checks = self.admin.execute(
+                (review / "funds_continuity.sql").read_text()
+            ).fetchall()
+            self.assertEqual(
+                [r[2] for r in checks if r[0] is not None],
+                [
+                    "FIRST",
+                    "MATCHED",
+                    "BALANCE_BREAK",
+                    "GAP",
+                    "ROUNDING_DIFFERENCE",
+                ],
+            )
+            cursor = self.admin.execute(
+                (review / "investment_coverage.sql").read_text()
+            )
+            result_sets = [cursor.fetchall()]
+            while cursor.nextset():
+                result_sets.append(cursor.fetchall())
+            self.assertEqual(len(result_sets), 6)
+            self.assertEqual(result_sets[2], [(date(2026, 2, 23), 1)])
+            exceptions = {r[:2]: r[2] for r in result_sets[4]}
+            self.assertIn(("broker_ledger", "NOT_CHECKED"), exceptions)
+            self.assertEqual(
+                exceptions["contract_note", "ROUNDING_DIFFERENCE"], 1
+            )
+            self.assertNotIn(("cas", "MATCHED"), exceptions)
+            outcomes = {r[:2]: r[2] for r in result_sets[0]}
+            for family in ("contract_note", "cas"):
+                # Other tests save these too, and one row here is a copy.
+                self.assertGreaterEqual(outcomes[family, "COMPLETED"], 1)
+                self.assertGreaterEqual(outcomes[family, "DUPLICATE"], 1)
+            months = {r[:3] for r in result_sets[1]}
+            for family, basis in (
+                ("contract_note", "trade"),
+                ("contract_note_charges", "trade"),
+                ("cas_holding", "as_of"),
+                ("cas_movement", "movement"),
+                ("cas_fund_holding", "as_of"),
+            ):
+                self.assertIn((family, basis, date(2026, 9, 1)), months)
+            # October was never saved, between September and November.
+            self.assertEqual(result_sets[5], [(date(2026, 10, 1),)])
+
+    def test_zerodha_weeks_without_printed_openings(self):
+        from book_keeper.statement_readers.readers.zerodha_funds import (
+            ZerodhaFundsReader,
+        )
+
+        from tests.book_keeper.samples import funds_context, funds_row
+
+        reader = ZerodhaFundsReader()
+        first = reader.read(funds_context())
+        self.assertTrue(self.save("first-week", first))
+        pending = funds_row(day="2026-09-17", balance="NA")
+        cash = [funds_row(day="2026-09-17")]
+
+        def active(rows):
+            context = funds_context(
+                cash, rows, start="2026-09-14", end="2026-09-19"
+            )
+            return reader.read(context)
+
+        second = active([pending])
+        self.assertTrue(self.save("next-week", second))
+        self.assertFalse(self.save("renamed-week", second))
+        with self.assertRaises(StatementRevisionConflict):
+            self.save("corrected-week", active([pending, pending]))
+        self.assertEqual(
+            self.admin.execute(
+                """SELECT count(*), min(running_balance)
+                   FROM source.source_tracker JOIN source.bookkeeper_tracker
+                   USING(statement_uuid) WHERE document_key=%s""",
+                (second.document_key,),
+            ).fetchone(),
+            (1, Decimal("90.00")),
+        )
+        quiet = funds_context(start="2026-09-21", end="2026-09-26")
+        self.assertTrue(self.save("quiet-week", reader.read(quiet)))
+        credit = funds_row(
+            day="2026-10-01", debit="0.00", credit="5.00", balance="105.00"
+        )
+        last = funds_context([credit], start="2026-09-28", end="2026-10-03")
+        self.assertTrue(self.save("last-week", reader.read(last)))
+        sql = SQL.parent.parent / "review" / "funds_continuity.sql"
+        checks = self.admin.execute(sql.read_text()).fetchall()
+        self.assertEqual(
+            [r[2] for r in checks if r[0] and r[0] >= date(2026, 9, 7)],
+            ["FIRST", "MATCHED", "BALANCE_BREAK", "MATCHED"],
+        )
+
+    def rows(self, table, result):
+        """Count the rows of a document's one completed statement."""
+        return self.admin.execute(
+            f"""SELECT count(*) FROM source.{table}
+                JOIN source.bookkeeper_tracker USING (statement_uuid)
+                WHERE document_key = %s AND status = 'COMPLETED'""",
+            (result.document_key,),
+        ).fetchone()[0]
+
+    def test_contract_note_round_trip_and_correction(self):
+        from tests.book_keeper.investment_samples import (
+            change,
+            investment_context,
+            note_pages,
+        )
+
+        reader = ZerodhaContractReader()
+        note = reader.read(investment_context(note_pages()))
+        self.assertTrue(self.save("note", note))
+        # A redelivery after the commit finds nothing left to claim.
+        self.assertIsNone(self.writer.claim_statement(revision("note")))
+        self.assertFalse(
+            self.save("note-renamed", replace(note, pdf_sha256="c" * 64))
+        )
+        fewer = tuple(
+            (
+                replace(t, quantity=Decimal(1), net_value=Decimal(-100))
+                if i == 0
+                else t
+            )
+            for i, t in enumerate(note.trades)
+        )
+        charge = replace(note.charges[0], amount=Decimal("-9"))
+        for name, changed in {
+            "quantity": replace(note, trades=fewer),
+            "charge": replace(note, charges=(charge, *note.charges[1:])),
+        }.items():
+            with self.assertRaises(StatementRevisionConflict):
+                self.save(f"note-{name}", changed)
+        stored = self.admin.execute(
+            """SELECT source_row_locator, side, quantity, rate, net_value,
+                      order_time::text, raw_cells->>7
+               FROM source.trade_source_tracker
+               JOIN source.bookkeeper_tracker USING (statement_uuid)
+               WHERE document_key = %s ORDER BY source_row_locator""",
+            (note.document_key,),
+        ).fetchall()
+        self.assertEqual(
+            stored,
+            [
+                (str(i), t.side, t.quantity, t.rate, t.net_value)
+                + (t.order_time, t.raw_cells[7])
+                for i, t in enumerate(note.trades, 1)
+            ],
+        )
+        self.assertEqual(self.rows("charge_source_tracker", note), 8)
+        # Another note with the same contents is another document.
+        pages = change(note_pages(), "TEST/1", "TEST/2")
+        pages = change(pages, "TEST/1", "TEST/2")
+        other = reader.read(investment_context(pages))
+        self.assertTrue(self.save("note-other", other))
+
+    def test_contract_notes_of_2024(self):
+        """A derivative has a contract and neither an ISIN nor a settlement."""
+        from psycopg.errors import CheckViolation
+
+        from tests.book_keeper.investment_samples import (
+            early_2024_note_pages,
+            investment_context,
+            late_2024_note_pages,
+        )
+
+        reader = ZerodhaContractReader()
+        for name, pages in (
+            ("early", early_2024_note_pages()),
+            ("late", late_2024_note_pages()),
+        ):
+            note = replace(
+                reader.read(investment_context(pages)),
+                document_key=document_key("note", "fixture", name),
+            )
+            self.assertTrue(self.save(f"2024-{name}", note))
+            stored = self.admin.execute(
+                """SELECT isin, contract, settlement_date, brokerage, net_value
+                   FROM source.trade_source_tracker
+                   JOIN source.bookkeeper_tracker USING (statement_uuid)
+                   WHERE document_key = %s
+                   ORDER BY source_row_locator::int""",
+                (note.document_key,),
+            ).fetchall()
+            self.assertEqual(
+                stored,
+                [
+                    (t.isin, t.contract, t.settlement_date, None, t.net_value)
+                    for t in note.trades
+                ],
+            )
+            self.assertEqual(self.rows("charge_source_tracker", note), 10)
+        security, option = note.trades[0], note.trades[-1]
+        day = security.settlement_date
+        for i, broken in enumerate(
+            (
+                replace(security, isin=None),
+                replace(security, contract=option.contract),
+                replace(security, settlement_date=None),
+                replace(option, contract=None),
+                replace(option, settlement_date=day),
+                replace(option, contract="unknown"),
+                replace(option, brokerage=Decimal(1)),
+            )
+        ):
+            claim = self.writer.claim_statement(revision(f"2024-bad-{i}"))
+            changed = replace(note, trades=(broken,), document_key=f"{i}" * 64)
+            with self.assertRaises(CheckViolation):
+                self.writer.save_statement(claim, changed)
+            self.assert_rolled_back(claim)
+
+    def test_older_cas_round_trip(self):
+        """Pledges and fund transactions pass, and altered ones do not."""
+        from book_keeper.statement_readers.readers.cdsl_cas import (
+            CdslCasReader,
+        )
+        from psycopg.errors import CheckViolation
+
+        from tests.book_keeper.investment_samples import (
+            investment_context,
+            older_cas_pages,
+        )
+
+        read = CdslCasReader().read(investment_context(older_cas_pages()))
+        cas = replace(
+            read, document_key=document_key("cdsl_cas", "fixture", "older")
+        )
+        rows = {row.kind: row for row in cas.assets}
+        self.assertEqual(len(rows), 5)
+        cases = (
+            ("pledge", {"closing": rows["pledge"].opening + 1}),
+            ("pledge", {"price": Decimal(1)}),
+            ("fund_movement", {"closing": Decimal(9)}),
+            ("fund_movement", {"valuation": None}),
+            ("fund_movement", {"units": Decimal(1)}),
+        )
+        for number, (kind, change) in enumerate(cases):
+            claim = self.writer.claim_statement(
+                revision(f"older-refused-{number}")
+            )
+            broken = replace(cas, assets=(replace(rows[kind], **change),))
+            with self.assertRaises(CheckViolation):
+                self.writer.save_statement(claim, broken)
+            self.assert_rolled_back(claim)
+        self.assertTrue(self.save("older", cas))
+        self.assertFalse(self.save("older-copy", cas))
+        self.assertEqual(
+            self.rows("asset_source_tracker", cas), len(cas.assets)
+        )
+
+    def test_cas_round_trip_and_correction(self):
+        from book_keeper.statement_readers.readers.cdsl_cas import (
+            CdslCasReader,
+        )
+
+        from tests.book_keeper.investment_samples import (
+            cas_pages,
+            investment_context,
+        )
+
+        cas = CdslCasReader().read(
+            investment_context(cas_pages(commission=True))
+        )
+        self.assertTrue(self.save("cas", cas))
+        self.assertFalse(
+            self.save("cas-renamed", replace(cas, pdf_sha256="d" * 64))
+        )
+        changed = replace(cas.assets[-1], units=Decimal("4.001"))
+        with self.assertRaises(StatementRevisionConflict):
+            self.save(
+                "cas-changed", replace(cas, assets=(*cas.assets[:-1], changed))
+            )
+        fields = [
+            "kind",
+            "account",
+            "isin",
+            "security",
+            "as_of",
+            "units",
+            "price",
+            "valuation",
+            "opening",
+            "credit",
+            "debit",
+            "closing",
+            "reason",
+        ]
+        stored = self.admin.execute(
+            f"""SELECT {", ".join(fields)}
+                FROM source.asset_source_tracker
+                JOIN source.bookkeeper_tracker USING (statement_uuid)
+                WHERE document_key = %s
+                ORDER BY source_row_locator::integer""",
+            (cas.document_key,),
+        ).fetchall()
+        self.assertEqual(
+            stored,
+            [tuple(getattr(row, f) for f in fields) for row in cas.assets],
+        )
+
+    def pension(self, account, annual=False, **options):
+        """Read an invented statement under an account of its own."""
+        from book_keeper.statement_readers.readers.nps_statement import (
+            NpsStatementReader,
+        )
+
+        from tests.book_keeper.investment_samples import investment_context
+        from tests.book_keeper.pension_samples import (
+            ACCOUNT,
+            alter,
+            pension_pages,
+        )
+        from tests.book_keeper.pension_samples import annual as yearly
+
+        pages = pension_pages(**options)
+        pages = alter(pages, ACCOUNT, account, every=True)
+        return NpsStatementReader().read(
+            investment_context(yearly(pages) if annual else pages)
+        )
+
+    def test_pension_round_trip_and_correction(self):
+        result = self.pension("111111111111")
+        self.assertTrue(self.save("pension", result))
+        self.assertFalse(
+            self.save("pension-copy", replace(result, pdf_sha256="e" * 64))
+        )
+        first = replace(result.pensions[0], description="Corrected")
+        with self.assertRaises(StatementRevisionConflict):
+            self.save(
+                "pension-changed",
+                replace(result, pensions=(first, *result.pensions[1:])),
+            )
+        fields = [
+            "kind",
+            "frequency",
+            "tier",
+            "scheme",
+            "scheme_name",
+            "as_of",
+            "description",
+            "employee_amount",
+            "employer_amount",
+            "amount",
+            "nav",
+            "units",
+            "raw_cells",
+        ]
+        stored = self.admin.execute(
+            f"""SELECT {", ".join(fields)}
+                FROM source.pension_source_tracker
+                JOIN source.bookkeeper_tracker USING (statement_uuid)
+                WHERE document_key = %s
+                ORDER BY source_row_locator::integer""",
+            (result.document_key,),
+        ).fetchall()
+        self.assertEqual(
+            [(*row[:-1], tuple(row[-1])) for row in stored],
+            [tuple(getattr(r, f) for f in fields) for r in result.pensions],
+        )
+        self.assertEqual(str(stored[1][-2]), "50.0000")
+
+    def test_pension_constraints(self):
+        from psycopg.errors import CheckViolation, NotNullViolation
+
+        result = self.pension("222222222222")
+        rows = {row.kind: row for row in reversed(result.pensions)}
+        cases = (
+            ("receipt", {"amount": Decimal(1)}),
+            ("receipt", {"employer_amount": None}),
+            ("receipt", {"scheme": "E"}),
+            ("receipt", {"units": Decimal(1)}),
+            ("allotment", {"units": Decimal(-1)}),
+            ("allotment", {"nav": None}),
+            ("allotment", {"nav": Decimal(0)}),
+            ("allotment", {"description": None}),
+            ("allotment", {"scheme": "X"}),
+            ("allotment", {"employee_amount": Decimal(1)}),
+            ("charge", {"units": Decimal(1)}),
+            ("charge", {"amount": Decimal(1)}),
+            ("holding", {"description": "text"}),
+            ("holding", {"tier": 3}),
+            ("holding", {"frequency": "weekly"}),
+            ("holding", {"frequency": None}),
+            ("holding", {"kind": "withdrawal"}),
+            ("holding", {"amount": Decimal("NaN")}),
+        )
+        for number, (kind, change) in enumerate(cases):
+            claim = self.writer.claim_statement(revision(f"pension-{number}"))
+            broken = replace(result, pensions=(replace(rows[kind], **change),))
+            with self.subTest(kind=kind, change=change):
+                with self.assertRaises((CheckViolation, NotNullViolation)):
+                    self.writer.save_statement(claim, broken)
+                self.assert_rolled_back(claim)
+
+    def test_pension_movements_are_counted_once(self):
+        """Use the annual rows only where a tier has no monthly statement."""
+
+        def movements(result):
+            return self.admin.execute(
+                """SELECT frequency, tier, count(*), sum(units)
+                   FROM source.v_pension_movements WHERE account_group = %s
+                   GROUP BY 1, 2 ORDER BY 2""",
+                (result.metadata["account_group"],),
+            ).fetchall()
+
+        # The month has no second tier, so the annual statement fills it. The
+        # invented rows are all in January, which is the month in both.
+        month = self.pension("333333333333", second=False)
+        year = self.pension("333333333333", annual=True)
+        first, second = (1, 5, Decimal("59.7600")), (2, 2, Decimal("25.0000"))
+        self.assertTrue(self.save("year/1_Mar2026", year))
+        self.assertEqual(
+            movements(year), [("annual", *first), ("annual", *second)]
+        )
+        self.assertTrue(self.save("month/1_Jan2026", month))
+        self.assertEqual(
+            movements(year), [("monthly", *first), ("annual", *second)]
+        )
+        # Both statements stay stored in full.
+        self.assertEqual(self.rows("pension_source_tracker", year), 10)
+        self.assertEqual(self.rows("pension_source_tracker", month), 7)
+
+        # Another account keeps its own annual rows.
+        other = self.pension("444444444444", annual=True)
+        self.assertTrue(self.save("other/1_Mar2026", other))
+        self.assertEqual(
+            movements(other), [("annual", *first), ("annual", *second)]
+        )
+
+        # The writer can add rows, but cannot read them.
+        from psycopg.errors import InsufficientPrivilege
+
+        for table in ("pension_source_tracker", "v_pension_movements"):
+            with self.assertRaises(InsufficientPrivilege):
+                self.db.execute(f"SELECT amount FROM source.{table}")
+
+    def test_pension_review_queries(self):
+        """The annual statement must confirm the rows of its months."""
+        path = SQL.parents[1] / "review" / "pension_coverage.sql"
+        queries = path.read_text(encoding="utf-8").split(";")[:-1]
+
+        def review():
+            return [self.admin.execute(q).fetchall() for q in queries]
+
+        # Other tests can leave a month that its annual statement extends.
+        before = review()[4]
+        month = self.pension("555555555555")
+        year = self.pension("555555555555", annual=True)
+        self.assertTrue(self.save("review-month", month))
+        self.assertTrue(self.save("review-year", year))
+        families, kinds, _, breaks, differences = review()
+        self.assertIn("pension_statement", {row[0] for row in families})
+        self.assertEqual({row[0] for row in kinds}, {"monthly", "annual"})
+        self.assertEqual((breaks, differences), ([], before))
+
+        # The annual statement leaves out one charge.
+        month = self.pension("777777777777")
+        year = self.pension("777777777777", annual=True)
+        charge = next(r for r in year.pensions if r.kind == "charge")
+        rest = tuple(r for r in year.pensions if r is not charge)
+        self.assertTrue(self.save("short-month", month))
+        self.assertTrue(self.save("short-year", replace(year, pensions=rest)))
+        self.assertCountEqual(
+            review()[4],
+            [*before, (date(2026, 1, 1), 1, "charge", "monthly", 1)],
+        )
+
+    def test_investment_failures_leave_no_rows(self):
+        """Fail after the trades, and in the last of three asset batches."""
+        from psycopg.errors import CheckViolation
+
+        note, cas = investments("failure")
+        bad_charge = replace(note.charges[-1], amount=Decimal(1))
+        bad_asset = replace(cas.assets[0], units=Decimal(-1))
+        many = cas.assets * 201
+        for name, broken, good in (
+            ("note", replace(note, charges=(bad_charge,)), note),
+            (
+                "cas",
+                replace(cas, assets=(*many[:200], bad_asset)),
+                replace(cas, assets=many[:201]),
+            ),
+        ):
+            claim = self.writer.claim_statement(revision(f"failed-{name}"))
+            with self.assertRaises(CheckViolation):
+                self.writer.save_statement(claim, broken)
+            self.assert_rolled_back(claim)
+            self.assertTrue(self.writer.save_statement(claim, good))
+        self.assertEqual(self.rows("asset_source_tracker", cas), 201)
+
+    def test_investment_rows_need_an_active_claim(self):
+        from psycopg.errors import RaiseException
+
+        note, cas = investments("claims")
+        pension = self.pension("666666666666")
+        for name, result in (
+            ("note", note),
+            ("cas", cas),
+            ("pension", pension),
+        ):
+            lost = self.writer.claim_statement(revision(f"lost-{name}"))
+            self.admin.execute(
+                """UPDATE source.bookkeeper_tracker SET lease_expires_at=now()
+                   WHERE statement_uuid = %s""",
+                (lost.statement_uuid,),
+            )
+            with self.assertRaises(StatementPersistenceError):
+                self.writer.save_statement(lost, result)
+            self.assert_rolled_back(lost)
+            self.assertTrue(self.save(f"held-{name}", result))
+        # A completed statement cannot gain rows, even in its own table.
+        for table in INVESTMENT_TABLES[1:]:
+            with self.assertRaisesRegex(RaiseException, "active PDF claim"):
+                self.admin.execute(f"""INSERT INTO source.{table}
+                        SELECT (jsonb_populate_record(
+                            r, '{{"source_row_locator": "999"}}'
+                        )).* FROM source.{table} r LIMIT 1""")
+
+    def test_writer_cannot_read_or_change_investment_rows(self):
+        from psycopg.errors import InsufficientPrivilege
+
+        for table in INVESTMENT_TABLES:
+            for sql in (
+                "SELECT raw_cells FROM source.{}",
+                "DELETE FROM source.{}",
+                "UPDATE source.{} SET source_row_locator = '1'",
+            ):
+                with self.assertRaises(InsufficientPrivilege):
+                    self.db.execute(sql.format(table))
+
+    def test_recovery_refuses_a_statement_with_investment_rows(self):
+        from book_keeper.recover import RecoveryBlocked, _require_cash_only
+
+        note, cas = investments("recovery")
+        client = TypedClient(self.admin)
+        for name, result in (("note", note), ("cas", cas)):
+            claim = self.writer.claim_statement(revision(f"recover-{name}"))
+            _require_cash_only(client, None, claim.statement_uuid)
+            self.assertTrue(self.writer.save_statement(claim, result))
+            with self.assertRaisesRegex(
+                RecoveryBlocked, "investment_rows_present"
+            ):
+                _require_cash_only(client, None, claim.statement_uuid)
+        # Each table is enough on its own.
+        for table in INVESTMENT_TABLES[1:]:
+            with self.admin.transaction(force_rollback=True):
+                owner = self.admin.execute(
+                    f"SELECT statement_uuid FROM source.{table} LIMIT 1"
+                ).fetchone()[0]
+                for other in set(INVESTMENT_TABLES[1:]) - {table}:
+                    self.admin.execute(
+                        f"DELETE FROM source.{other} WHERE statement_uuid=%s",
+                        (owner,),
+                    )
+                with self.assertRaises(RecoveryBlocked):
+                    _require_cash_only(client, None, str(owner))
+
+    def test_concurrent_contract_notes(self):
+        note, _ = investments("race")
+        barrier = Barrier(2, timeout=10)
+
+        def compete(index):
+            with self.connect() as db:
+                writer = AuroraWriter(LocalClient(db))
+                claim = writer.claim_statement(revision(f"note-race-{index}"))
+                barrier.wait()
+                return writer.save_statement(claim, note)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(compete, [1, 2]), [True, False])
+        self.assertEqual(self.rows("trade_source_tracker", note), 4)
+
+    def test_empty_weeks(self):
+        one, two = sample("empty1", count=0), sample("empty2", count=0)
+        self.assertTrue(self.save("empty1", one))
+        self.assertTrue(self.save("empty2", two))
+        self.assertFalse(
+            self.save("empty3", replace(two, pdf_sha256="b" * 64))
+        )
+
+    def test_expired_claim(self):
+        claim = self.writer.claim_statement(revision("expired"))
+        self.admin.execute(
+            """UPDATE source.bookkeeper_tracker SET lease_expires_at = now()
+               WHERE statement_uuid = %s""",
+            (claim.statement_uuid,),
+        )
+        with self.assertRaises(StatementPersistenceError):
+            self.writer.save_statement(claim, sample("expired"))
+        self.assert_rolled_back(claim)
+
+    def test_second_batch_failure(self):
+        from psycopg.errors import CheckViolation
+
+        result = sample("rollback", count=101)
+        result.transactions[-1] = replace(
+            result.transactions[-1], currency="!"
+        )
+        batches = source_batches(result.transactions)
+        self.assertEqual([len(b) for b in batches], [100, 1])
+        claim = self.writer.claim_statement(revision("rollback"))
+        with self.assertRaises(CheckViolation):
+            self.writer.save_statement(claim, result)
+        self.assert_rolled_back(claim)
+        self.assertTrue(
+            self.writer.save_statement(claim, sample("rollback", count=101))
+        )
+
+    def assert_rolled_back(self, claim):
+        row = self.admin.execute(
+            """SELECT status, document_key, statement_fingerprint, pdf_sha256,
+                      (SELECT count(*) FROM source.source_tracker s
+                       WHERE s.statement_uuid = b.statement_uuid)
+                    + (SELECT count(*) FROM source.trade_source_tracker s
+                       WHERE s.statement_uuid = b.statement_uuid)
+                    + (SELECT count(*) FROM source.charge_source_tracker s
+                       WHERE s.statement_uuid = b.statement_uuid)
+                    + (SELECT count(*) FROM source.asset_source_tracker s
+                       WHERE s.statement_uuid = b.statement_uuid)
+                    + (SELECT count(*) FROM source.pension_source_tracker s
+                       WHERE s.statement_uuid = b.statement_uuid)
+               FROM source.bookkeeper_tracker b WHERE b.statement_uuid = %s""",
+            (claim.statement_uuid,),
+        ).fetchone()
+        self.assertEqual(row, ("IN_PROGRESS", None, None, None, 0))
+
+    def test_concurrent_corrections(self):
+        self.race("change", [True, "conflict"])
+
+    def test_concurrent_copies(self):
+        self.race("copy", [True, False])
+
+    def race(self, case, expected):
+        barrier = Barrier(2, timeout=10)
+
+        def compete(index):
+            with self.connect() as db:
+                writer = AuroraWriter(LocalClient(db))
+                claim = writer.claim_statement(revision(f"{case}-{index}"))
+                candidate = sample(
+                    f"{case}-{index}" if case == "change" else case
+                )
+                candidate = replace(
+                    candidate, document_key=sample(case).document_key
+                )
+                barrier.wait()
+                try:
+                    return writer.save_statement(claim, candidate)
+                except StatementRevisionConflict:
+                    return "conflict"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(compete, [1, 2]))
+        self.assertCountEqual(outcomes, expected)
+        row = self.admin.execute(
+            """SELECT count(*) FROM source.source_tracker
+               JOIN source.bookkeeper_tracker USING (statement_uuid)
+               WHERE document_key = %s""",
+            (sample(case).document_key,),
+        ).fetchone()
+        self.assertEqual(row, (2,))
+
+
+if __name__ == "__main__":
+    if sys.platform != "linux":
+        sys.exit(
+            "Requires Linux with PostgreSQL 16 server tools and Psycopg 3"
+        )
+    unittest.main(verbosity=2)

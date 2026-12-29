@@ -18,9 +18,9 @@ from uuid import UUID, uuid4
 from book_keeper.database_writer.aurora_client import AuroraClient
 from book_keeper.database_writer.aurora_writer import AuroraWriter, _parameters
 from book_keeper.database_writer.serialization import (
+    result_fingerprint,
     source_batches,
     statement_fields,
-    statement_fingerprint,
 )
 from book_keeper.ingestion_models import StatementClaim, StatementRevision
 from book_keeper.statement_readers.api import build_default_service
@@ -55,6 +55,41 @@ def _one(client, tx, sql, **values):
         None if "isNull" in field else next(iter(field.values()))
         for field in records[0]
     )
+
+
+def _require_cash_only(client, tx, uid):
+    """Check future child tables on preview and again under the write lock."""
+    present = _one(
+        client,
+        tx,
+        """
+        SELECT to_regclass('source.investment_source_tracker') IS NOT NULL,
+               to_regclass('source.asset_source_tracker') IS NOT NULL,
+               to_regclass('source.trade_source_tracker') IS NOT NULL,
+               to_regclass('source.charge_source_tracker') IS NOT NULL,
+               to_regclass('source.pension_source_tracker') IS NOT NULL
+    """,
+    )
+    for table, exists in zip(
+        (
+            "investment_source_tracker",
+            "asset_source_tracker",
+            "trade_source_tracker",
+            "charge_source_tracker",
+            "pension_source_tracker",
+        ),
+        present,
+        strict=True,
+    ):
+        if exists:
+            (found,) = _one(
+                client,
+                tx,
+                f"SELECT EXISTS (SELECT 1 FROM source.{table} WHERE statement_uuid=CAST(:uid AS uuid))",
+                uid=uid,
+            )
+            if found:
+                raise RecoveryBlocked("investment_rows_present")
 
 
 def _lookup(client, tx, uid):
@@ -116,6 +151,7 @@ def _lookup(client, tx, uid):
         or version.strip().lower() in ("", "null")
     ):
         raise RecoveryBlocked("invalid_versioned_object")
+    _require_cash_only(client, tx, uid)
     return StatementRevision(bucket, key, version), updated, ready
 
 
@@ -198,10 +234,12 @@ def recover(
             or len(result.transactions) != target.count
         ):
             raise RecoveryBlocked("unexpected_reader_or_count")
+        if result.document_key is not None:
+            raise RecoveryBlocked("investment_recovery_unsupported")
         if not result.pdf_sha256 or result.source_uri != revision.location:
             raise RecoveryBlocked("unverified_source")
         batches = source_batches(result.transactions)
-        fingerprint = statement_fingerprint(result.transactions)
+        fingerprint = result_fingerprint(result)
         _check_overlap(client, tx, batches)
         review = [
             client.database_identity,
@@ -250,6 +288,7 @@ def recover(
             )
             if response.get("numberOfRecordsUpdated") != 1:
                 raise RecoveryBlocked("claim_changed")
+            _require_cash_only(client, tx, uid)
             _check_overlap(client, tx, batches)
             if not AuroraWriter(client).save_statement(
                 claim, result, transaction_id=tx

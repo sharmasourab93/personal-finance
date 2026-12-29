@@ -177,6 +177,13 @@ Resources:
                             StackName: !Sub "${ProjectName}-${EnvironmentName}-attachments"
                             OutputName: AttachmentBucketName
                         - /pfin-sourab/statements/creditcards/*
+                  - Fn::Join:
+                      - ""
+                      - - !Sub "arn:${AWS::Partition}:s3:::"
+                        - Fn::GetStackOutput:
+                            StackName: !Sub "${ProjectName}-${EnvironmentName}-attachments"
+                            OutputName: AttachmentBucketName
+                        - /pfin-sourab/statements/investments/*
 
   EmailReaderDependencies:
     Type: AWS::Lambda::LayerVersion

@@ -34,7 +34,8 @@ _LIMIT_CODES = (
     "gmail_temporarily_unavailable",
 )
 # Gmail allows 6,000 units a minute. Registering an alert costs about 80 and
-# extracting it at the same time costs about 60, so leave room for both.
+# extracting it at the same time costs about 60, so leave room for both. PDF
+# scans use the same pace, because their attachments are read meanwhile.
 _SECONDS_PER_MESSAGE = 1.6
 _LIMIT_WAIT_SECONDS = 60
 _LIMIT_WAITS = 3
@@ -366,11 +367,14 @@ class EmailDiscovery:
         """Translate one matching message into its metadata-only record."""
         try:
             if has_attachment:
-                message = self._reader.get_pdf_message_metadata(
-                    self._connection_id,
-                    message_id,
-                    label_id,
-                    check_time=check_time,
+                message = self._within_limits(
+                    lambda: self._reader.get_pdf_message_metadata(
+                        self._connection_id,
+                        message_id,
+                        label_id,
+                        check_time=check_time,
+                    ),
+                    context,
                 )
                 if message is None:
                     return None
@@ -517,11 +521,7 @@ class EmailDiscovery:
                 stage = "read_message_metadata"
                 self._check_time(context)
                 started = monotonic()
-                known = (
-                    None
-                    if has_attachment
-                    else self._registered_timestamp(reference["id"])
-                )
+                known = self._registered_timestamp(reference["id"])
                 if known is not None:
                     skipped += 1
                     latest = known if latest is None else max(latest, known)
@@ -557,9 +557,8 @@ class EmailDiscovery:
                     latest = (
                         timestamp if latest is None else max(latest, timestamp)
                     )
-                if not has_attachment:
-                    pause = _SECONDS_PER_MESSAGE - (monotonic() - started)
-                    sleep(max(0.0, pause))
+                pause = _SECONDS_PER_MESSAGE - (monotonic() - started)
+                sleep(max(0.0, pause))
                 stage = "list_messages"
 
             # A concurrent label change invalidates the checkpoint write.

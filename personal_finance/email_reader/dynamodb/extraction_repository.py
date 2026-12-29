@@ -49,7 +49,13 @@ class DynamoDBExtractionRepository:
 
         details = {
             name: value if isinstance(value := row.get(name), str) else None
-            for name in ("thread_id", "received_at_utc", "received_at_local")
+            for name in (
+                "thread_id",
+                "received_at_utc",
+                "received_at_local",
+                "sender",
+                "subject",
+            )
         }
 
         return ExtractionRegistration(
@@ -114,7 +120,12 @@ class DynamoDBExtractionRepository:
             "extraction_error": result.error_code,
         }
 
-        if result.exclusion_reason is not None:
+        if result.attachment_outcomes:
+            fields["attachment_outcomes"] = list(result.attachment_outcomes)
+        if (
+            result.exclusion_reason is not None
+            or expected_status == "REPLAY_PENDING"
+        ):
             fields["exclusion_reason"] = result.exclusion_reason
 
         if result.has_attachment is not None:

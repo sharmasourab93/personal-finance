@@ -3,8 +3,6 @@
 import json
 import logging
 
-from botocore.exceptions import ClientError
-
 from book_keeper.database_writer import AuroraWriter, NotificationWriter
 from book_keeper.database_writer.aurora_writer import (
     StatementBusyError,
@@ -16,6 +14,7 @@ from book_keeper.database_writer.notification_writer import (
     NotificationOutcomeUnknown,
 )
 from book_keeper.ingestion_models import MessageReceipt, StatementRevision
+from book_keeper.investments.coin import CoinReader
 from book_keeper.notification_readers import (
     InvalidNotificationPayload,
     NotificationReader,
@@ -24,6 +23,7 @@ from book_keeper.notification_readers import (
 )
 from book_keeper.notifications import (
     InvalidStatementMessage,
+    is_archived,
     notification_records,
     statement_revision,
 )
@@ -51,6 +51,7 @@ from book_keeper.statement_readers.models.statement_result import (
 from book_keeper.statement_readers.statement_extraction_service import (
     StatementExtractionService,
 )
+from botocore.exceptions import ClientError
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +89,13 @@ class BookKeeper:
         statement_reader: StatementExtractionService,
         notification_reader: NotificationReader | None = None,
         notification_writer: NotificationWriter | None = None,
+        coin_reader: CoinReader | None = None,
     ) -> None:
         self.database_writer = database_writer
         self.statement_reader = statement_reader
         self.notification_reader = notification_reader
         self.notification_writer = notification_writer
+        self.coin_reader = coin_reader
 
     def process_message(self, receipt: MessageReceipt, body: object) -> int:
         """Track the delivery, process its documents and count saved statements."""
@@ -110,6 +113,15 @@ class BookKeeper:
                     logger.warning('{"event":"invalid_s3_record"}')
 
             invalid = len(records) != len(revisions)
+            # Archived files are kept in S3 and have no statement to track.
+            archived = sum(map(is_archived, revisions))
+            if archived:
+                logger.info(
+                    json.dumps(
+                        {"event": "archived_files_skipped", "files": archived}
+                    )
+                )
+                revisions = [r for r in revisions if not is_archived(r)]
             self.database_writer.update_message(
                 receipt,
                 token,
@@ -149,6 +161,9 @@ class BookKeeper:
             try:
                 if is_statement:
                     if self.process_statement(revision) is not None:
+                        processed += 1
+                elif self.coin_reader and self.coin_reader.accepts(revision):
+                    if self.process_coin(revision):
                         processed += 1
                 elif self.process_notification(revision):
                     alerts += 1
@@ -210,6 +225,28 @@ class BookKeeper:
                 logger.warning('{"event":"statement_failure_write_failed"}')
             raise
         return result
+
+    def process_coin(self, revision: StatementRevision) -> bool:
+        """Validate routing before claiming and load only the named object version."""
+        if self.coin_reader is None:
+            raise UnsupportedNotificationPath("Investment emails disabled")
+        self.coin_reader.check_path(revision)
+        claim = self.database_writer.claim_statement(
+            revision, "INVESTMENT_EMAIL"
+        )
+        if claim is None:
+            return False
+        try:
+            result = self.coin_reader.read(revision)
+            return self.database_writer.save_statement(claim, result)
+        except Exception as error:
+            try:
+                self.database_writer.fail_statement(
+                    claim, _failure_status(error), failure_code(error)
+                )
+            except Exception:
+                logger.warning('{"event":"investment_failure_write_failed"}')
+            raise
 
     def process_notification(self, revision: StatementRevision) -> bool:
         """Save one email alert. Return False if it was already saved."""

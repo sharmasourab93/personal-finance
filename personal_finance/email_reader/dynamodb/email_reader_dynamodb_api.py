@@ -8,7 +8,6 @@ from decimal import Decimal
 from typing import Any
 
 from boto3.dynamodb.types import Binary
-
 from email_reader.core.errors import (
     DynamoDBConditionFailedError,
     DynamoDBError,
@@ -202,6 +201,53 @@ class EmailReaderDynamoDBApi:
                 "message_id": self._nonempty_string(message_id),
             },
         )
+
+    def registrations_for_label(
+        self, table_name: str, connection_id: str, label: str
+    ):
+        """Read only projected registration metadata for an operator review."""
+        fields = (
+            "message_id",
+            "selected_label",
+            "sender",
+            "subject",
+            "received_at_local",
+            "received_at_utc",
+            "thread_id",
+            "extraction_status",
+            "mail_export",
+            "extraction_objects",
+            "processing_type",
+            "has_attachment",
+        )
+        names = {f"#f{i}": name for i, name in enumerate(fields)}
+        cursor = None
+        seen = set()
+        while True:
+            page = self._api.query(
+                table_name,
+                "#connection = :connection",
+                filter_expression="#f1 = :label",
+                projection_expression=", ".join(names),
+                expression_attribute_names={
+                    **names,
+                    "#connection": "connection_id",
+                },
+                expression_attribute_values={
+                    ":connection": connection_id,
+                    ":label": label,
+                },
+                consistent_read=True,
+                exclusive_start_key=cursor,
+            )
+            yield from page["items"]
+            cursor = page["last_evaluated_key"]
+            if cursor is None:
+                return
+            marker = _scan_cursor_identity(cursor)
+            if marker in seen:
+                raise DynamoDBError("dynamodb_invalid_pagination")
+            seen.add(marker)
 
     def insert_email(
         self, table_name: str, metadata: Mapping[str, Any]

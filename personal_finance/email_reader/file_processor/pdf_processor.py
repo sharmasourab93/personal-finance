@@ -159,6 +159,30 @@ class PdfProcessor:
         _LOGGER.debug("Rewrote and validated decrypted PDF")
         return readable_pdf
 
+    @staticmethod
+    def _skip_unreadable_signature_value(page) -> None:
+        """Keep the visible appearance when a signature value cannot be copied.
+
+        A rewritten PDF cannot retain the original signature's validity.
+        Only omit an unreadable signature value in the in-memory copy.
+        Page streams, links and other form fields still require strict parsing.
+        """
+        from pypdf.errors import PdfStreamError
+
+        if "/Annots" not in page:
+            return
+        for ref in page["/Annots"]:
+            widget = ref.get_object()
+            if (
+                widget.get("/Subtype") == "/Widget"
+                and widget.get("/FT") == "/Sig"
+                and "/V" in widget
+            ):
+                try:
+                    widget["/V"]
+                except PdfStreamError:
+                    del widget["/V"]
+
     def _rewrite_unencrypted(self, reader: PdfReader) -> bytes:
         """Copy decrypted pages and the title into a fresh PDF."""
         stage = "create_writer"
@@ -170,6 +194,7 @@ class PdfProcessor:
             # Copying the pages decrypts their referenced reader objects.
             stage = "copy_pages"
             for page in reader.pages:
+                self._skip_unreadable_signature_value(page)
                 writer.add_page(page)
             stage = "copy_metadata"
             self._copy_title(reader, writer)

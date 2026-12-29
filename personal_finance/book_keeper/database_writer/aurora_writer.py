@@ -7,9 +7,11 @@ from uuid import uuid4
 
 from book_keeper.database_writer.aurora_client import AuroraClient
 from book_keeper.database_writer.serialization import (
+    order_batches,
+    record_batches,
+    result_fingerprint,
     source_batches,
     statement_fields,
-    statement_fingerprint,
 )
 from book_keeper.ingestion_models import (
     MessageReceipt,
@@ -197,7 +199,24 @@ class AuroraWriter:
         """Save one statement, optionally inside a verified recovery transaction."""
         batches = source_batches(result.transactions)
         fields = statement_fields(result)
-        fingerprint = statement_fingerprint(result.transactions)
+        fingerprint = result_fingerprint(result)
+        orders = list(order_batches(result))
+        collections = (
+            ("trade_source_tracker", result.trades),
+            ("charge_source_tracker", result.charges),
+            ("asset_source_tracker", result.assets),
+            ("pension_source_tracker", result.pensions),
+        )
+        investments = [
+            (table, batch)
+            for table, rows in collections
+            for batch in record_batches(rows)
+        ]
+        # Only keyed documents need migration 0014.
+        key_argument, key_parameter = "", []
+        if result.document_key is not None:
+            key_argument = ", :document_key"
+            key_parameter = _parameters(document_key=result.document_key)
         owner = _parameters(
             statement_uuid=claim.statement_uuid, token=claim.token
         )
@@ -208,10 +227,10 @@ class AuroraWriter:
         )
         with scope as transaction_id:
             decision = self.client.execute_statement(
-                """
+                f"""
                 SELECT source.prepare_statement(
                     CAST(:statement_uuid AS uuid), CAST(:token AS uuid),
-                    :fingerprint, :pdf, CAST(:metadata AS jsonb)
+                    :fingerprint, :pdf, CAST(:metadata AS jsonb){key_argument}
                 )
                 """,
                 parameters=owner
@@ -219,7 +238,8 @@ class AuroraWriter:
                     fingerprint=fingerprint,
                     pdf=result.pdf_sha256,
                     metadata=fields["metadata"],
-                ),
+                )
+                + key_parameter,
                 transaction_id=transaction_id,
             )
             records = decision.get("records")
@@ -269,6 +289,54 @@ class AuroraWriter:
                 if inserted.get("numberOfRecordsUpdated") != len(batch):
                     raise StatementPersistenceError(
                         "Aurora did not insert every source row"
+                    )
+
+            for table,batch in investments:
+                # Table names come from the fixed list above. Set the owner
+                # from the claim, never from values in the document.
+                inserted = self.client.execute_statement(
+                    f"""
+                    INSERT INTO source.{table}
+                    SELECT (jsonb_populate_record(CAST(NULL AS source.{table}),
+                        item || jsonb_build_object('statement_uuid', CAST(:statement_uuid AS uuid)))).*
+                    FROM jsonb_array_elements(CAST(:rows AS jsonb)) AS records(item)
+                    """,
+                    parameters=_parameters(
+                        statement_uuid=claim.statement_uuid,
+                        rows="[" + ",".join(batch) + "]",
+                    ),
+                    transaction_id=transaction_id,
+                )
+                if inserted.get("numberOfRecordsUpdated") != len(batch):
+                    raise StatementPersistenceError(
+                        "Incomplete investment PDF insert"
+                    )
+
+            for batch in orders:
+                inserted = self.client.execute_statement(
+                    """
+                    INSERT INTO source.investment_source_tracker (
+                        statement_uuid,source_row_locator,report_type,received_at,
+                        transaction_date,fund,folio,settlement_type,units,nav,
+                        amount,stamp_duty,exit_load,stt,raw_cells
+                    )
+                    SELECT CAST(:statement_uuid AS uuid), r.*
+                    FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(
+                        source_row_locator text,report_type text,received_at timestamptz,
+                        transaction_date date,fund text,folio text,settlement_type text,
+                        units numeric,nav numeric,amount numeric,stamp_duty numeric,
+                        exit_load numeric,stt numeric,raw_cells jsonb
+                    )
+                    """,
+                    parameters=_parameters(
+                        statement_uuid=claim.statement_uuid,
+                        rows="[" + ",".join(batch) + "]",
+                    ),
+                    transaction_id=transaction_id,
+                )
+                if inserted.get("numberOfRecordsUpdated") != len(batch):
+                    raise StatementPersistenceError(
+                        "Incomplete investment insert"
                     )
 
             completed = self.client.execute_statement(

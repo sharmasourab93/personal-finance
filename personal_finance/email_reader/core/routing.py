@@ -111,6 +111,8 @@ def email_json_destination(
     prefix: str | None,
     identity: EmailIdentity,
     month: datetime,
+    *,
+    investment: bool = False,
 ) -> Destination:
     """Address one transaction email by month and message identity.
 
@@ -123,7 +125,13 @@ def email_json_destination(
         separators=(",", ":"),
     )
     message_key = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    folder = f"transactions/{month.year:04d}/{_MONTHS[month.month - 1]}"
+    if investment and (
+        len(parent.rstrip("/").split("/")) != 2
+        or not parent.endswith("/statements/")
+    ):
+        raise EmailReaderError("invalid_statement_s3_prefix")
+    category = "investments" if investment else "transactions"
+    folder = f"{category}/{month.year:04d}/{_MONTHS[month.month - 1]}"
     key = f"{parent}{folder}/{message_key}.json"
     if len(key.encode("utf-8")) > _MAX_S3_KEY_BYTES:
         raise EmailReaderError("invalid_statement_s3_prefix")

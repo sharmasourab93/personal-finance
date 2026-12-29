@@ -5,10 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from email_reader.core.attachment_selection import (
+    PDF_RULES,
+    destination_prefix,
+    select,
+)
 from email_reader.core.errors import (
     EmailReaderError,
     NotificationExcludedError,
@@ -19,6 +25,7 @@ from email_reader.core.routing import (
     email_json_destination,
     email_pdf_destination,
 )
+from email_reader.file_processor.coin import COIN_LABELS, export_table
 from email_reader.file_processor.notification_processor import (
     check_notification_source,
     extract_notification,
@@ -79,6 +86,8 @@ _TERMINAL_DOCUMENT_ERRORS = frozenset(
         "statement_route_not_configured",
         "unreadable_pdf",
         "unrecognized_notification_layout",
+        "unrecognized_coin_layout",
+        "investment_reservation_mismatch",
         "unsupported_email_provider",
         "unsupported_notification_attachment",
         "unsupported_notification_issuer",
@@ -259,6 +268,15 @@ class EmailExtraction:
                 check_time()
                 settings = self._settings_for(registration)
                 stage = "export_attachment"
+                if registration.password_alias in PDF_RULES:
+                    return self._selected_pdfs(
+                        registration,
+                        identity,
+                        reader,
+                        pdfs,
+                        settings,
+                        check_time,
+                    )
                 for attachment in pdfs:
                     documents.append(
                         self._exporter.export(
@@ -295,6 +313,59 @@ class EmailExtraction:
             tuple(documents), has_attachment=has_attachment
         )
 
+    def _selected_pdfs(
+        self, registration, identity, reader, pdfs, settings, check_time
+    ):
+        """Continue past terminal attachment errors. Propagate transient failures."""
+        outcomes = []
+        documents = []
+        failure = None
+        for index, attachment in enumerate(pdfs, 1):
+            action, reason = select(registration, attachment.filename)
+            entry = {
+                "position": str(index),
+                "action": action,
+                "reason": reason,
+            }
+            outcomes.append(entry)
+            if action == "EXCLUDE":
+                continue
+            if reason != "rule_matched":
+                logger.warning(
+                    "Unknown attachment routed to archive",
+                    extra={"event": "pdf_selection", "reason": reason},
+                )
+            try:
+                destination_settings = replace(
+                    settings,
+                    s3_prefix=destination_prefix(settings.s3_prefix, action),
+                )
+                destination = self._exporter.export(
+                    reader,
+                    identity,
+                    attachment,
+                    settings=destination_settings,
+                    check_time=check_time,
+                )
+                documents.append(destination)
+                entry["object_position"] = str(len(documents))
+            except EmailReaderError as error:
+                if error.code not in _TERMINAL_DOCUMENT_ERRORS:
+                    raise
+                failure = failure or error.code
+                entry.update(action="FAILED", reason=error.code)
+        return ExtractionResult(
+            tuple(documents),
+            has_attachment=True,
+            error_code=failure,
+            exclusion_reason=(
+                "all_attachments_excluded"
+                if not documents and not failure
+                else None
+            ),
+            attachment_outcomes=tuple(outcomes),
+        )
+
     @staticmethod
     def _check_processing_type(
         registration: ExtractionRegistration,
@@ -303,6 +374,12 @@ class EmailExtraction:
     ) -> None:
         """Never reroute a message to the other type's exporter."""
         expected = registration.processing_type
+        if (
+            registration.password_alias in COIN_LABELS
+            and expected != "NOTIFICATION"
+        ):
+            # Older untyped rows must never fall back to exporting the full body.
+            raise EmailReaderError("processing_type_mismatch")
         if (expected == "PDF" and not pdfs) or (
             expected == "NOTIFICATION" and pdfs
         ):
@@ -348,6 +425,34 @@ class EmailExtraction:
         check_time: Callable[[], None],
     ) -> Destination:
         """Validate the transaction before reserving its receipt-month key."""
+        if registration.password_alias in COIN_LABELS:
+            if not message.content:
+                raise EmailReaderError("message_body_unavailable")
+            document = export_table(message.content)
+            received = self._mail_exporter.local_receipt(registration)
+            document["received_at"] = received.isoformat()
+            settings = self._settings_for(registration)
+            proposed = self._mail_exporter.prepare(
+                identity,
+                settings.s3_prefix,
+                datetime.now(timezone.utc),
+                month=received,
+                investment=True,
+            )
+            export = registration.mail_export
+            if export is None:
+                check_time()
+                self._repository.reserve_mail_export(
+                    identity, proposed, expected_status=registration.status
+                )
+                export = proposed
+            elif export["destination"] != proposed["destination"]:
+                raise EmailReaderError("investment_reservation_mismatch")
+            document["message_key"] = export["destination"]["key"].rsplit(
+                "/", 1
+            )[-1][:-5]
+            check_time()
+            return self._mail_exporter.store(document, export)
         document, received = self._mail_exporter.compose_notification(
             registration, message
         )
@@ -398,12 +503,17 @@ class MailTextExporter:
         processed_at: datetime,
         *,
         month: datetime | None = None,
+        investment: bool = False,
     ) -> MailExport:
         """Build a single timestamp and destination for the reservation."""
         return {
             "processed_at": processed_at.isoformat(timespec="milliseconds"),
             "destination": email_json_destination(
-                self._bucket, prefix, identity, month or processed_at
+                self._bucket,
+                prefix,
+                identity,
+                month or processed_at,
+                investment=investment,
             ),
         }
 
@@ -424,7 +534,7 @@ class MailTextExporter:
         content = message.content
         if content is None:
             raise EmailReaderError("message_body_unavailable")
-        received = self._local_receipt(registration)
+        received = self.local_receipt(registration)
         document = {
             "schema_version": 3,
             "provider": registration.provider,
@@ -449,7 +559,7 @@ class MailTextExporter:
         return document, received
 
     @staticmethod
-    def _local_receipt(registration: ExtractionRegistration) -> datetime:
+    def local_receipt(registration: ExtractionRegistration) -> datetime:
         """Require a thread and two offset-aware views of one receipt time."""
         try:
             utc = datetime.fromisoformat(registration.received_at_utc or "")

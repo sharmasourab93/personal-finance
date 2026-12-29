@@ -159,6 +159,7 @@ Resources:
             Action:
               - ec2:StartInstances
               - ec2:StopInstances
+              - ec2:ModifyInstanceAttribute
               - ssm:GetConnectionStatus
             Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${TunnelInstance}"
           - Sid: OpenAuroraPortForward

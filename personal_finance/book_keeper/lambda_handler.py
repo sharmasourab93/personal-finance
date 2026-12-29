@@ -31,6 +31,7 @@ from book_keeper.database_writer.aurora_client import (
     AuroraClient,
     AuroraStartupError,
 )
+from book_keeper.investments.coin import CoinReader
 from book_keeper.notification_readers import NotificationReader
 from book_keeper.notifications import message_receipt
 from book_keeper.statement_readers.api import build_default_service
@@ -58,6 +59,14 @@ BOOK_KEEPER = (
             os.environ.get("INPUT_OBJECT_PREFIX", ""),
         ),
         notification_writer=NotificationWriter(AURORA_CLIENT),
+        coin_reader=(
+            CoinReader(
+                os.environ.get("INPUT_BUCKET", ""),
+                os.environ.get("INPUT_OBJECT_PREFIX", "") + "investments/",
+            )
+            if os.environ.get("INPUT_OBJECT_PREFIX", "").endswith("/")
+            else None
+        ),
     )
     if AURORA_CLIENT is not None
     else None

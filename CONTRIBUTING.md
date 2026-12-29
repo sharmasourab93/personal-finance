@@ -48,6 +48,24 @@ python -m pytest tests/book_keeper    # one area
 - **Migration checks:** these are skipped if `pglast` is missing. The
   `schema-test` group installs it.
 
+### Offline document identity integration check
+
+Run this separately from pytest on Linux as a non-root user with Python
+3.14, the project dependencies, Psycopg 3 and PostgreSQL 16 server tools
+already installed. Put the PostgreSQL 16 bin directory on PATH.
+
+```shell
+python tests/data_auto_deploy/postgres_identity.py
+```
+
+The check creates a temporary cluster under /tmp with TCP disabled. It
+applies migrations 0001 through 0013, saves a synthetic legacy statement,
+applies the remaining drafts, 0014 to 0019, and exercises the writer as the
+database writer role. It checks both investment review queries.
+It uses a private Unix socket and accepts no connection string. It stops
+the server on exit. This tests PostgreSQL behaviour only. The Aurora Data
+API and deployment permissions still need separate verification.
+
 ### On GitHub
 
 The [test workflow](.github/workflows/personal-finance-unittests.yml) uses no AWS
@@ -73,6 +91,10 @@ It also builds the BookKeeper and Email Reader Lambda packages after their tests
   keep unrelated formatting changes out of your pull request.
 
 ## Add a statement reader
+
+To describe a private document, replace its digits and personal details, and
+check the result before sharing it. Never post the original file or password
+settings.
 
 1. Add a reader under
    [`readers/bank_accounts/`](personal_finance/book_keeper/statement_readers/readers/bank_accounts)

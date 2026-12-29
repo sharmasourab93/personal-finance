@@ -11,6 +11,16 @@ on:
         options:
           - start
           - stop
+      instance_type:
+        description: Host size when starting. If one has no capacity, try the next.
+        type: choice
+        required: true
+        default: t4g.nano
+        options:
+          - t4g.nano
+          - t4g.micro
+          - t4g.small
+          - c7g.medium
 
 permissions:
   contents: read
@@ -51,6 +61,8 @@ jobs:
         shell: bash
         env:
           TUNNEL_ACTION: ${{ inputs.action }}
+          INSTANCE_TYPE: ${{ inputs.instance_type }}
         run: >-
           python infra/scripts/aurora-tunnel.py "$TUNNEL_ACTION"
+          --instance-type "$INSTANCE_TYPE"
           --fallback-instance-id i-017a830585d28f89c

@@ -112,7 +112,9 @@ def test_discovery_credentials_are_loaded_lazily_and_reused_per_connection(
         "historyId": "cursor",
         "payload": {"mimeType": "application/pdf", "filename": "a.pdf"},
     }
+    dynamodb.get_email.return_value = None
     dynamodb.insert_email.return_value = True
+    monkeypatch.setattr("email_reader.email_discovery.sleep", Mock())
 
     session_factory = Mock(return_value=session)
     monkeypatch.setattr(boto3, "Session", session_factory)
