@@ -160,8 +160,41 @@ class PdfProcessor:
         return readable_pdf
 
     @staticmethod
-    def _skip_unreadable_signature_value(page) -> None:
-        """Keep the visible appearance when a signature value cannot be copied.
+    def _read_annotation(ref):
+        """Read an annotation, accepting a button that repeats a setting.
+
+        Some card statements define a setting of a button twice, which the
+        strict parser refuses. A button holds no statement data. Any other
+        annotation that cannot be read strictly still fails.
+        """
+        from pypdf.errors import PdfReadError
+
+        try:
+            return ref.get_object()
+        except PdfReadError:
+            reader = ref.pdf
+            # pypdf still marks the failed object as being read, and would
+            # report the second read as a loop.
+            getattr(reader, "_known_objects", set()).discard(
+                (ref.idnum, ref.generation)
+            )
+            reader.strict = False
+            try:
+                # The result is cached, so the page copy uses it too.
+                annotation = ref.get_object()
+            finally:
+                reader.strict = True
+            if (
+                not isinstance(annotation, dict)
+                or annotation.get("/Subtype") != "/Widget"
+                or annotation.get("/FT") != "/Btn"
+            ):
+                raise
+            return annotation
+
+    @staticmethod
+    def _repair_annotations(page) -> None:
+        """Prepare buttons and signatures that the strict copy would refuse.
 
         A rewritten PDF cannot retain the original signature's validity.
         Only omit an unreadable signature value in the in-memory copy.
@@ -172,7 +205,7 @@ class PdfProcessor:
         if "/Annots" not in page:
             return
         for ref in page["/Annots"]:
-            widget = ref.get_object()
+            widget = PdfProcessor._read_annotation(ref)
             if (
                 widget.get("/Subtype") == "/Widget"
                 and widget.get("/FT") == "/Sig"
@@ -194,7 +227,7 @@ class PdfProcessor:
             # Copying the pages decrypts their referenced reader objects.
             stage = "copy_pages"
             for page in reader.pages:
-                self._skip_unreadable_signature_value(page)
+                self._repair_annotations(page)
                 writer.add_page(page)
             stage = "copy_metadata"
             self._copy_title(reader, writer)

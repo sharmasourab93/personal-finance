@@ -18,7 +18,7 @@ running cost.
 | F6 | Detect copies, and flag conflicting versions for review | Deployed, Tested |
 | F7 | Apply database changes in order and only once | Deployed, Tested |
 | F8 | Run discovery on a schedule | Planned |
-| F9 | Read investment statements and transaction alerts | Alerts and the Zerodha, Coin, CDSL and NPS readers are deployed and tested. The Vested reader is built but not deployed. Matching alerts to statements is planned; see the [proposals](proposals/README.md). |
+| F9 | Read investment statements and transaction alerts | Alerts and the Zerodha, Coin, CDSL, NPS and Vested readers are deployed and tested. Matching alerts to statements is planned; see the [proposals](proposals/README.md). |
 | F10 | Build a ledger that does not count transfers twice, and report on it | Planned |
 
 **Deployed** is confirmed by the maintainer and cannot be verified from this

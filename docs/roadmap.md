@@ -33,7 +33,7 @@ The [changelog](../CHANGELOG.md) has the details.
 
 ## Later
 
-1. **Investment statements:** finish checking Zerodha, Coin and CDSL, then release Vested. NPS,
+1. **Investment statements:** finish checking Zerodha, Coin and CDSL. Vested is live on `dev`. NPS,
    salary slips, bonds, metals, provident funds and the share plan are on `dev`.
 2. **Alert matching:** link each saved alert to its confirmed transaction once
    the statement arrives.

@@ -84,6 +84,8 @@ class MigrationSafetyTests(TestCase):
             "0023_create_retirement_transactions.sql",
             "0024_create_share_plan_transactions.sql",
             "0025_create_us_transactions.sql",
+            "0026_create_loan_payments.sql",
+            "0027_create_holding_changes.sql",
         ):
             migration = root / "source" / name
             deploy.MigrationChecks()(

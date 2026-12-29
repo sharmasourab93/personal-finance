@@ -1,7 +1,6 @@
 # Next sources and the asset register
 
-**Partly built.** This page lists the checks to finish before the ledger, the last planned
-source, and what the project must hold to replace the maintainer's finance spreadsheet. See [all proposals](README.md).
+**Partly built.** This page lists the checks to finish before the ledger, the sources, and what the project must hold to replace the maintainer's finance spreadsheet. See [all proposals](README.md).
 
 Never add amounts, holdings, account references or the spreadsheet's address here.
 
@@ -25,7 +24,17 @@ Updated on 29 December 2026.
 - [ ] Add the Coin label to the one Coin report that is filed elsewhere, then load it.
       It may be older than the label's checkpoint.
 - [ ] Fix any reader that refused a real document, and add a synthetic test for it.
-- [ ] Release [Vested](#vested) and compare it with the app.
+- [ ] Deploy the Email Reader fix for SBI Card statements, then redrive the extraction queue.
+      Older statements repeat a button setting, and the strict PDF parser refused them.
+- [ ] Update the HDFC Bank password. The bank changed its rule from the November 2026
+      statement, so later statements fail until then. Deploy BookKeeper too. It refused a
+      month without transactions.
+- [ ] Deploy migrations 0026 and 0027, then load the loan schedule and the holding changes once.
+      See the [ledger](ledger.md).
+- [x] Release [Vested](#vested) and compare it with the maintainer's records.
+
+Only the current and the previous financial year hold up the ledger. Older gaps, such as the
+Bank of Baroda statements of 2024, can stay.
 
 ## Sources
 
@@ -37,7 +46,8 @@ Updated on 29 December 2026.
 | Physical gold and silver | Typed by hand and loaded |
 | Gold bonds and corporate bonds | Typed by hand and loaded |
 | EPF, PPF and the employer share plan | Typed by hand and loaded |
-| **Vested** | **Next.** Built, not deployed. See below. |
+| [Vested](#vested) | Live on `dev`. The yearly tax files are a later phase. |
+| Scapia card | Alerts only. Its PDF password changes every month. |
 
 **Not planned:** Wint Wealth, Angel One, Paytm, INDmoney and Appreciate. Wint Wealth is not
 needed, because the bonds are already recorded and their interest is matched to bank rows.
@@ -55,7 +65,7 @@ A new source follows these steps:
 
 ## Vested
 
-**Built and tested locally. Not deployed.** Vested sends no regular account statement by email.
+**Live on `dev`.** Vested sends no regular account statement by email.
 It sends an email for each event, and tax files once a year.
 
 | Source | Gives | Limits |
@@ -79,17 +89,21 @@ It sends an email for each event, and tax files once a year.
 - For rupee values, use the rate in the yearly files for tax. Current value needs a daily rate
   later.
 
-**Release in this order:**
+**To release to another environment, follow this order:**
 
 1. Deploy migration 0025, then BookKeeper, then the Email Reader.
 2. Load the private rows.
 3. Fix the Gmail filter. Some recent Vested emails do not have the label, and discovery would
    miss them.
-4. Enable the `Market/Brokers/Vested` label row last, and run discovery.
+4. Add the label to the password configuration without a password, then enable the
+   `Market/Brokers/Vested` label row last, and run discovery.
 5. Run the [review queries](../../personal_finance/data-auto-deploy/review/us_transactions.sql),
    and compare the units and cash with the Vested app.
 
-**Every year:** type in the tax, interest, lending income and missing dividends from the new tax
+**Later phase:** read the yearly tax files, do the tax work and check the stored rows against
+them.
+
+**Every year until then:** type in the tax, interest, lending income and missing dividends from the new tax
 file. Until then, cash is an estimate.
 
 ## Private upload
@@ -124,12 +138,12 @@ provides.
 | Mutual fund orders | Coin reports, checked by CDSL | Live on `dev` |
 | Indian shares | Contract notes and CDSL | Live on `dev` |
 | Bonds, including gold bonds | Typed by hand. CDSL checks the units, and bank statements show the interest. | Loaded on `dev` |
-| US shares and funds | Vested | [Built, not deployed](#vested) |
+| US shares and funds | Vested | [Live on `dev`](#vested) |
 | Employer share plan | Typed by hand, checked by the salary slips | Loaded on `dev` |
 | NPS | Its statements | Live on `dev` |
 | EPF and PPF | Typed by hand for now, checked by salary slips and bank statements | Loaded on `dev`. Statement readers can follow. |
 | Fixed deposits | Bank statements, through the ledger | Rows are stored. The ledger is missing. |
-| Loans: principal, interest and balance | Lender schedules | No reader. Bank statements show only the payment. |
+| Loans: principal, interest and balance | Lender schedule, loaded once | Table built, not deployed. Bank statements show only the payment. |
 | Physical gold and silver | Typed by hand | Loaded on `dev` |
 | Other physical assets | Typed by hand | Needs an asset register |
 | Goals, targets and assumptions | Typed by hand | Needs a small settings table |
