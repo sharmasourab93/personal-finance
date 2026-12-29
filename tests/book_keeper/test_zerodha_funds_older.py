@@ -93,6 +93,21 @@ def test_every_row_and_digit_survives_page_breaks(split, cut_heading):
     assert (pending["credit"], pending["balance"]) == ("25.5", "25.5")
 
 
+@pytest.mark.parametrize("split", [None, 2])
+def test_a_heading_may_start_the_next_page(split):
+    result = read(
+        ledger_pdf(ACTIVE_WEEK, [PENDING], split=split, move_heading=True)
+    )
+    assert [(r.direction, r.amount) for r in result.transactions] == _AMOUNTS
+    assert len(result.metadata["pending_rows"]) == 1
+
+
+def test_a_moved_heading_must_still_be_the_known_one():
+    header = [*HEADER[:14], HEADER[15], HEADER[14], HEADER[16]]
+    with pytest.raises(StatementValidationError):
+        read(ledger_pdf(ACTIVE_WEEK, header=header, move_heading=True))
+
+
 def test_pending_balances_add_up_from_zero():
     second = edited(0, 16, "51", [PENDING])[0]
     result = read(ledger_pdf(ACTIVE_WEEK, [PENDING, second]))

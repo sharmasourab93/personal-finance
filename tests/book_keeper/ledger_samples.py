@@ -98,6 +98,7 @@ def ledger_pdf(
     *,
     split=None,
     cut_heading=False,
+    move_heading=False,
     header=HEADER,
     title=("Ledger Code: " + ACCOUNT, "Accounts"),
     notes="* Synthetic note",
@@ -106,6 +107,7 @@ def ledger_pdf(
 
     The first of them then has no top border, as in the real documents.
     ``cut_heading`` ends the page inside the heading of the pending table.
+    ``move_heading`` ends it just before that heading.
     """
     page = _Page()
     pages = [page]
@@ -155,6 +157,10 @@ def ledger_pdf(
         page.cells(-4, header, skip=2)
         top = 14
     else:
+        if move_heading:
+            page = _Page()
+            pages.append(page)
+            top = 0
         page.rule(top, top + 32)
         page.cells(top, header)
         top += 32

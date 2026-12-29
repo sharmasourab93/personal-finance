@@ -156,13 +156,17 @@ def read_tables(pages, account):
         if heading is not None:
             # The page break cut the heading row of a table in two.
             # Both halves use the columns of the table that goes on below.
+            # If nothing was printed before the break, the table below has the
+            # whole heading, and it is checked there like any other.
             require(events and events[0][3] is not None, "funds_columns")
             lefts = events[0][3][0]
             rest = _row(page.chars, lefts, float("-inf"), first)
             start = _row(heading[0], lefts, heading[1], float("inf"))
-            joined = [f"{a} {b}" for a, b in zip(start, rest)]
-            require(_is_header(joined), "funds_columns")
-            current, heading = sections[-1], None
+            if any(start) or any(rest):
+                joined = [f"{a} {b}" for a, b in zip(start, rest)]
+                require(_is_header(joined), "funds_columns")
+                current = sections[-1]
+            heading = None
         elif index and any(t.split(" ")[0] == account for t in above):
             require(current is not None, "funds_page_break")
             row = _row(page.chars, lefts, float("-inf"), first)
