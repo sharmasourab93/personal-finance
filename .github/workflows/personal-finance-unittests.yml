@@ -16,6 +16,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  privacy:
+    name: Check for sensitive data
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Scan every tracked file
+        run: python3 .github/scripts/check-sensitive-data.py
+
   select:
     name: Select tests
     runs-on: ubuntu-latest
@@ -111,7 +124,7 @@ jobs:
   # Require only this check in the branch rule. It always reports a result.
   tests-passed:
     name: tests-passed
-    needs: [select, tests, postgres]
+    needs: [privacy, select, tests, postgres]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

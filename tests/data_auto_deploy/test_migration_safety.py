@@ -98,6 +98,44 @@ class MigrationSafetyTests(TestCase):
                 self.assertEqual(type(query.stmt).__name__, "SelectStmt")
 
 
+class FailureDescriptionTests(TestCase):
+    def describe(self, message):
+        return deploy.describe_failure(
+            deploy.ClientError(
+                {
+                    "Error": {
+                        "Code": "DatabaseErrorException",
+                        "Message": message,
+                    }
+                },
+                "ExecuteStatement",
+            )
+        )
+
+    def test_row_values_are_withheld(self):
+        for message in (
+            'ERROR: invalid input syntax: "PRIVATE"; SQLState: 22P02',
+            "ERROR: duplicate key\n  Detail: Key (a)=(PRIVATE) already "
+            "exists.; SQLState: 23505",
+            "ERROR: PRIVATE",
+            # Only the state at the end counts, not one inside the data.
+            "ERROR: PRIVATE SQLState: 42601 PRIVATE; SQLState: 22P02",
+        ):
+            with self.subTest(message=message):
+                description = self.describe(message)
+                self.assertNotIn("PRIVATE", description)
+                self.assertIn("message withheld", description)
+        self.assertIn("SQLState 22P02", description)
+
+    def test_errors_about_the_sql_keep_their_message(self):
+        description = self.describe(
+            'ERROR: column "note" does not exist\n  Position: 8; '
+            "SQLState: 42703"
+        )
+        self.assertIn("SQLState 42703", description)
+        self.assertIn('column "note" does not exist', description)
+
+
 class MigrationHistoryTests(TestCase):
     def setUp(self):
         self.db = object.__new__(deploy.Aurora)

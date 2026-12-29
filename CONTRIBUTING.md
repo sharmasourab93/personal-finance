@@ -13,6 +13,20 @@ Never put real statements, email content, account references, balances,
 credentials, AWS account IDs or endpoints in a commit, issue, pull request or
 log. Use synthetic data in tests and examples.
 
+[`check-sensitive-data.py`](.github/scripts/check-sensitive-data.py) looks for
+private files, credentials, long numbers and personal identifiers. It runs on
+every pull request. To also run it before each commit, turn on the hook once in
+each clone:
+
+```shell
+git config core.hooksPath .githooks
+```
+
+It reports the file, line and rule, but never the value. If an invented value is
+reported, add it to the
+[allowlist](.github/sensitive-data-allowlist.txt). It cannot recognise names,
+balances or transaction text, so review your changes as well.
+
 ## Set up
 
 You need Python 3.14 and pip 25.1 or later. From the repository root, create

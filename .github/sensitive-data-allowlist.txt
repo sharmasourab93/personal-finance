@@ -1,0 +1,45 @@
+# Invented values that check-sensitive-data.py accepts, one on each line.
+# Never add a real value, not even an old one. A binary file is listed by path.
+
+# Alert senders: public bank domains with an invented mailbox name
+a@hdfcbank.net
+a@nothdfcbank.net
+alerts@alerts.sbi.co.in
+alerts@hdfcbank.net
+alerts@icicibank.com
+alerts@sbicard.com
+alerts@scapia.cards
+
+# Branch codes and PAN
+SBIN0000001
+TEST0000000
+TEST0000001
+SYNTH0000X
+
+# Account, demat and reference numbers, and AWS account IDs
+000000000123
+000000123456
+000012345678
+000123456789
+111111111111
+222222222222
+333333333333
+444444444444
+555555555555
+666666666666
+777777777777
+12345678901
+123456789012
+210987654321
+99887766554433
+123456789012345
+1234567800000001
+1234567800000002
+1234567800000003
+1234567800000009
+123456789012345678
+
+# Timestamps in milliseconds
+1700000000123
+1796083200000
+1798743600000

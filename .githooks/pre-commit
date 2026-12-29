@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stop a commit that holds private files or values that look sensitive.
+# Turn this on once in each clone: git config core.hooksPath .githooks
+for python in python3 python; do
+  # Windows can have a python3 stub that only opens the Microsoft Store.
+  if "$python" -c "" >/dev/null 2>&1; then
+    exec "$python" .github/scripts/check-sensitive-data.py
+  fi
+done
+echo "Python was not found, so the sensitive data check did not run." >&2
+exit 1

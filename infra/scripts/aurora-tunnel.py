@@ -68,7 +68,7 @@ def tunnel_target(aws, stack_name, fallback_instance_id):
             raise
         if not re.fullmatch(r"i-[a-f0-9]+", fallback_instance_id):
             raise ValueError("The fallback EC2 instance ID is invalid.") from exc
-        print(f"Stack {stack_name} is absent. Using instance {fallback_instance_id}.")
+        print(f"Stack {stack_name} is absent. Using the fallback instance.")
         return fallback_instance_id, None
 
     outputs = {
@@ -125,7 +125,7 @@ def manage_tunnel(
         capture=True,
     )
     if state not in {"pending", "running", "stopping", "stopped"}:
-        raise ValueError(f"Tunnel instance {instance_id} is in state {state}.")
+        raise ValueError(f"The tunnel instance is in state {state}.")
 
     if action == "stop":
         if state == "pending":
@@ -134,7 +134,7 @@ def manage_tunnel(
             aws_command(aws, "ec2", "stop-instances", *instance, capture=True)
         if state != "stopped":
             aws_command(aws, "ec2", "wait", "instance-stopped", *instance)
-        print(f"Tunnel instance {instance_id} is stopped.")
+        print("The tunnel instance is stopped.")
         return
 
     if state == "stopping":
@@ -143,13 +143,13 @@ def manage_tunnel(
     if instance_type:
         resize_tunnel(aws, instance_id, state, instance_type)
     if state == "stopped":
-        print(f"Starting tunnel instance {instance_id}.", flush=True)
+        print("Starting the tunnel instance.", flush=True)
         aws_command(aws, "ec2", "start-instances", *instance, capture=True)
     if state != "running":
         aws_command(aws, "ec2", "wait", "instance-running", *instance)
 
     if document is None:
-        print(f"Tunnel instance {instance_id} is running. Connect using the local launcher.")
+        print("The tunnel instance is running. Connect using the local launcher.")
         return
 
     print("Waiting for Session Manager to connect to the instance.", flush=True)
@@ -162,11 +162,11 @@ def manage_tunnel(
         if status == "connected":
             break
         if monotonic() >= deadline:
-            raise ValueError(f"Session Manager has not connected to {instance_id}.")
+            raise ValueError("Session Manager has not connected to the tunnel instance.")
         sleep(5)
 
     if action == "start":
-        print(f"Tunnel instance {instance_id} is ready for Session Manager.")
+        print("The tunnel instance is ready for Session Manager.")
         return
 
     print("Opening the Aurora tunnel at 127.0.0.1:15432.", flush=True)

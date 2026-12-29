@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from contextlib import suppress
 from hashlib import sha256
 from pathlib import Path
@@ -283,15 +284,25 @@ class Aurora:
 
 
 def describe_failure(exc: Exception) -> str:
+    """Describe a failure without repeating row values in workflow logs.
+
+    Only class 42 errors, such as a syntax error or an unknown column, keep
+    their message. They describe the committed SQL, not the stored data.
+    """
     if isinstance(exc, ClientError):
         code = exc.response["Error"]["Code"]
         description = f"{exc.operation_name}: {code}"
         if code == "DatabaseErrorException":
-            message = (
-                exc.response["Error"].get("Message", "").partition("\n")[0]
-            )
-            if message:
-                description += f": {message[:400]}"
+            message = exc.response["Error"].get("Message", "")
+            state = re.search(r"SQLState: ([0-9A-Z]{5})\s*$", message)
+            if state is None:
+                return f"{description}: message withheld"
+            description += f": SQLState {state[1]}"
+            if state[1].startswith("42"):
+                first_line = message.partition("\n")[0]
+                description += f": {first_line[:400]}"
+            else:
+                description += ", message withheld"
         return description
     if isinstance(exc, OSError):
         return exc.strerror or type(exc).__name__

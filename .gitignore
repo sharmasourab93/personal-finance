@@ -3,7 +3,28 @@
 */config.json
 /book_keeper/statement_readers/config.json
 /email_reader/email_labels.seed.json
-client_secret_*.apps.googleusercontent.com.json
+client_secret*
+config.json
+email_labels.seed.json
+.env
+.env.*
+!.env.example
+*.pdf
+*.xls
+*.xlsx
+*.xlsm
+*.csv
+*.tsv
+*.eml
+*.mbox
+*.msg
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
+*.sqlite
+*.sqlite3
 /email_reader/gmail/config*
 /email_reader/gmail/.oauth-*.tmp
 /email_reader/gmail/authorize.py
@@ -26,3 +47,6 @@ __pycache__/
 
 # Local diagnostics and renderings.
 /tmp/
+
+# Editor settings, which can hold database connections.
+/.idea/
