@@ -73,21 +73,121 @@ own account, an asset, an outside person or a category.
 
 Lines that do not add up to zero cannot be saved.
 
-**Proposed tables**, in a `ledger` schema:
+**Tables**, in a `ledger` schema. The first four are built first, because matching depends on them.
 
 | Table | Holds |
 |---|---|
-| `movements` | Date, type, status, and the rule or person that decided it |
-| `movement_lines` | Movement, account, asset or category, amount, currency and the source row it came from |
-| `matches` | Suggested, confirmed and rejected links between source rows, with the rule that found them |
-| `accounts` | Own accounts, cards, loans, broker cash, cash and people who owe money, with the source accounts each one covers |
-| `categories` | Income and spending categories |
-| `category_rules` | Patterns that map a description to a category. See [below](#learning-categories-from-descriptions). |
-| `descriptions` | Every description seen so far, with its count and dates |
-| `decisions` | Each choice a person made for a movement or a rule. Rows are only added. |
+| `categories` | Every type, category and sub-category |
+| `category_rules` | Patterns that map a description to a category |
+| `transactions` | Each bank, card and alert transaction, with its category |
+| `decisions` | Every change of a category or a rule, with the old and new value. Rows are only added. |
+| `accounts` | Own accounts, cards, loans, broker cash, cash and people who owe money |
+| `movements` | What joins the sides of one event, such as a card bill and the bank payment |
+| `movement_lines` | Sides without a bank or card row, such as provident fund taken from salary |
+| `matches` | Suggested, confirmed and rejected links, with the rule that found them |
 
 Account names, descriptions, rules and decisions are private. They stay in Aurora or in a private file, like
 the bond rows, and never enter the repository.
+
+### Fields
+
+**`categories`**
+
+| Field | Meaning |
+|---|---|
+| `category_id` | Primary key |
+| `type` | Income, expense, investment, loan repayment, self transfer or refund |
+| `category`, `sub_category` | From the [category list](#category-list). Unique together with the type. |
+| `needs_match` | Whether another side must be found |
+| `is_active` | A category is retired, never deleted |
+
+**`category_rules`**
+
+| Field | Meaning |
+|---|---|
+| `rule_id` | Primary key |
+| `pattern` | Regular expression, compared with letters only |
+| `statement_type`, `direction` | Bank or card, debit or credit. Empty means both. |
+| `min_amount`, `max_amount` | Optional limits |
+| `category_id` | Foreign key to `categories`. Empty means always ask. |
+| `priority` | Which rule is tried first |
+| `state` | `suggested`, `approved` or `retired` |
+
+**`transactions`**
+
+| Field | Meaning |
+|---|---|
+| `transaction_id` | Primary key |
+| `source_record_id` | Foreign key to the statement row. Empty while only an alert exists. |
+| `notification_id` | Foreign key to the alert. Empty when there was none. |
+| `part_no`, `amount` | One part, or more when a bill or instalment is split. The parts equal the source amount. |
+| `transaction_date`, `direction`, `currency` | From the statement, or from the alert until it arrives |
+| `description` | The text that the category was based on |
+| `category_id` | Foreign key to `categories`. Empty means not sure. |
+| `status` | `not_sure`, `suggested` or `confirmed` |
+| `decided_by` | `rule`, `match`, `person` or `automatic` |
+| `rule_id` | Foreign key to the rule that was used |
+| `reason` | Why it has this category, in words |
+| `movement_id` | Foreign key to `movements`. Matching fills it. |
+| `note`, `updated_at` | A person's comment, and the last change |
+
+- At least one of `source_record_id` and `notification_id` is present. Each can be used once for each part.
+- A linked source row cannot be deleted. `book_keeper.reconcile` deletes rows, so it must first handle
+  the link.
+- The list of all descriptions, with counts and dates, is a view.
+
+## Alerts and statements
+
+An alert arrives first and is provisional. The statement arrives later and is final. **Both describe one
+transaction, so they share one row.**
+
+| Situation | `notification_id` | `source_record_id` | Counted as |
+|---|---|---|---|
+| Alert only | Yes | Empty | Provisional |
+| Alert, then statement | Yes | Yes | Final, once |
+| Statement only | Empty | Yes | Final |
+| Alert missing from a statement that covers its date | Yes | Empty | Not counted. Goes to review. |
+
+When the statement arrives, the row gets its `source_record_id`. The amount, date and description are
+updated from the statement. **The category stays,** also when a person chose it.
+
+**How an alert finds its row**
+
+1. The same bank or card, currency, direction and amount.
+2. The same reference number, when both have one. If the numbers differ, it is not a match.
+3. Otherwise the only candidate within 3 days.
+4. With several candidates, the only one on the same day.
+5. Otherwise a person decides. One statement row can take only one alert.
+
+In a read-only test on alerts since 1 April 2025, steps 1, 3 and 4 found one candidate for about 90%.
+The test did not check reference numbers, or whether two alerts chose the same row.
+
+- **Provisional and final totals are shown apart.** A provisional amount never enters a final total.
+- **Accounts with alerts only** stay provisional, such as the Scapia card.
+- **An alert may never become final,** for example after a declined payment or a changed amount.
+- The link is stored only in the ledger. `source` stays read-only for this job.
+
+## The monthly job
+
+A **Ledger Lambda** adds and categorises the rows. It is separate from BookKeeper, and its database role can
+read `source` and write only to `ledger`.
+
+| Order | Step |
+|---|---|
+| 1 | Add statement rows and alerts that are not in `transactions` yet |
+| 2 | Join each alert with its statement row |
+| 3 | Match card payments, transfers, investments and income |
+| 4 | Apply the approved rules to the rest |
+| 5 | Suggest new rules, and list what a person must decide |
+
+- **When:** on the 15th at 06:00 India time. Statements are collected on the 14th, and the
+  [monthly report](monthly-quality-report.md) follows at 09:00.
+- **It is safe to repeat.** A second run adds nothing twice and never changes a person's choice.
+- **It saves everything or nothing.** A failed run leaves the ledger as it was.
+- **First by hand.** The same code runs as a command until two months are correct. Then the schedule is
+  turned on.
+- Alerts are also collected only once a month. To see provisional spending during the month, both the alert
+  collection and this job must run more often.
 
 ## Learning categories from descriptions
 
@@ -110,8 +210,8 @@ matches.
 - **Compare letters only.** Some banks split words in odd places, so spaces, digits and signs are removed
   before matching.
 - **Two rules disagree:** a payee rule wins over a general word. Two rules of the same kind go to review.
-- `descriptions` lists each cleaned description once, with its count and first and last date. It is
-  where new rules come from. When the text has no name, it also keeps the UPI address.
+- A view lists each cleaned description once, with its count and first and last date. It is where new
+  rules come from. When the text has no name, it also shows the UPI address.
 - Text that names no payee, such as a bare transfer reference, never gets a rule.
 - **Short patterns are dangerous.** Without spaces, a few letters can match inside another word. Use at
   least five letters, or require a whole word, and show the matches before approval.
@@ -132,7 +232,7 @@ The monthly report shows the total of automatic "other expense", so it cannot hi
 
 ### Each month
 
-1. Add new descriptions, then match transfers, card payments, investments and income.
+1. Add new transactions, then match transfers, card payments, investments and income.
 2. Apply the approved rules.
 3. Suggest new rules: from a payee that a person marked the same way twice, and from new descriptions
    that repeat. Show each one with its matches and total, for one yes or no.
@@ -313,8 +413,8 @@ The employee's provident fund and share plan amounts are also deducted, but they
 1. **Never change a source row.** The ledger points to it by `source_record_id`, not by
    `transaction_hash`, which can repeat. A row without that ID, such as a salary slip or a fund
    order, is identified by its statement and `source_row_locator`.
-2. **Use only rows from a `COMPLETED` statement.** Alerts stay provisional. They never enter a
-   confirmed total, and Scapia is reported apart until it has another source.
+2. **Use only `COMPLETED` statements for final totals.** Alerts stay provisional. They never enter a
+   final total, and Scapia is reported apart until it has another source.
 3. **Use each row once.** One row can be split between lines, but the parts must equal it.
 4. **Count an overlap once.** Two statements of one account can print the same row. Equal rows inside
    one statement are real and are both kept.
@@ -398,8 +498,8 @@ Date limits to start with. Check them in the data tests before using them:
 
 Each step needs its own review, a migration, synthetic tests and a check on real rows.
 
-1. **Set up.** List the own accounts and categories, and collect the descriptions and
-   suggest the first rules.
+1. **Set up.** Create `categories`, `category_rules`, `transactions` and `decisions`. Add the statement rows
+   and alerts, join each alert with its row, and suggest the first rules. Then list the own accounts.
 2. **Card payments** to bank debits. One bank row can pay several cards.
 3. **Transfers** between own accounts.
 4. **Investments and income:** broker funding, funds, bonds, NPS, EPF, PPF, fixed deposits, the share
@@ -409,7 +509,7 @@ Each step needs its own review, a migration, synthetic tests and a check on real
 6. **Categories** for expenses and refunds, from the approved rules.
 7. **Balance check.** Open each account on 1 April 2025. The movements must explain every printed
    balance.
-8. **Alerts,** with [notification matching](notification-matching.md).
+8. **Ledger Lambda and schedule,** after two correct months by hand.
 
 Spending can be compared with the spreadsheet after step 6. It is final only after step 7.
 
@@ -420,7 +520,6 @@ maintainer's spreadsheet or each difference is explained.
 
 | Question | Suggestion |
 |---|---|
-| Where does it run? | A command the maintainer starts after a monthly load. No new Lambda until the rules are stable. |
 | How are matches confirmed? | A review query and a private command, as with bond interest |
 | Who approves the first rules? | The maintainer, once, from a list with the matches of each rule |
 | Which unknown payments are small? | Below 500 rupees. Larger ones are asked about. |

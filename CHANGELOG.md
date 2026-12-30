@@ -16,6 +16,8 @@ by merged pull request, newest first. Dates are merge dates.
   transaction, and a choice made by a person is never changed.
 - Added the full list of expense, income, investment, transfer and refund categories. A
   loan instalment is an outgo: its interest is an expense and its principal a repayment.
+- Fixed the fields of the first four tables. An alert and its statement row share one
+  transaction, so nothing is counted twice. A monthly Lambda keeps the ledger up to date.
 
 ### Monthly quality report
 
