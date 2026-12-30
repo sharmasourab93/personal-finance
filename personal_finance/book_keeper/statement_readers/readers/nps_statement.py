@@ -1,4 +1,4 @@
-"""National Pension System statements, monthly and annual, from Protean.
+"""Monthly, annual and year-to-date National Pension System statements.
 
 Each active tier has its own section. The header also prints personal details,
 which are never stored. Only the account number is read from it.
@@ -25,6 +25,10 @@ from book_keeper.statement_readers.readers.investment_pdf import (
     printed_date,
     require,
     single,
+)
+from book_keeper.statement_readers.readers.nps_portal import read_portal
+from book_keeper.statement_readers.readers.nps_portal_tier_two import (
+    read_tier_two,
 )
 from book_keeper.statement_readers.readers.nps_statement_2026 import (
     is_holdings,
@@ -232,19 +236,28 @@ def _holdings(table, tier, end, frequency):
     return schemes, holdings, nav_date
 
 
-def _receipts(table, tier, start, end, frequency):
+def _receipts(table, tier, start, end, frequency, *, portal=False):
     """Return the contributions. An empty period prints one fixed row."""
-    require(
-        [[clean(c) for c in row] for row in table[:2]] == _CONTRIBUTION_HEAD,
-        "pension_contribution_head",
-    )
-    rows = table[2:]
+    rows = table
+    if not portal:
+        require(
+            [[clean(c) for c in row] for row in table[:2]]
+            == _CONTRIBUTION_HEAD,
+            "pension_contribution_head",
+        )
+        rows = table[2:]
     if [[clean(c) for c in row] for row in rows] == [[_NO_CHANGE] + [""] * 5]:
         return []
     require(rows, "pension_contributions")
     result = []
     for row in rows:
-        day = printed_date(clean(row[0]), "%d-%b-%y")
+        require(len(row) == 6, "pension_contribution")
+        raw_day = clean(row[0])
+        day = (
+            printed_date(raw_day.replace("- ", "-"), "%d-%b-%Y")
+            if portal
+            else printed_date(raw_day, "%d-%b-%y")
+        )
         text = clean(row[1])
         employee, employer, total = map(number, row[3:])
         require(
@@ -477,6 +490,22 @@ class NpsStatementReader:
 
     def read(self, context):
         require(self.can_read(context), "pension_layout")
+        pages = context.pdf_document.pdf.pages
+        if re.search(
+            r"April 01, \d{4} to [A-Za-z]+ \d{2}, \d{4}",
+            pages[0].extract_text(),
+        ):
+            if "NPS Transaction Statement for Tier II Account" in clean(
+                pages[0].extract_text()
+            ):
+                account, start, end, entries, details = read_tier_two(pages)
+            else:
+                account, start, end, entries, details = read_portal(
+                    pages, _receipts
+                )
+            return self._result(
+                context, account, start, end, "ytd", entries, [details]
+            )
         sections = _sections(context.pdf_document.pdf.pages)
         account = _account(sections)
         start, end, frequency = _period(sections[0]["period"])
@@ -487,8 +516,18 @@ class NpsStatementReader:
                 rows, details = _read_tier(section, start, end, frequency)
                 entries += rows
                 tiers.append(details)
+        return self._result(
+            context, account, start, end, frequency, entries, tiers
+        )
+
+    def _result(self, context, account, start, end, frequency, entries, tiers):
         # The time of generation is left out, so a copy sent again matches.
         period = [start.isoformat(), end.isoformat()]
+        # Preserve all existing keys. A separate portal export for Tier II
+        # can cover exactly the same period as the Tier I export.
+        identity = [*period, frequency]
+        if frequency == "ytd" and [t["tier"] for t in tiers] == [2]:
+            identity.append("tier_2")
         return StatementResult(
             self.reader_key,
             "Protean",
@@ -504,8 +543,6 @@ class NpsStatementReader:
                 ),
                 "tiers": tiers,
             },
-            document_key=document_key(
-                self.reader_key, account, *period, frequency
-            ),
+            document_key=document_key(self.reader_key, account, *identity),
             pensions=tuple(entries),
         )

@@ -125,6 +125,13 @@ class IciciJoinedDateTests(TestCase):
 FEE = "12 Sep 26 ANNUAL FEE 100.00 D\n"
 TAX = "IGST DB @ 18.00% 18.00 D\n"
 WITH_TAX = SBI_CARD_SUMMARY.replace("20.00 0.00 20.00", "20.00 118.00 138.00")
+EMI = "12 Sep 26 FP EMI 01/06(EXCL TAX 9.00) 500.00 M\n"
+INTEREST = "12 Sep 26 INTEREST ON EMI 50.00 D\n"
+INTEREST_TAX = "IGST DB @ 18.00% 9.00 D\n"
+CONVERSION = "14 Sep 26 TESTSHOP TO MERCHANT EMI 3,000.00\n"
+WITH_EMI = SBI_CARD_SUMMARY.replace("20.00 0.00 20.00", "20.00 59.00 79.00")
+REFUND = "31 Aug 26 ANNUAL FEE REVERSAL(EXCL TAX 18.00) 100.00 C\n"
+REFUND_TAX = "IGST CR @ 18.00% 18.00 C\n"
 
 
 class SbiTaxTests(TestCase):
@@ -189,6 +196,112 @@ class SbiTaxTests(TestCase):
                 SbiCreditCardReader().read(
                     sbi_card_context(SBI_CARD_TRANSACTIONS + lines, WITH_TAX)
                 )
+
+    def test_emi_lines_are_notes_outside_the_totals(self):
+        lines = SBI_CARD_TRANSACTIONS + EMI + INTEREST + INTEREST_TAX
+        result = SbiCreditCardReader().read(
+            sbi_card_context(lines + CONVERSION, WITH_EMI)
+        )
+        self.assertEqual(len(result.transactions), 5)
+        self.assertEqual(
+            result.metadata["emi_notes"],
+            [
+                {
+                    "kind": "installment",
+                    "date": "2026-09-12",
+                    "description": "FP EMI 01/06(EXCL TAX 9.00)",
+                    "amount": "500.00",
+                    "page_number": 1,
+                },
+                {
+                    "kind": "conversion",
+                    "date": "2026-09-14",
+                    "description": "TESTSHOP TO MERCHANT EMI",
+                    "amount": "3000.00",
+                    "page_number": 1,
+                },
+            ],
+        )
+        self.assertNotIn(
+            "emi_notes",
+            SbiCreditCardReader().read(sbi_card_context()).metadata,
+        )
+
+    def test_unknown_emi_lines_are_rejected(self):
+        for line in (
+            EMI.replace("FP EMI", "OTHER EMI"),
+            EMI.replace(" M\n", " X\n"),
+            EMI.replace(" M\n", "\n"),
+            CONVERSION.replace("MERCHANT EMI", "SOMETHING"),
+            CONVERSION.replace("3,000.00", "3,000.00 M"),
+        ):
+            with self.subTest(line=line), self.assertRaises(SbiCardRowError):
+                SbiCreditCardReader().read(
+                    sbi_card_context(SBI_CARD_TRANSACTIONS + line)
+                )
+        with self.assertRaisesRegex(StatementValidationError, "EMI line"):
+            SbiCreditCardReader().read(
+                sbi_card_context(
+                    SBI_CARD_TRANSACTIONS + EMI.replace("Sep", "Oct")
+                )
+            )
+
+    def test_one_tax_line_can_cover_a_fee_and_emi_interest(self):
+        summary = WITH_EMI.replace("59.00 79.00", "177.00 197.00")
+        both = INTEREST_TAX.replace("9.00 D", "27.00 D")
+        lines = SBI_CARD_TRANSACTIONS + FEE + EMI + INTEREST
+        result = SbiCreditCardReader().read(
+            sbi_card_context(lines + both, summary)
+        )
+        self.assertEqual(result.transactions[-1].amount, Decimal("27.00"))
+        with self.assertRaises(SbiCardTaxError):
+            SbiCreditCardReader().read(
+                sbi_card_context(lines + both.replace("27.00", "27.01"))
+            )
+        # A purchase between them breaks the link.
+        broken = lines.replace(EMI, "12 Sep 26 Synthetic merchant 10.00 D\n")
+        with self.assertRaises(SbiCardTaxError):
+            SbiCreditCardReader().read(sbi_card_context(broken + both))
+
+    def test_refunded_fee_and_its_tax(self):
+        lines = SBI_CARD_TRANSACTIONS.replace(
+            "03 Sep 26 PAYMENT", REFUND + "03 Sep 26 PAYMENT"
+        ).replace("TRANSACTIONS FOR", REFUND_TAX + "TRANSACTIONS FOR")
+        summary = SBI_CARD_SUMMARY.replace(
+            "100.05 100.00 20.00 0.00 20.00",
+            "218.05 218.00 20.00 0.00 20.00",
+        )
+        result = SbiCreditCardReader().read(sbi_card_context(lines, summary))
+        fee, _, tax = result.transactions[:3]
+        self.assertEqual(fee.metadata["days_before_statement_period"], 1)
+        self.assertEqual(tax.transaction_date, date(2026, 8, 31))
+        self.assertEqual(tax.signed_amount, Decimal("-18.00"))
+        for changed, error in (
+            (lines.replace(REFUND, REFUND * 2), SbiCardTaxError),
+            (lines.replace(REFUND, ""), SbiCardTaxError),
+            (lines.replace("18.00 C", "18.01 C"), SbiCardTaxError),
+            (lines.replace("31 Aug", "30 Aug"), StatementValidationError),
+        ):
+            with self.subTest(lines=changed), self.assertRaises(error):
+                SbiCreditCardReader().read(sbi_card_context(changed, summary))
+
+    def test_refunds_can_make_earned_points_negative(self):
+        points = "1,000 20 10 1,010"
+        summary = SBI_CARD_SUMMARY.replace(points, "1,000 -20 10 970")
+        result = SbiCreditCardReader().read(sbi_card_context(summary=summary))
+        self.assertEqual(result.metadata["rewards_summary"]["earned"], -20)
+        with self.assertRaisesRegex(StatementValidationError, "reward"):
+            SbiCreditCardReader().read(
+                sbi_card_context(summary=summary.replace("970", "1,010"))
+            )
+
+    def test_split_table_heading_is_accepted(self):
+        # A later page can repeat the heading over two lines.
+        lines = SBI_CARD_TRANSACTIONS.replace(
+            "11 Sep 26", "Transaction Details\nDate Amount ( ` )\n11 Sep 26"
+        )
+        result = SbiCreditCardReader().read(sbi_card_context(lines))
+        self.assertEqual(len(result.transactions), 3)
 
     def test_undated_non_tax_row_and_credit_are_rejected(self):
         for line in ("Something else 18.00 D\n", TAX.replace(" D\n", " C\n")):

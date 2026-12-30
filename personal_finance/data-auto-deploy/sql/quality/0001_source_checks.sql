@@ -40,8 +40,9 @@ WITH facts AS (
            coalesce(b.statement_period_start, min(t.transaction_date)) AS first_day,
            coalesce(b.statement_period_end, max(t.transaction_date)) AS last_day,
            -- One ICICI statement can hold add-on cards. Use the first card.
+           -- A line of zero can name a card that is not in use, so it comes last.
            (array_agg(right(regexp_replace(t.account_reference, '\W', '', 'g'), 4)
-                      ORDER BY t.source_record_id)
+                      ORDER BY t.amount = 0, t.source_record_id)
                FILTER (WHERE t.account_reference ~ '\w'))[1] AS printed_last4,
            coalesce(sum(t.amount) FILTER (WHERE t.direction = 'debit'), 0) AS debits,
            coalesce(sum(t.amount) FILTER (WHERE t.direction = 'credit'), 0) AS credits,
@@ -105,7 +106,10 @@ WITH scope AS (
     FROM steps AS p CROSS JOIN scope
     WHERE p.last_day >= scope.first_day
 ), bank AS (
-    SELECT t.source_record_id, t.transaction_date, t.direction, t.amount
+    SELECT t.source_record_id, t.transaction_date, t.direction, t.amount,
+           concat(t.institution_code, '/',
+                  right(regexp_replace(t.account_reference, '\W', '', 'g'), 4))
+               AS account
     FROM source.source_tracker AS t
     JOIN source.bookkeeper_tracker AS b USING (statement_uuid)
     WHERE b.status = 'COMPLETED' AND t.statement_type = 'bank_account'
@@ -134,17 +138,57 @@ WITH scope AS (
               AND b.transaction_date BETWEEN c.transaction_date - 5
                                          AND c.transaction_date + 5) AS bank_rows
     FROM card_credits AS c WHERE c.is_payment
+), unpaid_days AS (
+    SELECT p.transaction_date, sum(p.amount) AS total
+    FROM payments AS p WHERE p.bank_rows < p.card_rows
+    GROUP BY p.transaction_date
+    HAVING count(DISTINCT (p.reader, p.account)) > 1
+), paid_together AS (
+    -- One bank row can pay several cards on one day, if the sum is exact. That
+    -- row must not be needed by another day or by a single payment.
+    SELECT u.transaction_date
+    FROM unpaid_days AS u
+    WHERE (SELECT count(*) FROM bank AS b
+           WHERE b.direction = 'debit' AND b.amount = u.total
+             AND b.transaction_date BETWEEN u.transaction_date - 5
+                                        AND u.transaction_date + 5)
+       >= (SELECT count(*) FROM unpaid_days AS o
+           WHERE o.total = u.total
+             AND o.transaction_date BETWEEN u.transaction_date - 5
+                                        AND u.transaction_date + 5)
+        + (SELECT count(*) FROM payments AS p
+           WHERE p.amount = u.total
+             AND p.transaction_date BETWEEN u.transaction_date - 5
+                                        AND u.transaction_date + 5)
 ), slips AS (
     SELECT v.statement_uuid, v.month, v.net_pay,
            (v.month + interval '1 month')::date - 1 AS month_end,
            count(*) OVER (PARTITION BY v.month) AS slips_in_month
     FROM source.v_salary_by_month AS v
+), salary_credits AS (
+    SELECT s.*, b.account, b.transaction_date
+    FROM slips AS s CROSS JOIN scope
+    LEFT JOIN bank AS b
+           ON b.direction = 'credit' AND b.amount = s.net_pay
+          AND b.transaction_date BETWEEN s.month_end - 10 AND s.month_end + 10
+    WHERE s.month >= scope.first_day
 ), salaries AS (
-    SELECT s.*, (SELECT count(*) FROM bank AS b
-                 WHERE b.direction = 'credit' AND b.amount = s.net_pay
-                   AND b.transaction_date BETWEEN s.month_end - 10
-                                              AND s.month_end + 10) AS bank_rows
-    FROM slips AS s CROSS JOIN scope WHERE s.month >= scope.first_day
+    -- A salary can move on to another account of the same person. Take away one
+    -- credit for each such transfer, but always keep the salary itself.
+    SELECT c.statement_uuid, c.month, c.net_pay, c.month_end, c.slips_in_month,
+           CASE WHEN count(c.account) = 0 THEN 0
+                ELSE greatest(1, count(c.account) - (
+                    SELECT count(*) FROM bank AS d
+                    WHERE d.direction = 'debit' AND d.amount = c.net_pay
+                      AND EXISTS (
+                          SELECT 1 FROM salary_credits AS later
+                          WHERE later.statement_uuid = c.statement_uuid
+                            AND later.account <> d.account
+                            AND later.transaction_date BETWEEN d.transaction_date
+                                                    AND d.transaction_date + 3)
+                )) END AS bank_rows
+    FROM salary_credits AS c
+    GROUP BY c.statement_uuid, c.month, c.net_pay, c.month_end, c.slips_in_month
 ), found AS (
     SELECT 'balance continues' AS check_name, reader AS source, account,
            statement_uuid::text AS item, first_day AS finding_date,
@@ -204,11 +248,13 @@ WITH scope AS (
     UNION ALL
     SELECT 'card payment left the bank', p.reader, p.account,
            p.source_record_id::text, p.transaction_date,
-           CASE WHEN p.bank_rows >= p.card_rows THEN 'OK'
+           CASE WHEN p.bank_rows >= p.card_rows OR g.transaction_date IS NOT NULL
+                THEN 'OK'
                 WHEN e.last_day IS NULL OR p.transaction_date + 5 > e.last_day
                 THEN 'WAITING' ELSE 'LOOK' END,
            p.description, p.amount, NULL
     FROM payments AS p CROSS JOIN bank_end AS e
+    LEFT JOIN paid_together AS g USING (transaction_date)
     UNION ALL
     -- Refunds and cashback. A payment with unknown wording would also be here.
     SELECT 'other card credits', reader, account, source_record_id::text,

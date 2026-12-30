@@ -8,10 +8,32 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### SBI Card EMI lines
+
+- The SBI Card reader accepts statements with a merchant EMI. The installment and
+  conversion lines are not in the printed totals, so they are kept in the
+  statement metadata as `emi_notes` and not as transactions.
+- One tax line can cover a fee and EMI interest. A refunded fee, its tax and a
+  table heading split over two lines are also accepted. Totals must still match.
+- Earned reward points can be negative when refunds take points back.
+
+### NPS portal statements
+
+- Added Tier II portal import for a POP to DIRECT scheme switch. Migration
+  0029 preserves both legs separately from charges and contributions.
+- Added a reader for Tier I year-to-date portal exports and migration 0028.
+  Monthly, full-year and overlapping portal statements can coexist without
+  repeating movements. Coverage checks now distinguish pension tiers.
+
 ### Source checks
 
+- Added a manual current-year quality query and a proposal for checking each load.
+  Automated checks and alerts are planned for later deployment.
 - A `quality` schema with checks on the source tables: balances that continue between
   statements, missing months, card payments and salary in the bank, and card limits.
+- The checks no longer warn about a salary that moves on to another bank, one bank
+  payment that covers several cards on the same day, or a card that is only named on
+  a line of zero.
 - A pull request to `dev` deploys these checks. Files that did not change are skipped, and
   edited ones are applied again. Other migrations still deploy only after a merge.
 

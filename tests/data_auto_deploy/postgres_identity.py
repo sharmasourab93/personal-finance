@@ -13,7 +13,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -1119,29 +1119,33 @@ class IdentityTests(unittest.TestCase):
             results[3], [(bank, day(2025, 5, 1), day(2025, 5, 31), 1)]
         )
 
-    def balance(self, name, kind, account, days, amounts, printed=True):
+    def balance(
+        self, name, kind, account, days, amounts, printed=True, reader=None
+    ):
         """Save one statement. Each amount is (day, signed change, text).
 
+        A fourth value names another card for that row only.
         ``printed`` is the opening and closing balance, or None if the reader
         does not store them.
         """
         first, last, opening, closing = days
         base = sample("quality-" + name, kind=kind)
+        reader = reader or "quality_" + kind
         # A bank credit adds to the balance. A card credit lowers the debt.
         rises = "credit" if kind == "bank_account" else "debit"
         falls = "debit" if kind == "bank_account" else "credit"
         rows = [
             replace(
                 base.transactions[0],
-                institution_key="quality_" + kind,
-                account_identifier=account,
+                institution_key=reader,
+                account_identifier=other[0] if other else account,
                 transaction_date=day,
                 amount=abs(Decimal(change)),
                 signed_amount=Decimal(change),
                 direction=rises if Decimal(change) > 0 else falls,
                 description=text,
             )
-            for day, change, text in amounts
+            for day, change, text, *other in amounts
         ]
         balances = {"opening_balance": opening, "closing_balance": closing}
         metadata = {}
@@ -1157,7 +1161,7 @@ class IdentityTests(unittest.TestCase):
             ]
         result = replace(
             base,
-            reader_key="quality_" + kind,
+            reader_key=reader,
             transactions=rows,
             metadata=metadata,
         )
@@ -1376,6 +1380,127 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(
             {row[1:4] for row in rows}, {("INFO", 0, 0), (ok, 0, 1)}
         )
+
+    def test_source_checks_know_own_transfers_and_shared_payments(self):
+        """Accept only what the bank rows explain. Keep every other warning."""
+        first, last = date(2025, 4, 1), date(2026, 3, 31)
+        june, november = date(2025, 6, 30), date(2025, 11, 12)
+        december, january = date(2025, 12, 31), date(2026, 1, 20)
+        later = date(2025, 11, 26)
+        net, pay = "60000.25", "BPPY CC PAYMENT"
+        banks = {
+            # June moves on twice on one day. December arrives twice.
+            "first_bank": [
+                (june, net, "salary"),
+                (june, "-" + net, "own transfer"),
+                (november, "-78.00", "two card bills"),
+                (december, net, "salary"),
+                (january, "-79.01", "almost two card bills"),
+                (later, "-80.00", "two card bills, but only once"),
+            ],
+            "second_bank": [
+                (june, net, "own transfer"),
+                (june, "-" + net, "investment"),
+                (december, net, "salary again"),
+            ],
+        }
+        for reader, rows in banks.items():
+            self.balance(
+                reader,
+                "bank_account",
+                "XX990077",
+                (first, last, None, None),
+                rows,
+                printed=False,
+                reader=reader,
+            )
+        for code, month in (("9999991", "June"), ("9999992", "December")):
+            slip = self.salary(code, month=f"{month} 2025")
+            self.assertTrue(self.save(f"p/salary/{code}", slip))
+        salaries = self.findings("salary reached the bank", "salary slip")
+        self.assertIn((date(2025, 6, 1), "OK"), salaries)
+        self.assertIn((date(2025, 12, 1), "LOOK"), salaries)
+
+        twice = (later, later + timedelta(days=2))
+        for reader, bill, late, again in (
+            ("first_card", "-31.00", "-31.50", "-32.00"),
+            ("second_card", "-47.00", "-47.50", "-48.00"),
+        ):
+            self.balance(
+                reader,
+                "credit_card",
+                "4000XX0088",
+                (None, None, None, None),
+                [(november, bill, pay), (january, late, pay)]
+                + [(day, again, pay) for day in twice],
+                printed=False,
+                reader=reader,
+            )
+        for reader in ("first_card", "second_card"):
+            self.assertEqual(
+                self.findings("card payment left the bank", reader),
+                # One bank row cannot pay for two days.
+                [(november, "OK"), *((day, "LOOK") for day in twice)]
+                + [(january, "LOOK")],
+            )
+
+        # Two accounts of one bank also pass a salary on.
+        for name, account, rows in (
+            ("own1", "XX990101", [(net, "salary"), ("-" + net, "transfer")]),
+            ("own2", "XX990102", [(net, "transfer")]),
+        ):
+            self.balance(
+                name,
+                "bank_account",
+                account,
+                (first, last, None, None),
+                [(date(2025, 10, 31), *row) for row in rows],
+                printed=False,
+                reader="third_bank",
+            )
+        slip = self.salary("9999993", month="October 2025")
+        self.assertTrue(self.save("p/salary/9999993", slip))
+        self.assertIn(
+            (date(2025, 10, 1), "OK"),
+            self.findings("salary reached the bank", "salary slip"),
+        )
+
+        # A line of zero names a card that is not in use.
+        for month, extra in ((5, []), (6, ["4000XX0011"])):
+            day = date(2025, month, 3)
+            self.balance(
+                f"zero{month}",
+                "credit_card",
+                "4000XX0099",
+                (None, None, None, None),
+                [(day, "0" if extra else "5", "fee", *extra)]
+                + [(day, "20.00", "shop")],
+                printed=False,
+                reader="zero_card",
+            )
+        rows = self.admin.execute("""SELECT account, account_last4
+               FROM quality.v_statements WHERE reader = 'zero_card'""")
+        self.assertEqual(rows.fetchall(), [(1, "0099")] * 2)
+
+        # Without another line, zero still names the card.
+        for name, day, amount, account in (
+            ("quiet1", date(2025, 5, 3), "5", "4000XX0021"),
+            ("quiet2", date(2025, 5, 3), "5", "4000XX0022"),
+            ("quiet3", date(2025, 6, 3), "0", "4000XX0022"),
+        ):
+            self.balance(
+                name,
+                "credit_card",
+                account,
+                (None, None, None, None),
+                [(day, amount, "fee")],
+                printed=False,
+                reader="quiet_card",
+            )
+        rows = self.admin.execute("""SELECT account_last4
+               FROM quality.v_statements WHERE reader = 'quiet_card'
+               ORDER BY first_day DESC, account_last4""")
+        self.assertEqual(rows.fetchall(), [("0022",), ("0021",), ("0022",)])
 
     def test_source_checks_without_stored_balances(self):
         """Say NOT CHECKED, never OK, when a reader stores no balance."""

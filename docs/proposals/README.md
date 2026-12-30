@@ -11,6 +11,7 @@ One design document for each phase, from email to database.
 | [NPS statements](nps.md) | Current | Live on `dev` | Monthly and annual NPS statement PDFs |
 | [Salary records](salary.md) | Current | Live on `dev` | Salary slips uploaded by hand: earnings, deductions and net pay |
 | [Next sources and the asset register](next-sources.md) | Next | Partly built | Checks before the ledger, and the asset register |
+| [Quality after ingestion](ingestion-quality.md) | Before Ledger | Proposed | Current-year checks, review and alerts |
 | [Ledger](ledger.md) | Next | Planned, for review | Its rules, tables, checks and order of work, and what no statement gives |
 
 Update the status here and at the top of the proposal when a phase changes.

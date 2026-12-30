@@ -176,12 +176,14 @@ their values, change them or delete them.
 
 Migration 0019 adds `pension_source_tracker` for NPS statements, with the same trigger and
 permissions. Each row is a `receipt` (one contribution), an `allotment` (its units in one
-scheme), a `charge` or a `holding`, and its `frequency` says whether a monthly or an annual
-statement printed it. Allotments are the split of a receipt, so never add the
-two together. An annual statement repeats the rows of its months. Both are stored, and
-`v_pension_movements` counts each movement once, using the monthly rows first. The
+scheme), a `charge` or a `holding`. Allotments are the split of a receipt, so never
+add the two together. Migration 0028 adds year-to-date (`ytd`) portal exports.
+For each account, tier and month, `v_pension_movements` selects monthly evidence
+first, then annual evidence, then the latest year-to-date export.
+Migration 0029 adds paired `switch_out` and `switch_in` entries. They move
+value between schemes without an external contribution or withdrawal. The
 [pension queries](../personal_finance/data-auto-deploy/review/pension_coverage.sql) list
-missing months and compare the monthly rows with the annual ones.
+missing months by tier and compare monthly rows with overlapping exports.
 
 Migration 0020 adds `salary_source_tracker` for [salary slips](proposals/salary.md), with the same
 trigger and permissions. Each row is one printed `earning`, `deduction` or `employer` line.
