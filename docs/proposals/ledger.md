@@ -75,11 +75,13 @@ principal, which is a loan repayment. It is split into parts that add up to the 
 | `cash_transactions` | Cash withdrawn, deposited, spent and received | Written |
 | `transactions` | Each bank, card, alert and cash transaction, with its category | Written |
 | `decisions` | Every change of a category or a rule, with the old and new value. Rows are only added. | Written |
-| `links` | Which payment belongs to which card bill, transfer or asset | Later |
-| `assets` | Each thing that is owned, such as a fund, gold or PPF | Later |
-| `asset_entries` | Each time that an asset goes up or down | Later |
+| `accounts` | Own bank accounts and cards, with the balance on 1 April 2025 | For review |
+| `assets` | Each thing that is owned, such as a fund, gold or PPF | For review |
+| `asset_entries` | Each time that an asset goes up or down | For review |
+| `dues` | Each person or loan that owes money or is owed money | For review |
+| `links` | Which payment belongs to which card bill, transfer, asset or due | For review |
 
-Descriptions, rules, decisions and assets are private. They stay in Aurora or in a private file, like the
+Descriptions, rules, decisions, accounts, assets, dues and links are private. They stay in Aurora or in a private file, like the
 bond rows, and never enter the repository.
 
 ### Payments and assets
@@ -107,6 +109,29 @@ There are three ways to pay for an asset:
 - Four source tables already have a `bank_record_id`: bonds, PPF, loan payments and US deposits. `links`
   starts from them.
 - The value today also needs prices, which belong to the analytics layer.
+
+### Receivables and liabilities
+
+A **receivable** is money that others owe. A **liability** is money that is owed to others.
+
+| Case | Where the balance comes from |
+|---|---|
+| Money lent, or a deposit paid | `dues`: what was given, less what came back |
+| Money borrowed | `dues`: what was received, less what was repaid |
+| Loan | `dues`, checked against `loan_payments` |
+| Card bill | `accounts`: purchases and fees, less payments and refunds. A card has no row in `dues`. |
+
+- **The balance is never typed.** Only the amount owed at the start is. Linked payments change it.
+- Lending and getting money back are transfers. They are not spending or income.
+- **A shared bill has two parts:** the own share is an expense, and the rest is lent.
+- **Money that is not returned** becomes an expense only when a person writes it off. The part of the payment
+  that is still owed then gets that category.
+- **A loan instalment has parts too.** Only the principal is linked to the loan.
+- The bank shows only a name, so a person marks the first payment as lent. Later links are suggested, and a
+  person confirms them.
+
+**Net worth** is the accounts, the cash in hand, the assets and the receivables, less the liabilities. It needs
+prices, so it is calculated in the analytics layer.
 
 ### Fields
 
@@ -168,6 +193,100 @@ There are three ways to pay for an asset:
 - The list of all descriptions, with counts and dates, is a view.
 - Triggers write `decisions`, so a change made by hand is recorded too.
 - The database does not check that the parts of a split add up. The monthly job must.
+
+### Fields to review
+
+These tables are not written yet. Each becomes a migration after the fields are agreed. None of them changes
+the tables above.
+
+**`accounts`**: one row for each own bank account and card
+
+| Field | Meaning |
+|---|---|
+| `account_id` | Primary key |
+| `name` | A short name. Unique. |
+| `kind` | `bank` or `card` |
+| `institution_code` | Joins the account to its transactions. Unique, and empty for an account without a source. |
+| `opening_balance`, `opening_date` | The balance on 1 April 2025. For a card, what was owed. Empty means unknown, not zero. |
+| `is_active`, `note` | A closed account is kept |
+
+One `institution_code` is one account today. Card numbers that share a statement are one account.
+
+**`assets`**: one row for each thing that is owned
+
+| Field | Meaning |
+|---|---|
+| `asset_id` | Primary key |
+| `name` | A short name. Unique. |
+| `category_id` | Foreign key to an investment category, such as gold or large cap funds |
+| `identifiers` | How the sources name it: ISIN, symbol, fund name or bond code. A name belongs to one asset only. |
+| `unit` | `units`, `grams` or `money`. EPF, PPF, fixed deposits, broker cash and US cash are counted in money. |
+| `currency` | Rupees or dollars |
+| `is_active`, `note` | A sold asset is kept |
+
+Gold of a different purity is a different asset. Futures and options are not assets. Their result is trading
+income.
+
+**`asset_entries`**: one row each time that an asset goes up or down
+
+| Field | Meaning |
+|---|---|
+| `entry_id` | Primary key |
+| `asset_id` | Foreign key to `assets` |
+| `entry_date` | The date in the source |
+| `kind` | `opening`, `buy`, `sell`, `deposit`, `withdrawal`, `interest`, `charge` or `change`, such as a split |
+| `units` | Above zero when the asset goes up, below zero when it goes down |
+| `amount` | What was paid or received. Empty when it is unknown, such as for inherited gold. |
+| `paid_from` | `payment`, `salary`, `employer`, `invested cash` or `nothing`. Only `payment` needs a link. |
+| `source_table`, `source_key`, `part_no` | The source row. Unique together, so nothing is added twice. Empty when it was typed by hand. |
+| `note` | A person's comment |
+
+The source tables have different keys, so the database cannot check `source_key`. The monthly job must check
+that each source row still exists.
+
+**`dues`**: one row for each person or loan
+
+| Field | Meaning |
+|---|---|
+| `due_id` | Primary key |
+| `name` | A short name. Unique. |
+| `kind` | `lent`, `deposit paid`, `borrowed` or `loan`. The first two are receivables. |
+| `opening_balance`, `opening_date` | What was owed at the start. Zero for a new one. |
+| `status` | `open`, `closed` or `written off` |
+| `note` | A person's comment |
+
+Its migration also adds the categories for a deposit paid, a deposit returned and money that was not returned.
+
+**`links`**: joins a payment to what it was for
+
+| Field | Meaning |
+|---|---|
+| `link_id` | Primary key |
+| `transaction_id` | Foreign key to the payment |
+| `other_transaction_id`, `account_id`, `entry_id`, `due_id` | The other side. Exactly one is filled. |
+| `amount` | How much of the payment this link uses |
+| `status` | `suggested`, `confirmed` or `rejected` |
+| `found_by`, `reason` | `match` or `person`, and why |
+| `created_at`, `updated_at` | When it was added and last changed |
+
+| Filled field | Used for |
+|---|---|
+| `other_transaction_id` | A card bill and its bank payment, both sides of a transfer, or a refund and its purchase |
+| `account_id` | A transfer to an own account that has no statements |
+| `entry_id` | A payment for an asset, or money from a sale |
+| `due_id` | Money lent, returned, borrowed or repaid |
+
+- One payment can have several links, and so can the other side. The confirmed links of a payment never add up
+  to more than the payment.
+- A rejected link is kept, so it is not suggested again. The same two sides are linked only once.
+
+**Views**
+
+| View | Shows |
+|---|---|
+| `v_account_balances` | The balance of each account, next to the balance that the bank printed |
+| `v_holdings` | The units of each asset, with the money put in and taken out |
+| `v_dues` | What each person or loan still owes, or is owed |
 
 ## Alerts and statements
 
@@ -584,19 +703,22 @@ Date limits to start with. Check them in the data tests before using them:
 | Transfers | No confirmed transfer has only one side, apart from accounts without a source |
 | Salary | Gross pay less deductions equals net pay and the bank credit |
 | Loan | The balance equals `loan_payments` |
+| Dues | No open due is below zero, and a closed one is zero |
 | Holdings | Units equal the CDSL, NPS and Vested units on the same date |
 
 ## Order of work
 
 Each step needs its own review, a migration, synthetic tests and a check on real rows.
 
-1. **Set up.** Create the tables for categories, rules, cash, transactions and decisions.
+1. **Set up.** Create all the tables: first categories, rules, cash, transactions and decisions, then
+   accounts, assets, asset entries, dues and links.
 2. **First Lambda,** with its schedule turned off. It adds the statement rows and alerts, joins them, adds
    the cash withdrawals, matches card payments and own transfers, and applies the approved rules.
-3. **Assets.** Create `assets` and `asset_entries`, and link funds, PPF, bonds and US deposits first. EPF,
-   NPS, employer shares, metals and broker shares follow.
-4. **Income and loan:** split the salary, and link interest, dividends and the loan.
-5. **What is left:** money lent, fees and rows that are not sure.
+3. **Assets.** Link funds, PPF, bonds and US deposits first. EPF, NPS, employer shares, metals and broker
+   shares follow.
+4. **Receivables and liabilities:** money lent and borrowed, deposits and the loan.
+5. **Income and what is left:** split the salary, link interest and dividends, then fees and rows that are not
+   sure.
 6. **Balance check.** Open each account on 1 April 2025. The transactions must explain every printed
    balance.
 7. **Schedule,** after two correct months.

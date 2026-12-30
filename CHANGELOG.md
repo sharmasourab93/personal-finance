@@ -21,6 +21,8 @@ by merged pull request, newest first. Dates are merge dates.
   typed by hand. `v_cash` shows the cash in hand.
 - The plan links payments to assets with three simple tables: `assets`, `asset_entries` and
   `links`. They replace the movements and lines of the earlier plan.
+- The plan now covers receivables and liabilities, and lists the fields of the remaining
+  tables: `accounts`, `assets`, `asset_entries`, `dues` and `links`.
 
 ### Ledger plan
 
