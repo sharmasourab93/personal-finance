@@ -1,6 +1,6 @@
 # Ledger
 
-**In progress.** All the tables are written in migrations `ledger/0030` to `0043`. Nothing fills them yet.
+**In progress.** All the tables are written in migrations `ledger/0030` to `0050`. Nothing fills them yet.
 The source layer says what each statement printed. The ledger says what it
 meant, so that money moved between your own accounts is never counted as spending or income. The
 [data model](../data-model.md#planned-ledger) explains why it is needed. See
@@ -127,8 +127,9 @@ A **receivable** is money that others owe. A **liability** is money that is owed
   whatever is linked to a due, even if its category still says expense.
 - **A shared bill has two parts:** the own share is an expense, and the rest is lent.
 - **Money that is not returned stays pending,** and `v_dues` shows it as owed. It is not an expense, however
-  long it takes. Only when a person gives up on it and marks it as written off, the part of the payment
-  that is still owed becomes a miscellaneous expense.
+  long it takes. Only when a person gives up on it and marks it as written off, `v_written_off` finds
+  the part that never came back, and the breakdown counts it as a miscellaneous expense in the month it was
+  paid. An amount owed since before the ledger is not counted.
 - **A loan instalment has parts too.** Only the principal is linked to the loan.
 - **A payment is linked by its `transaction_id`.** Bank, card and cash rows all have one in `transactions`, so
   one person can have bank and cash payments together.
@@ -178,6 +179,7 @@ prices, so it is calculated in the analytics layer.
 | `decided_by` | `rule`, `match`, `person` or `automatic` |
 | `rule_id` | Foreign key to the rule that was used |
 | `reason` | Why it has this category, in words |
+| `replaced_by` | The row that took over, when an alert and its statement row were saved apart. A replaced row is kept but never counted. |
 | `note`, `updated_at` | A person's comment, and the last change |
 
 **`cash_transactions`**
@@ -196,7 +198,12 @@ prices, so it is calculated in the analytics layer.
 - A linked source row cannot be deleted. `book_keeper.reconcile` deletes rows, so it must first handle
   the link.
 - The list of all descriptions, with counts and dates, is a view.
-- Triggers write `decisions`, so a change made by hand is recorded too.
+- Triggers write `decisions`, so a change made by hand is recorded too. For a rule, every field is recorded.
+- **To join two rows later,** set `replaced_by` on the row that goes, then give its source to the row that
+  stays. Confirmed links must move first.
+- An amount cannot be lower than the confirmed links that use it. When a statement corrects an amount, the
+  job must report this and not skip it.
+- The type of a category cannot change once it is used.
 - The database does not check that the parts of a split add up. The monthly job must.
 
 ### Fields of accounts, deposits, assets, dues and links
@@ -217,6 +224,7 @@ prices, so it is calculated in the analytics layer.
 - **A fixed deposit is an investment.** Money that comes back is a redemption, and only its interest is income.
 - The bank rows do not say which deposit was closed, so the table follows the total of each bank.
 - Banks word a deposit differently. Some rows say sweep, and others only name the account that was funded.
+- A row must agree with the bank row on the bank, the direction and the amount. Cash rows are checked too.
 - While interest is unknown, the total in deposits is too low. The view marks it as not exact.
 
 **`accounts`**: one row for each own bank account and card
@@ -313,6 +321,7 @@ Its migration also adds the categories for a deposit paid and a deposit returned
 | `v_account_balances` | The balance of each account, next to the balance that the bank printed |
 | `v_fixed_deposits` | The total in deposits after each row |
 | `v_dues` | What each person or loan still owes, or is owed |
+| `v_written_off` | The part of each payment that a person has given up on |
 | `v_due_payments` | The payments behind each due, with the bank, card or cash row of each one |
 
 ## Alerts and statements

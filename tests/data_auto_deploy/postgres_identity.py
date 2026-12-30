@@ -2238,6 +2238,158 @@ class IdentityTests(unittest.TestCase):
             (april, "expense", "Food: outing", "Eating out", 40), rows
         )
         self.assertEqual({row[0] for row in rows}, {april})
+        # The friend pays 5 back. The rest is spending once it is written off.
+        self.link(ids[5], "due_id", due, 5)
+        self.admin.execute(
+            "UPDATE ledger.dues SET status = 'written off' WHERE due_id = %s",
+            (due,),
+        )
+        rows = self.admin.execute(
+            view + " AND month IS NOT NULL AND level = 'sub-category'",
+            ("FY2023-24",),
+        ).fetchall()
+        self.assertIn(
+            (april, "expense", "Food: outing", "Eating out", 40), rows
+        )
+        self.assertIn((april, "expense", "Miscellaneous", "Other", 55), rows)
+
+    def test_transactions_can_be_joined_later(self):
+        """One row replaces the other, and only one is counted."""
+        from psycopg.errors import CheckViolation, UniqueViolation
+
+        reader, day = "quality_join_bank", date(2022, 7, 5)
+        self.balance(
+            "join",
+            "bank_account",
+            "join",
+            (date(2022, 7, 1), date(2022, 7, 31), 500, 400),
+            [(day, -100, "Example")],
+            reader=reader,
+        )
+        alert = self.alert("join", reader, day, 100)
+        final = self.pay(reader, day, "debit", 100)
+        early = self.admin.execute(
+            """INSERT INTO ledger.transactions
+                   (notification_id, transaction_date, direction, amount,
+                    currency, description)
+               VALUES (%s, %s, 'debit', 100, 'INR', 'Example')
+               RETURNING transaction_id""",
+            (alert, day),
+        ).fetchone()[0]
+        choose = """UPDATE ledger.transactions
+                    SET category_id = %s, status = 'confirmed',
+                        decided_by = 'person', reason = 'Example'
+                    WHERE transaction_id = %s"""
+        for found in (early, final):
+            self.admin.execute(choose, (self.category("Milk"), found))
+        due = self.admin.execute("""INSERT INTO ledger.dues (name, kind)
+               VALUES ('Example join', 'lent') RETURNING due_id""").fetchone()[
+            0
+        ]
+        link = self.link(final, "due_id", due, 60)
+        replace_row = """UPDATE ledger.transactions SET replaced_by = %s
+                         WHERE transaction_id = %s"""
+        lower = """UPDATE ledger.transactions SET amount = %s
+                   WHERE transaction_id = %s"""
+        # Its links must move first, and they hold the amount in place.
+        for query, values in (
+            (replace_row, (early, final)),
+            (replace_row, (early, early)),
+            (lower, (59, final)),
+        ):
+            with self.subTest(values), self.assertRaises(CheckViolation):
+                self.admin.execute(query, values)
+        self.admin.execute(lower, (60, final))
+        self.admin.execute(
+            "UPDATE ledger.links SET status = 'rejected' WHERE link_id = %s",
+            (link,),
+        )
+        use_row = """UPDATE ledger.transactions
+                     SET source_record_id = (
+                         SELECT source_record_id FROM source.source_tracker
+                         WHERE institution_code = %s
+                     ) WHERE transaction_id = %s"""
+        with self.assertRaises(UniqueViolation):
+            self.admin.execute(use_row, (reader, early))
+        self.admin.execute(replace_row, (early, final))
+        self.admin.execute(use_row, (reader, early))
+        self.assertEqual(
+            self.admin.execute(
+                """SELECT transaction_id, match_state
+                   FROM ledger.v_transactions WHERE institution_code = %s""",
+                (reader,),
+            ).fetchall(),
+            [(early, "matched")],
+        )
+        # Two rows cannot replace each other, and a replaced row has no links.
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(replace_row, (final, early))
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(
+                "UPDATE ledger.links SET status = 'confirmed' WHERE link_id = %s",
+                (link,),
+            )
+
+    def test_ledger_refuses_wrong_changes(self):
+        from psycopg.errors import CheckViolation
+
+        reader, day = "quality_wrong_bank", date(2022, 8, 5)
+        self.balance(
+            "wrong",
+            "bank_account",
+            "wrong",
+            (date(2022, 8, 1), date(2022, 8, 31), 500, 400),
+            [(day, -100, "Example")],
+            reader=reader,
+        )
+        ((source,),) = self.admin.execute(
+            """SELECT source_record_id FROM source.source_tracker
+               WHERE institution_code = %s""",
+            (reader,),
+        ).fetchall()
+        deposit = """INSERT INTO ledger.fixed_deposits
+                         (institution_code, transaction_date, kind, amount,
+                          source_record_id, for_emergency)
+                     VALUES (%s, %s, %s, %s, %s, true)"""
+        for values in (
+            ("another_bank", day, "placed", 100, source),
+            (reader, day, "returned", 100, source),
+            (reader, day, "placed", 99, source),
+        ):
+            with self.subTest(values), self.assertRaises(CheckViolation):
+                self.admin.execute(deposit, values)
+        self.admin.execute(deposit, (reader, day, "placed", 100, source))
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(
+                """INSERT INTO ledger.cash_transactions
+                       (transaction_date, kind, amount, description,
+                        source_record_id)
+                   VALUES (%s, 'deposit', 100, 'Example', %s)""",
+                (day, source),
+            )
+        rule = self.admin.execute(
+            """INSERT INTO ledger.category_rules (pattern, category_id)
+               VALUES ('EXAMPLELIMIT', %s) RETURNING rule_id""",
+            (self.category("Flowers"),),
+        ).fetchone()[0]
+        for change in ("max_amount = 5", "priority = 1", "priority = 1"):
+            self.admin.execute(
+                f"UPDATE ledger.category_rules SET {change} WHERE rule_id = %s",
+                (rule,),
+            )
+        history = self.admin.execute(
+            """SELECT new_reason::jsonb -> 'max_amount',
+                      old_reason::jsonb -> 'priority',
+                      new_reason::jsonb -> 'priority'
+               FROM ledger.decisions WHERE rule_id = %s
+               ORDER BY decision_id""",
+            (rule,),
+        ).fetchall()
+        # The last update changed nothing, so it is not recorded.
+        self.assertEqual(history, [(5, 100, 100), (5, 100, 1)])
+        change = "UPDATE ledger.categories SET type = 'other' WHERE category_id = %s"
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(change, (self.category("Flowers"),))
 
     def test_book_keeper_cannot_reach_the_ledger(self):
         from psycopg.errors import InsufficientPrivilege
