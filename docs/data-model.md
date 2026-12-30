@@ -229,7 +229,7 @@ from before the records start, and splits, bonuses and demergers. These only mov
 
 These rows repeat money that is already in a slip or a bank statement, so never add them together.
 
-Migrations 0014 to 0025 are applied on `dev`. Migrations 0026 and 0027 are not applied yet.
+Migrations 0014 to 0027 are applied on `dev`.
 
 ## Rules and what enforces them
 

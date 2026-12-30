@@ -8,10 +8,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
-### Stored identity tests
+### Ledger plan
 
-- Transaction hashes, statement fingerprints and document keys are pinned to exact
-  values for every reader, so a refactor cannot change them unnoticed.
+- The ledger proposal has rules for matching, transfers, spending and missing data,
+  with proposed tables, checks and an order of work.
+- A list of data tests that close the source phase.
 
 ### Migration runner safety
 

@@ -6,7 +6,7 @@ Never add amounts, holdings, account references or the spreadsheet's address her
 
 ## Finish before the ledger
 
-Updated on 29 December 2026.
+Updated on 30 December 2026.
 
 - [ ] Redrive both dead-letter queues before their messages expire, 14 days after they
       arrived. The attachment queue also holds failed salary files. The extraction queue
@@ -24,17 +24,49 @@ Updated on 29 December 2026.
 - [ ] Add the Coin label to the one Coin report that is filed elsewhere, then load it.
       It may be older than the label's checkpoint.
 - [ ] Fix any reader that refused a real document, and add a synthetic test for it.
-- [ ] Deploy the Email Reader fix for SBI Card statements, then redrive the extraction queue.
-      Older statements repeat a button setting, and the strict PDF parser refused them.
-- [ ] Update the HDFC Bank password. The bank changed its rule from the November 2026
-      statement, so later statements fail until then. Deploy BookKeeper too. It refused a
-      month without transactions.
-- [ ] Deploy migrations 0026 and 0027, then load the loan schedule and the holding changes once.
-      See the [ledger](ledger.md).
+- [x] Deploy the Email Reader fix for SBI Card statements, and update the HDFC Bank password.
+- [x] Deploy migrations 0026 and 0027, and load the loan schedule and the holding changes.
+- [x] Deploy the BookKeeper fixes for overdrawn HDFC balances and the fourth ICICI card font.
+- [ ] Redrive the attachment queue, so that BookKeeper reads those statements again. Then link the
+      remaining loan payment. Do this before the data tests.
 - [x] Release [Vested](#vested) and compare it with the maintainer's records.
 
 Only the current and the previous financial year hold up the ledger. Older gaps, such as the
-Bank of Baroda statements of 2024, can stay.
+Bank of Baroda statements of 2024, can stay. So can months that a bank never emailed, and the
+cost of older mutual funds.
+
+### Data tests
+
+The last step of the source phase. Record only counts and reasons here, never values.
+
+**Parity: does the database hold what the documents say?**
+
+- [ ] Every stored file is completed, a duplicate, or failed for a known reason.
+- [ ] Every conflict has been reviewed by a person.
+- [ ] Bank, card, NPS and salary totals agree with a sample of real documents. Pick one from each
+      layout.
+- [ ] Hand-typed rows agree with the spreadsheet: bonds, metals, EPF, PPF, the share plan, the loan
+      and opening shares. CDSL and Vested are already verified.
+
+**Validation: do the records agree with each other?**
+
+- [ ] The closing balance of each bank statement equals the opening balance of the next.
+- [ ] Each running balance follows from the row before it.
+- [ ] Each card payment appears in both the bank and the card. A card without statements for some
+      months must also have no payments in them.
+- [ ] The net pay of each slip equals one bank credit.
+- [ ] Bond, PPF, loan and US deposit links point to the right bank rows.
+- [ ] Every query listed above has been run, and each gap is explained.
+
+**Quality: is each row usable?**
+
+- [ ] No statement or period is counted twice, and overlapping rows are listed.
+- [ ] Dates fall inside the statement period.
+- [ ] No amount is zero without a reason, and no direction is `unknown`.
+- [ ] Each account maps to one own account, including replaced cards.
+
+**The source phase is complete when** every test passes, or its difference is written down as a known
+gap. Then continue with the [ledger](ledger.md).
 
 ## Sources
 
@@ -143,7 +175,7 @@ provides.
 | NPS | Its statements | Live on `dev` |
 | EPF and PPF | Typed by hand for now, checked by salary slips and bank statements | Loaded on `dev`. Statement readers can follow. |
 | Fixed deposits | Bank statements, through the ledger | Rows are stored. The ledger is missing. |
-| Loans: principal, interest and balance | Lender schedule, loaded once | Table built, not deployed. Bank statements show only the payment. |
+| Loans: principal, interest and balance | Lender schedule, loaded once | Loaded on `dev`. Bank statements show only the payment. |
 | Physical gold and silver | Typed by hand | Loaded on `dev` |
 | Other physical assets | Typed by hand | Needs an asset register |
 | Goals, targets and assumptions | Typed by hand | Needs a small settings table |
@@ -172,7 +204,7 @@ table also report. For each asset, choose one source for units and use the other
 2. **Ledger:** link transfers, card payments, refunds and broker funding. Spending totals
    are wrong without it. See the [data model](../data-model.md#planned-ledger).
    It also covers PPF, fixed deposits, and the link from each income document to its bank credit.
-   Start from the rules that match bond interest to bank rows.
+   The [ledger plan](ledger.md#rules) has the rules.
 3. **Prices and positions.**
 4. **Views** that match the spreadsheet. Run both side by side, and stop typing into a
    section only after it agrees for several months.
