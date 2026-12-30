@@ -45,30 +45,6 @@ JOIN totals AS t USING (account_id)
 LEFT JOIN ledger.v_bank_balances AS p USING (institution_code)
 ORDER BY a.kind, a.name;
 
--- What is held of each asset. The value today needs prices, which come later.
-CREATE VIEW ledger.v_holdings AS
-SELECT a.asset_id, a.name, c.category, c.sub_category,
-       coalesce(sum(e.units), 0) AS held, a.unit, a.currency,
-       coalesce(
-           sum(e.amount) FILTER (WHERE e.kind IN ('opening', 'buy', 'deposit')),
-           0
-       ) AS money_put_in,
-       coalesce(
-           sum(e.amount) FILTER (WHERE e.kind IN ('sell', 'withdrawal')), 0
-       ) AS money_taken_out,
-       -- The two amounts are too low when this is not zero.
-       count(*) FILTER (
-           WHERE e.amount IS NULL AND e.kind IN (
-               'opening', 'buy', 'deposit', 'sell', 'withdrawal'
-           )
-       ) AS unknown_amounts,
-       max(e.entry_date) AS last_change
-FROM ledger.assets AS a
-JOIN ledger.categories AS c USING (category_id)
-LEFT JOIN ledger.asset_entries AS e USING (asset_id)
-GROUP BY a.asset_id, c.category_id
-ORDER BY c.category, c.sub_category, a.name;
-
 -- What is still owed. Only confirmed links count.
 CREATE VIEW ledger.v_dues AS
 WITH totals AS (
@@ -95,4 +71,19 @@ SELECT d.due_id, d.name, d.kind, d.status,
        t.last_payment, t.links_to_confirm
 FROM ledger.dues AS d
 JOIN totals AS t USING (due_id)
-ORDER BY d.status = 'open' DESC, d.kind, d.name;
+ORDER BY d.status = 'pending' DESC, d.kind, d.name;
+
+-- The payments behind each amount in v_dues, with the bank, card or cash row
+-- that each one came from.
+CREATE VIEW ledger.v_due_payments AS
+SELECT d.due_id, d.name, d.kind, t.transaction_date,
+       CASE WHEN t.direction = 'debit' THEN 'paid' ELSE 'received' END
+           AS payment,
+       l.amount, t.institution_code, t.statement_type, t.description,
+       l.status AS link_status, l.link_id, t.transaction_id,
+       t.source_record_id, t.notification_id, t.cash_id
+FROM ledger.links AS l
+JOIN ledger.dues AS d USING (due_id)
+JOIN ledger.v_transactions AS t USING (transaction_id)
+WHERE l.status <> 'rejected'
+ORDER BY d.name, t.transaction_date, l.link_id;

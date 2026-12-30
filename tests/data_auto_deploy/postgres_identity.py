@@ -248,10 +248,11 @@ class IdentityTests(unittest.TestCase):
                         raise RuntimeError("Legacy insert failed")
             with admin.transaction():
                 admin.execute(path.read_text(encoding="utf-8"))
-        admin.execute("CREATE SCHEMA ledger")
-        for path in sorted((SQL.parent / "ledger").glob("*.sql")):
-            with admin.transaction():
-                admin.execute(path.read_text(encoding="utf-8"))
+        for schema in ("ledger", "analytics"):
+            admin.execute(f"CREATE SCHEMA {schema}")
+            for path in sorted((SQL.parent / schema).glob("*.sql")):
+                with admin.transaction():
+                    admin.execute(path.read_text(encoding="utf-8"))
         # Checks can be deployed again after an edit, so apply them twice.
         admin.execute("CREATE SCHEMA quality")
         for path in sorted((SQL.parent / "quality").glob("*.sql")) * 2:
@@ -1793,6 +1794,18 @@ class IdentityTests(unittest.TestCase):
             (found,),
         ).fetchone()
         self.assertEqual(row, ("cash", "cash", "cash", True))
+        # Cash that was lent is linked in the same way as a bank payment.
+        due = self.admin.execute(
+            """INSERT INTO ledger.dues (name, kind)
+               VALUES ('Example cash friend', 'lent') RETURNING due_id"""
+        ).fetchone()[0]
+        self.link(found, "due_id", due, 40)
+        row = self.admin.execute(
+            """SELECT payment, amount, institution_code, cash_id
+               FROM ledger.v_due_payments WHERE due_id = %s""",
+            (due,),
+        ).fetchall()
+        self.assertEqual(row, [("paid", 40, "cash", cash)])
         seen = self.admin.execute(
             """SELECT letters, seen FROM ledger.v_descriptions
                WHERE statement_type = 'cash' ORDER BY 1"""
@@ -1864,7 +1877,7 @@ class IdentityTests(unittest.TestCase):
         rows = self.admin.execute(
             """SELECT month, spent, spent_in_alerts, paid_or_refunded,
                       purchases
-               FROM ledger.v_card_spends WHERE institution_code = %s""",
+               FROM analytics.v_card_spends WHERE institution_code = %s""",
             (card,),
         ).fetchall()
         self.assertEqual(
@@ -1902,8 +1915,8 @@ class IdentityTests(unittest.TestCase):
         )
         add = """INSERT INTO ledger.fixed_deposits
                      (institution_code, transaction_date, kind, amount,
-                      interest, source_record_id)
-                 VALUES (%s, %s, %s, %s, %s, %s)"""
+                      interest, source_record_id, for_emergency)
+                 VALUES (%s, %s, %s, %s, %s, %s, true)"""
         self.admin.execute(
             add, (reader, days[0], "placed", 2000, None, placed)
         )
@@ -1911,7 +1924,8 @@ class IdentityTests(unittest.TestCase):
             add, (reader, days[1], "returned", 1050, None, returned)
         )
         view = """SELECT kind, in_deposits, is_exact
-                  FROM ledger.v_fixed_deposits WHERE institution_code = %s"""
+                  FROM ledger.v_fixed_deposits
+                  WHERE institution_code = %s AND for_emergency"""
         self.assertEqual(
             self.admin.execute(view, (reader,)).fetchall(),
             [("placed", None, None), ("returned", None, None)],
@@ -1936,6 +1950,21 @@ class IdentityTests(unittest.TestCase):
             self.admin.execute(view, (reader,)).fetchall()[-1],
             ("returned", 1500, True),
         )
+        # Other deposits of the same bank have their own total.
+        self.admin.execute(
+            """INSERT INTO ledger.fixed_deposits
+                   (institution_code, transaction_date, kind, amount,
+                    for_emergency, interest_rate)
+               VALUES (%s, %s, 'opening', 70, false, 6.25)""",
+            (reader, days[0]),
+        )
+        totals = self.admin.execute(
+            """SELECT DISTINCT ON (for_emergency) for_emergency, in_deposits
+               FROM ledger.v_fixed_deposits WHERE institution_code = %s
+               ORDER BY for_emergency, transaction_date DESC""",
+            (reader,),
+        ).fetchall()
+        self.assertEqual(totals, [(False, 70), (True, 1500)])
         for error, values in (
             (UniqueViolation, ("opening", 1, None, None)),
             (UniqueViolation, ("placed", 2000, None, placed)),
@@ -2062,11 +2091,31 @@ class IdentityTests(unittest.TestCase):
         self.link(gold, "entry_id", bought, 150)
         self.link(gold_card, "entry_id", bought, 90)
         holding = self.admin.execute(
-            """SELECT held, money_put_in, money_taken_out, unknown_amounts
-               FROM ledger.v_holdings WHERE asset_id = %s""",
+            """SELECT held, money_put_in, money_taken_out, unknown_amounts,
+                      is_live
+               FROM analytics.v_holdings WHERE asset_id = %s""",
             (held,),
         ).fetchone()
-        self.assertEqual(holding, (6, 240, 110, 1))
+        self.assertEqual(holding, (6, 240, 110, 1, True))
+        listed = self.admin.execute("""SELECT kind, units, price, payment_found
+               FROM analytics.v_investment_transactions
+               WHERE name = 'Example gold'""").fetchall()
+        self.assertEqual(
+            listed,
+            [
+                ("sell", -2, 55, False),
+                ("opening", 3, None, False),
+                ("buy", 5, 48, True),
+            ],
+        )
+        self.admin.execute(
+            entry, (held, days[5], "sell", -6, None, "payment", None, None)
+        )
+        live = self.admin.execute(
+            "SELECT is_live FROM analytics.v_holdings WHERE asset_id = %s",
+            (held,),
+        ).fetchone()
+        self.assertEqual(live, (False,))
 
         due = """INSERT INTO ledger.dues
                      (name, kind, opening_balance, opening_date)
@@ -2089,13 +2138,25 @@ class IdentityTests(unittest.TestCase):
             self.admin.execute(confirm, (60, repaid))
         self.admin.execute(confirm, (50, repaid))
         self.link(back, "due_id", friend, 40, "suggested")
-        view = """SELECT name, owed_to_me, owed_by_me, links_to_confirm
+        view = """SELECT name, owed_to_me, owed_by_me, links_to_confirm, status
                   FROM ledger.v_dues ORDER BY name"""
         self.assertEqual(
             self.admin.execute(view).fetchall(),
             [
-                ("Example friend", 100, None, 1),
-                ("Example lender", None, 450, 0),
+                ("Example friend", 100, None, 1, "pending"),
+                ("Example lender", None, 450, 0, "pending"),
+            ],
+        )
+        payments = self.admin.execute(
+            """SELECT payment, amount, institution_code, link_status,
+                      transaction_id, source_record_id IS NOT NULL
+               FROM ledger.v_due_payments WHERE name = 'Example friend'"""
+        ).fetchall()
+        self.assertEqual(
+            payments,
+            [
+                ("paid", 100, bank, "confirmed", lent, True),
+                ("received", 40, bank, "suggested", back, True),
             ],
         )
         self.admin.execute("UPDATE ledger.links SET status = 'confirmed'")
@@ -2105,6 +2166,78 @@ class IdentityTests(unittest.TestCase):
             (friend,),
         )
         self.assertEqual(self.admin.execute(view).fetchall()[0][1], 0)
+
+    def test_breakdown(self):
+        """Each level adds up, and lent money is never spending."""
+        reader = "quality_breakdown_bank"
+        march, april = date(2023, 3, 31), date(2023, 4, 1)
+        self.balance(
+            "breakdown",
+            "bank_account",
+            "breakdown",
+            (date(2023, 3, 1), date(2023, 4, 30), 1000, 1035),
+            [
+                (march, -10, "Example"),
+                (april, -20, "Example"),
+                (april, -30, "Example"),
+                (april, -100, "Example shared bill"),
+                (april, 5, "Example refund"),
+                (april, 190, "Example"),
+            ],
+            reader=reader,
+        )
+        choose = """UPDATE ledger.transactions
+                    SET category_id = %s, status = 'confirmed',
+                        decided_by = 'person', reason = 'Example'
+                    WHERE transaction_id = %s"""
+        ids = {}
+        for day, way, amount, name, kind in (
+            (march, "debit", 10, "Milk", "expense"),
+            (april, "debit", 20, "Milk", "expense"),
+            (april, "debit", 30, "Rent", "expense"),
+            (april, "debit", 100, "Eating out", "expense"),
+            (april, "credit", 5, "Purchase refund", "refund"),
+        ):
+            ids[amount] = self.pay(reader, day, way, amount)
+            self.admin.execute(
+                choose, (self.category(name, kind), ids[amount])
+            )
+        self.pay(reader, april, "credit", 190)
+        due = self.admin.execute(
+            """INSERT INTO ledger.dues (name, kind)
+               VALUES ('Example dinner', 'lent') RETURNING due_id"""
+        ).fetchone()[0]
+        self.link(ids[100], "due_id", due, 60)
+        view = """SELECT month, type, category, sub_category, amount
+                  FROM analytics.v_breakdown
+                  WHERE financial_year = %s AND type IN
+                        ('expense', 'refund', 'not decided')"""
+        self.assertEqual(
+            self.admin.execute(
+                view + " AND month IS NULL", ("FY2022-23",)
+            ).fetchall(),
+            [
+                (None, "expense", None, None, 10),
+                (None, "expense", "Food: essential", None, 10),
+                (None, "expense", "Food: essential", "Milk", 10),
+            ],
+        )
+        rows = self.admin.execute(
+            view + " AND month IS NOT NULL", ("FY2023-24",)
+        ).fetchall()
+        self.assertEqual(
+            [row[1:] for row in rows if row[2] is None],
+            [
+                ("expense", None, None, 90),
+                ("not decided", None, None, -190),
+                ("refund", None, None, 5),
+            ],
+        )
+        # The own share of the shared bill stays, and the lent part does not.
+        self.assertIn(
+            (april, "expense", "Food: outing", "Eating out", 40), rows
+        )
+        self.assertEqual({row[0] for row in rows}, {april})
 
     def test_book_keeper_cannot_reach_the_ledger(self):
         from psycopg.errors import InsufficientPrivilege

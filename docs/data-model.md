@@ -10,7 +10,7 @@ This document covers what is stored, and what stops it from being wrong.
 |---|---|---|
 | **Source** | What each statement says, unchanged | Deployed |
 | **Ledger** | What the transactions mean, with transfers matched | Tables written. Nothing fills them yet. |
-| **Analytics** | Summaries for reporting | Planned |
+| **Analytics** | Summaries for reporting | First views written. Most need the ledger to be filled. |
 
 Source rows are kept as evidence. Categories and corrections belong in later
 layers, so a mistake there never changes the original record.
@@ -325,8 +325,8 @@ Migrations `ledger/0030` to `0043` create the tables. Nothing fills `transaction
 | `assets`, `asset_entries` | What is owned, and each time that it goes up or down |
 | `dues` | Each person or loan that owes money or is owed money |
 | `links` | Which payment belongs to which card bill, transfer, asset or due |
-| `v_bank_balances`, `v_card_spends` | The last printed balance of each bank, and the monthly spending on each card. They read only `source`, so they work already. |
-| `v_account_balances`, `v_fixed_deposits`, `v_holdings`, `v_dues` | The balance of each account, the total in deposits, the assets held and what is still owed |
+| `v_bank_balances` | The last printed balance of each bank. It reads only `source`. |
+| `v_account_balances`, `v_fixed_deposits`, `v_dues`, `v_due_payments` | The balance of each account, the total in deposits, what is still owed and the payments behind it |
 | `v_transactions` | One readable line for each transaction. Start here. |
 | `v_cash` | The cash in hand after each row of `cash_transactions` |
 | `v_descriptions` | Every description, with how often it was seen |
@@ -343,6 +343,18 @@ Migrations `ledger/0030` to `0043` create the tables. Nothing fills `transaction
 
 The ledger points to the `source` rows and never changes them. A linked row cannot be deleted.
 BookKeeper has no access to this schema.
+
+## Analytics views
+
+A view stays in `ledger` when the ledger needs it to match, check or decide. A view that is only for reading
+is in `analytics`. The ledger never reads from `analytics`.
+
+| View | Shows |
+|---|---|
+| `v_card_spends` | The monthly spending on each card. It reads only `source`. |
+| `v_investment_transactions` | Every purchase, sale and other change of an asset |
+| `v_holdings` | The units of each asset, with the ones still held first |
+| `v_breakdown` | Money by financial year, month, type, category and sub-category |
 
 ## Planned: ledger
 

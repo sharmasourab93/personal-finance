@@ -13,6 +13,12 @@ CREATE TABLE ledger.assets (
     -- EPF, PPF, broker cash and US cash are counted in money.
     unit text NOT NULL CHECK (unit IN ('units', 'grams', 'money')),
     currency text NOT NULL DEFAULT 'INR' CHECK (currency ~ '^[A-Z]{3}$'),
+    -- Why it is held, such as growth or short term savings.
+    purpose text,
+    -- The code that a price source uses, for later.
+    price_code text,
+    -- Percent a year.
+    expense_ratio numeric CHECK (expense_ratio BETWEEN 0 AND 100),
     -- A sold asset is kept.
     is_active boolean NOT NULL DEFAULT true,
     note text
@@ -56,8 +62,14 @@ CREATE TABLE ledger.asset_entries (
     units numeric NOT NULL CHECK (
         units > '-Infinity'::numeric AND units < 'Infinity'::numeric
     ),
-    -- What was paid or received. Empty means unknown, not zero.
+    -- What was paid or received, in the currency of the asset and without
+    -- charges. Empty means unknown, not zero.
     amount numeric CHECK (amount >= 0 AND amount < 'Infinity'::numeric),
+    -- Stamp duty, brokerage and other costs. Empty means unknown.
+    charges numeric CHECK (charges >= 0 AND charges < 'Infinity'::numeric),
+    -- Rupees for one unit of a foreign currency.
+    exchange_rate numeric
+        CHECK (exchange_rate > 0 AND exchange_rate < 'Infinity'::numeric),
     -- Only a payment needs a link to a transaction.
     paid_from text NOT NULL CHECK (paid_from IN (
         'payment', 'salary', 'employer', 'invested cash', 'nothing'

@@ -123,11 +123,15 @@ A **receivable** is money that others owe. A **liability** is money that is owed
 | Card bill | `accounts`: purchases and fees, less payments and refunds. A card has no row in `dues`. |
 
 - **The balance is never typed.** Only the amount owed at the start is. Linked payments change it.
-- Lending and getting money back are transfers. They are not spending or income.
+- Lending and getting money back are transfers. They are not spending or income. `analytics.v_breakdown` leaves out
+  whatever is linked to a due, even if its category still says expense.
 - **A shared bill has two parts:** the own share is an expense, and the rest is lent.
-- **Money that is not returned** becomes an expense only when a person writes it off. The part of the payment
-  that is still owed then gets that category.
+- **Money that is not returned stays pending,** and `v_dues` shows it as owed. It is not an expense, however
+  long it takes. Only when a person gives up on it and marks it as written off, the part of the payment
+  that is still owed becomes a miscellaneous expense.
 - **A loan instalment has parts too.** Only the principal is linked to the loan.
+- **A payment is linked by its `transaction_id`.** Bank, card and cash rows all have one in `transactions`, so
+  one person can have bank and cash payments together.
 - The bank shows only a name, so a person marks the first payment as lent. Later links are suggested, and a
   person confirms them.
 
@@ -204,12 +208,15 @@ prices, so it is calculated in the analytics layer.
 | `fd_entry_id` | Primary key |
 | `institution_code`, `transaction_date`, `amount` | The bank, the day and the amount |
 | `kind` | `opening`, typed once for each bank, `placed` or `returned` |
+| `for_emergency` | Whether the money is set aside for emergencies. Each bank has one total for each. |
+| `interest_rate` | Percent a year, when it is known |
 | `interest` | The part of a returned amount that is income. Typed by hand. Empty means unknown. |
 | `source_record_id`, `notification_id` | The bank row or alert. Empty only for `opening`. |
 | `note` | A person's comment |
 
 - **A fixed deposit is an investment.** Money that comes back is a redemption, and only its interest is income.
 - The bank rows do not say which deposit was closed, so the table follows the total of each bank.
+- Banks word a deposit differently. Some rows say sweep, and others only name the account that was funded.
 - While interest is unknown, the total in deposits is too low. The view marks it as not exact.
 
 **`accounts`**: one row for each own bank account and card
@@ -235,6 +242,9 @@ One `institution_code` is one account today. Card numbers that share a statement
 | `identifiers` | How the sources name it: ISIN, symbol, fund name or bond code. A name belongs to one asset only. |
 | `unit` | `units`, `grams` or `money`. EPF, PPF, broker cash and US cash are counted in money. |
 | `currency` | Rupees or dollars |
+| `purpose` | Why it is held, such as growth or short term savings |
+| `price_code` | The code that a price source uses |
+| `expense_ratio` | Percent a year |
 | `is_active`, `note` | A sold asset is kept |
 
 Gold of a different purity is a different asset. Fixed deposits are in their own table. Futures and options are not assets. Their result is trading
@@ -249,7 +259,9 @@ income.
 | `entry_date` | The date in the source |
 | `kind` | `opening`, `buy`, `sell`, `deposit`, `withdrawal`, `interest`, `charge` or `change`, such as a split |
 | `units` | Above zero when the asset goes up, below zero when it goes down |
-| `amount` | What was paid or received. Empty when it is unknown, such as for inherited gold. |
+| `amount` | What was paid or received, in the currency of the asset. Empty when it is unknown, such as for inherited gold. |
+| `charges` | Stamp duty, brokerage and other costs, apart from the amount |
+| `exchange_rate` | Rupees for one unit of a foreign currency |
 | `paid_from` | `payment`, `salary`, `employer`, `invested cash` or `nothing`. Only `payment` needs a link. |
 | `source_table`, `source_key`, `part_no` | The source row. Unique together, so nothing is added twice. Empty when it was typed by hand. |
 | `note` | A person's comment |
@@ -265,10 +277,10 @@ that each source row still exists.
 | `name` | A short name. Unique. |
 | `kind` | `lent`, `deposit paid`, `borrowed` or `loan`. The first two are receivables. |
 | `opening_balance`, `opening_date` | What was owed at the start. Zero for a new one. |
-| `status` | `open`, `closed` or `written off` |
+| `status` | `pending`, `closed` or `written off` |
 | `note` | A person's comment |
 
-Its migration also adds the categories for a deposit paid, a deposit returned and money that was not returned.
+Its migration also adds the categories for a deposit paid and a deposit returned.
 
 **`links`**: joins a payment to what it was for
 
@@ -298,11 +310,10 @@ Its migration also adds the categories for a deposit paid, a deposit returned an
 | View | Shows |
 |---|---|
 | `v_bank_balances` | The balance that each bank printed last. Needs only the source rows. |
-| `v_card_spends` | What was spent on each card in each month, with alerts apart. Needs only the source rows. |
 | `v_account_balances` | The balance of each account, next to the balance that the bank printed |
 | `v_fixed_deposits` | The total in deposits after each row |
-| `v_holdings` | The units of each asset, with the money put in and taken out |
 | `v_dues` | What each person or loan still owes, or is owed |
+| `v_due_payments` | The payments behind each due, with the bank, card or cash row of each one |
 
 ## Alerts and statements
 
@@ -719,7 +730,7 @@ Date limits to start with. Check them in the data tests before using them:
 | Transfers | No confirmed transfer has only one side, apart from accounts without a source |
 | Salary | Gross pay less deductions equals net pay and the bank credit |
 | Loan | The balance equals `loan_payments` |
-| Dues | No open due is below zero, and a closed one is zero |
+| Dues | No pending due is below zero, and a closed one is zero |
 | Holdings | Units equal the CDSL, NPS and Vested units on the same date |
 
 ## Order of work
@@ -741,8 +752,24 @@ Each step needs its own review, a migration, synthetic tests and a check on real
 
 Spending can be compared with the spreadsheet after step 2. It is final only after step 6.
 
-The analytics layer comes after the ledger. It shows each month by type, category, sub-category and
-transaction, which can be opened and closed like the expense sheet, and then a dashboard.
+### Compared with the spreadsheet
+
+The ledger decides what each transaction means and what it is linked to. The views that look like the sheets
+belong to the `analytics` schema and only read. The first ones are written, and the rest follow the ledger.
+
+| Sheet | View | Still needed |
+|---|---|---|
+| Asset info | `analytics.v_holdings` | The Lambda, the older orders and the opening positions. Prices come later. |
+| Investment transactions | `analytics.v_investment_transactions` | The Lambda, and the older orders that only the sheet has |
+| Metals and metal items | `source.metal_purchases`, `source.v_metal_items` | Nothing |
+| Employer shares | `source.share_plan_transactions` | Nothing |
+| Retirement | `source.retirement_transactions` and the NPS views | Nothing |
+| Fixed deposits | `ledger.v_fixed_deposits` | The Lambda, the opening amount and the interest |
+| Loan | `source.v_loan_payments` | Nothing |
+| Receivables and liabilities | `ledger.v_dues`, `ledger.v_due_payments` | The Lambda, and the names |
+| Expenses by year and month | `analytics.v_breakdown` | The Lambda and the approved rules |
+
+The dashboard, prices and planned amounts for later months come after the ledger, in the analytics layer.
 
 The ledger is ready when every check passes for the period, and one month agrees with the
 maintainer's spreadsheet or each difference is explained.

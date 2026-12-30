@@ -10,14 +10,13 @@ CREATE TABLE ledger.dues (
     opening_balance numeric NOT NULL DEFAULT 0
         CHECK (opening_balance >= 0 AND opening_balance < 'Infinity'::numeric),
     opening_date date,
-    status text NOT NULL DEFAULT 'open'
-        CHECK (status IN ('open', 'closed', 'written off')),
+    -- Pending until everything is paid back. Pending money is not an expense.
+    status text NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'closed', 'written off')),
     note text,
     CHECK (opening_balance = 0 OR opening_date IS NOT NULL)
 );
 
 INSERT INTO ledger.categories (type, category, sub_category) VALUES
     ('transfer', 'Deposit with others', 'Paid'),
-    ('transfer', 'Deposit with others', 'Returned'),
-    -- Used only when a person writes off what is still owed.
-    ('expense', 'Miscellaneous', 'Money not returned');
+    ('transfer', 'Deposit with others', 'Returned');
