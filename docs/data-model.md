@@ -231,6 +231,34 @@ These rows repeat money that is already in a slip or a bank statement, so never 
 
 Migrations 0014 to 0027 are applied on `dev`.
 
+## Source checks
+
+The `quality` schema checks the source tables from 1 April 2025. It never changes them. See the
+[checks](../personal_finance/data-auto-deploy/sql/quality/0001_source_checks.sql).
+
+| Object | Use |
+|---|---|
+| `v_source_checks` | One line for each check and account, without amounts. Start here. |
+| `v_findings` | Every item behind those lines, with private values |
+| `v_statements` | The printed balances of each bank and card statement |
+| `card_limits` | Credit limits, typed by hand because no reader stores them |
+| `accepted_findings` | Findings that a person explained |
+
+| Status | Meaning |
+|---|---|
+| `OK` | Nothing to do |
+| `LOOK` | Something does not agree. `look_at` lists the dates. |
+| `WAITING` | The bank statement for that date is not stored yet |
+| `NOT CHECKED` | A figure is missing, such as a limit that was not typed |
+| `INFO` | Nothing to compare, such as a refund |
+
+**What they cannot see:**
+
+- An account that was never loaded.
+- ICICI card balances, which are not stored. Those cards show `NOT CHECKED`.
+- A card payment with unknown wording. It appears under `other card credits`.
+- A credit limit that is shared by two cards.
+
 ## Rules and what enforces them
 
 | Rule | Enforced by |

@@ -5,6 +5,12 @@ on:
     branches: [dev, qa, main]
     paths:
       - "personal_finance/data-auto-deploy/sql/**/*.sql"
+  # A pull request deploys only the quality checks, which cannot change source
+  # data. Every other migration still waits for the merge.
+  pull_request:
+    branches: [dev]
+    paths:
+      - "personal_finance/data-auto-deploy/sql/quality/*.sql"
   workflow_dispatch:
     inputs:
       files:
@@ -22,6 +28,8 @@ concurrency:
 
 jobs:
   deploy:
+    # A pull request from a fork has no access to the secrets.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
@@ -51,6 +59,10 @@ jobs:
               exit 1
             fi
             printf '%s\0' "${files[@]}" > "$selection"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # The checkout is a merge commit. Its first parent is dev.
+            python3 .github/scripts/select-schema-files.py \
+              "$(git rev-parse HEAD^1)" HEAD quality/ > "$selection"
           else
             python3 .github/scripts/select-schema-files.py \
               "$BEFORE_SHA" "$GITHUB_SHA" > "$selection"

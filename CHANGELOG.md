@@ -8,6 +8,13 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Source checks
+
+- A `quality` schema with checks on the source tables: balances that continue between
+  statements, missing months, card payments and salary in the bank, and card limits.
+- A pull request to `dev` deploys these checks. Files that did not change are skipped, and
+  edited ones are applied again. Other migrations still deploy only after a merge.
+
 ### Ledger plan
 
 - The ledger proposal has rules for matching, transfers, spending and missing data,

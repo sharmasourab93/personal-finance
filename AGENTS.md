@@ -17,8 +17,10 @@ and documentation disagree, trust the code and report the mismatch.
   `book_keeper.recover`, `book_keeper.reconcile` or `aurora-tunnel.py`.
 - **Do not commit, push or merge unless asked.** A push to `dev`, `qa` or
   `main` that changes `personal_finance/data-auto-deploy/sql/**/*.sql` runs
-  migrations on a live database.
-- **Never edit an applied migration.** Add a new numbered file.
+  migrations on a live database. A pull request to `dev` that changes
+  `sql/quality/*.sql` also deploys those files.
+- **Never edit an applied migration.** Add a new numbered file. Only
+  `sql/quality/` can be edited, because it holds checks and is applied again.
 - **Use `Decimal` for money.** The float conversion in
   `FinancialTransaction.to_dict` is for the API payload only. Database writes
   use `serialization.py`, which keeps exact values.
