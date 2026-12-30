@@ -6,12 +6,35 @@ Pension System (NPS) transaction statements that Protean sends by email. See
 
 ## Scope
 
-Read only the statement PDFs under the Gmail label `IT/Retirals/NPS`. The same label holds
+For email, read only the statement PDFs under the Gmail label `IT/Retirals/NPS`. The same label holds
 contribution alerts, which have no PDF. They are left out.
 
-The reader accepts all 25 statements that were emailed: two annual and 23 monthly. They
+The reader accepts all 25 statements that were emailed, two annual and 23 monthly. They
 cover April 2023 to February 2026, and November 2026. They were also saved to a local
 database, where a second copy of each was marked as a duplicate.
+
+### Manual year-to-date export
+
+The local reader also accepts a four-page Tier I portal export starting on
+1 April and ending before the financial year closes. It checks all three
+scheme tables, receipts, charges, closing units and the investment summary.
+It preserves the printed end date. A partial final month stays open.
+Each export establishes coverage only for its own tier.
+
+The two-page Tier II portal layout supports a complete POP to DIRECT switch
+with two fees and no contribution or redemption. The reader checks each
+scheme at its printed NAV, reconciles opening and closing units, and requires
+equal and opposite cash amounts on the same date for the same switch.
+Migration `0029` adds the two signed movement kinds. The separate Tier II
+year-to-date identity includes a tier marker so it can share dates with
+Tier I. Existing document keys are unchanged.
+
+Migrations `0028` and `0029` are applied on dev. For a reviewed import, keep the original
+in versioned private storage outside the active notification filter and use
+the BookKeeper writer with that version. Compare overlapping movements and
+units before committing. Treat a conflicting revision as a manual review.
+The local reader change still needs a separate Lambda release before using
+the new layout in automated ingestion.
 
 ## What a statement contains
 
@@ -69,9 +92,10 @@ All of these held in the 25 statements. The reader refuses a statement if one fa
 | Amount equals units times NAV | Rounding of one paisa |
 | Scheme value equals units times NAV | Rounding of one paisa |
 
-Contributions, voluntary contributions and quarterly charges are known movements. No sample
-contains a withdrawal, a switch or a correction. The reader refuses them until a real one
-is reviewed. It also refuses a period that is not a calendar month or a financial year.
+The email layouts support contributions, voluntary contributions and quarterly charges.
+They require a calendar month or a full financial year. Only the separate Tier II
+portal layout accepts the switch described above. Other switches, withdrawals
+and corrections still require review.
 
 The closing units of each month also equal the opening units of the next. The reader sees one
 file at a time, so the [review queries](../../personal_finance/data-auto-deploy/review/pension_coverage.sql)
@@ -86,8 +110,8 @@ because it needs an ISIN.
 | Column | Notes |
 |---|---|
 | `statement_uuid`, `source_row_locator` | Primary key, as in the other source tables |
-| `kind` | `receipt`, `allotment`, `charge` or `holding` |
-| `frequency` | `monthly` or `annual`, the type of statement that printed the row |
+| `kind` | `receipt`, `allotment`, `charge`, `switch_out`, `switch_in` or `holding` |
+| `frequency` | `monthly`, `annual` or `ytd`, the type of statement that printed the row |
 | `tier` | 1 or 2 |
 | `scheme`, `scheme_name` | Letter and printed name. Empty for a receipt. |
 | `as_of` | Date of the movement or holding |
@@ -113,8 +137,10 @@ An annual statement repeats the rows of its months exactly. Both are stored in f
 and `frequency` tells them apart. The annual statement confirms the monthly ones: a review
 query lists every row that only one of them printed.
 
-The view `source.v_pension_movements` counts each movement once. It uses the monthly rows,
-and the annual rows only for months of a tier without a monthly statement.
+The view `source.v_pension_movements` selects one source per account, tier and
+month. Monthly statements take priority, followed by the full financial year,
+then the latest year-to-date export. Printed holdings establish coverage even
+in a month without movements. Never sum the overlapping raw documents.
 
 ## Gaps
 
@@ -122,7 +148,9 @@ and the annual rows only for months of a tier without a monthly statement.
 - The first annual statement starts with units from earlier years. Older annual statements
   are needed for their dates and cost.
 
-Both need files from the Protean portal, so the
+The manual exports on dev cover both tiers from April through 30 December 2026.
+Earlier gaps need
+files from the Protean portal, so the
 [private upload](next-sources.md#private-upload) should follow this source. An annual
 statement for each missing year is enough, plus monthly ones for the current year.
 

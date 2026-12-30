@@ -79,11 +79,11 @@ class PensionEntry:
     * ``receipt``: a contribution, before it is split between schemes.
     * ``allotment``: the units that one scheme gave for a receipt.
     * ``charge``: units that one scheme sold for a fee, with negative values.
+    * ``switch_out``, ``switch_in``: paired scheme transfers at their own NAVs.
     * ``holding``: the units and value of one scheme on the last day.
 
     ``scheme`` is the asset class letter. The printed name can change.
-    ``frequency`` is ``monthly`` or ``annual``, from the statement. An annual
-    statement repeats the rows of its months.
+    ``frequency`` is ``monthly``, ``annual`` or ``ytd``. Periods can overlap.
     """
 
     kind: str

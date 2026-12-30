@@ -17,9 +17,18 @@ by merged pull request, newest first. Dates are merge dates.
   table heading split over two lines are also accepted. Totals must still match.
 - Earned reward points can be negative when refunds take points back.
 
+### NPS portal statements
+
+- Added Tier II portal import for a POP to DIRECT scheme switch. Migration
+  0029 preserves both legs separately from charges and contributions.
+- Added a reader for Tier I year-to-date portal exports and migration 0028.
+  Monthly, full-year and overlapping portal statements can coexist without
+  repeating movements. Coverage checks now distinguish pension tiers.
+
 ### Source checks
 
-- Added a manual current-year quality query.
+- Added a manual current-year quality query and a proposal for checking each load.
+  Automated checks and alerts are planned for later deployment.
 - A `quality` schema with checks on the source tables: balances that continue between
   statements, missing months, card payments and salary in the bank, and card limits.
 - The checks no longer warn about a salary that moves on to another bank, one bank

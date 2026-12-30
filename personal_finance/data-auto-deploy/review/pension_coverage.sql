@@ -19,24 +19,26 @@ JOIN source.bookkeeper_tracker AS b USING (statement_uuid)
 WHERE b.status = 'COMPLETED'
 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
 
--- Months between the first and the last statement that no statement covers.
+-- Missing months by tier. A portal export may cover only one tier.
 WITH periods AS (
-    SELECT statement_metadata ->> 'account_group' AS account_group,
-           statement_period_start AS first_day, statement_period_end AS last_day
-    FROM source.bookkeeper_tracker
-    WHERE status = 'COMPLETED' AND statement_type = 'pension_statement'
+    SELECT DISTINCT b.statement_metadata ->> 'account_group' AS account_group,
+           p.tier, b.statement_period_start AS first_day, b.statement_period_end AS last_day
+    FROM source.bookkeeper_tracker AS b
+    JOIN source.pension_source_tracker AS p USING (statement_uuid)
+    WHERE b.status = 'COMPLETED' AND p.kind = 'holding'
 ), months AS (
-    SELECT account_group,
+    SELECT account_group, tier,
            generate_series(min(first_day)::timestamp, max(last_day)::timestamp,
                            interval '1 month')::date AS first_day
-    FROM periods GROUP BY account_group
+    FROM periods GROUP BY account_group, tier
 )
-SELECT m.first_day AS missing_month
+SELECT m.first_day AS missing_month, m.tier
 FROM months AS m
-WHERE NOT EXISTS (
+WHERE m.first_day < date_trunc('month', CURRENT_DATE::timestamp) AND NOT EXISTS (
     SELECT 1 FROM periods AS p
-    WHERE p.account_group = m.account_group
-      AND m.first_day BETWEEN p.first_day AND p.last_day
+    WHERE p.account_group = m.account_group AND p.tier = m.tier
+      AND p.first_day <= m.first_day
+      AND p.last_day >= (m.first_day + interval '1 month')::date - 1
 )
 ORDER BY missing_month;
 
@@ -67,7 +69,8 @@ JOIN closings AS c
 WHERE c.units <> o.units
 ORDER BY o.first_day, o.tier, o.scheme;
 
--- Check the monthly statements against the annual one. Each row counts entries
+-- Compare monthly statements with annual and year-to-date exports.
+-- Each row counts entries
 -- that only one of the two printed, for months that both cover. Expect no rows.
 WITH statements AS (
     SELECT statement_uuid, statement_metadata ->> 'account_group' AS account_group,
@@ -76,28 +79,34 @@ WITH statements AS (
     FROM source.bookkeeper_tracker
     WHERE status = 'COMPLETED' AND statement_type = 'pension_statement'
 ), pairs AS (
-    SELECT m.statement_uuid AS monthly_uuid, a.statement_uuid AS annual_uuid,
+    SELECT DISTINCT m.statement_uuid AS monthly_uuid, a.statement_uuid AS annual_uuid,
+           h.tier AS covered_tier,
            m.first_day, m.last_day
     FROM statements AS m
     JOIN statements AS a
-      ON a.account_group = m.account_group AND a.frequency = 'annual'
+      ON a.account_group = m.account_group AND a.frequency IN ('annual', 'ytd')
      AND m.first_day >= a.first_day AND m.last_day <= a.last_day
+    JOIN source.pension_source_tracker AS h
+      ON h.statement_uuid = a.statement_uuid AND h.kind = 'holding'
+    JOIN source.pension_source_tracker AS mh
+      ON mh.statement_uuid = m.statement_uuid AND mh.kind = 'holding' AND mh.tier = h.tier
     WHERE m.frequency = 'monthly'
 ), entries AS (
-    SELECT x.monthly_uuid, x.first_day, p.frequency, p.tier, p.kind, p.scheme, p.as_of,
+    SELECT x.monthly_uuid, x.annual_uuid, x.first_day, p.frequency, p.tier, p.kind, p.scheme, p.as_of,
            regexp_replace(p.description, '\s', '', 'g') AS description,
            p.employee_amount, p.employer_amount, p.amount, p.nav, p.units,
            count(*) AS copies
     FROM pairs AS x
     JOIN source.pension_source_tracker AS p
       ON p.statement_uuid IN (x.monthly_uuid, x.annual_uuid)
+     AND p.tier = x.covered_tier
      AND p.kind <> 'holding' AND p.as_of BETWEEN x.first_day AND x.last_day
-    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
 ), printed AS (
     SELECT first_day, tier, kind, min(frequency) AS only_in,
            count(*) AS sides, min(copies) AS fewest, max(copies) AS most
     FROM entries
-    GROUP BY monthly_uuid, first_day, tier, kind, scheme, as_of, description,
+    GROUP BY monthly_uuid, annual_uuid, first_day, tier, kind, scheme, as_of, description,
              employee_amount, employer_amount, amount, nav, units
 )
 SELECT first_day AS month, tier, kind,
