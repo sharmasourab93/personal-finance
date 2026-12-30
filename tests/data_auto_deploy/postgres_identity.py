@@ -248,6 +248,10 @@ class IdentityTests(unittest.TestCase):
                         raise RuntimeError("Legacy insert failed")
             with admin.transaction():
                 admin.execute(path.read_text(encoding="utf-8"))
+        admin.execute("CREATE SCHEMA ledger")
+        for path in sorted((SQL.parent / "ledger").glob("*.sql")):
+            with admin.transaction():
+                admin.execute(path.read_text(encoding="utf-8"))
         # Checks can be deployed again after an edit, so apply them twice.
         admin.execute("CREATE SCHEMA quality")
         for path in sorted((SQL.parent / "quality").glob("*.sql")) * 2:
@@ -1522,6 +1526,285 @@ class IdentityTests(unittest.TestCase):
                                     'card within its limit')""").fetchall()
         self.assertEqual(len(rows), 3)
         self.assertEqual({status for _, status in rows}, {"NOT CHECKED"})
+
+    def category(self, name):
+        """Return the ID of the only sub-category with this name."""
+        ((found,),) = self.admin.execute(
+            "SELECT category_id FROM ledger.categories WHERE sub_category = %s",
+            (name,),
+        ).fetchall()
+        return found
+
+    def alert(self, name, reader, day, amount):
+        """Save one alert as a finished document, and return its ID."""
+        claim = self.writer.claim_statement(revision("alert-" + name))
+        return self.admin.execute(
+            """INSERT INTO source.transaction_notifications
+                   (document_id, message_key, schema_version, provider,
+                    message_id, thread_id, selected_label, received_at,
+                    processed_at, transaction_date, description, direction,
+                    amount, currency, institution_code, statement_type)
+               VALUES (%s, %s, 3, 'example', %s, 'thread', 'label', now(),
+                       now(), %s, 'EXAMPLE SHOP', 'debit', %s, 'INR', %s,
+                       'credit_card')
+               RETURNING notification_id""",
+            (
+                claim.statement_uuid,
+                sha256(name.encode()).hexdigest(),
+                name,
+                day,
+                amount,
+                reader,
+            ),
+        ).fetchone()[0]
+
+    def test_ledger_categories_and_rules(self):
+        """Refuse unusable patterns, and keep the history of a rule."""
+        from psycopg.errors import (
+            CheckViolation,
+            InvalidRegularExpression,
+            UniqueViolation,
+        )
+
+        types = self.admin.execute(
+            "SELECT DISTINCT type FROM ledger.categories ORDER BY 1"
+        ).fetchall()
+        self.assertEqual(len(types), 11)
+        ration = self.category("Ration")
+        add = """INSERT INTO ledger.category_rules
+                     (pattern, direction, min_amount, max_amount, category_id)
+                 VALUES (%s, 'debit', %s, %s, %s) RETURNING rule_id"""
+        for error, values in (
+            (CheckViolation, ("", None, None, ration)),
+            (CheckViolation, ("SHOP|", None, None, ration)),
+            (CheckViolation, ("EXAMPLE SHOP", None, None, ration)),
+            (CheckViolation, ("shop", None, None, ration)),
+            (CheckViolation, ("SHOP", 10, 5, ration)),
+            (InvalidRegularExpression, ("SHOP(", None, None, ration)),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(add, values)
+        values = ("EXAMPLERULE", None, None, ration)
+        rule = self.admin.execute(add, values).fetchone()[0]
+        with self.assertRaises(UniqueViolation):
+            self.admin.execute(add, values)
+        self.admin.execute(
+            "UPDATE ledger.category_rules SET state = 'approved'"
+            " WHERE rule_id = %s",
+            (rule,),
+        )
+        history = self.admin.execute(
+            """SELECT old_status, new_status, new_category_id
+               FROM ledger.decisions WHERE rule_id = %s""",
+            (rule,),
+        ).fetchall()
+        self.assertEqual(history, [("suggested", "approved", ration)])
+
+    def test_ledger_transactions(self):
+        """An alert waits, then shares its row with the statement."""
+        from psycopg.errors import (
+            CheckViolation,
+            ForeignKeyViolation,
+            UniqueViolation,
+        )
+
+        reader = "quality_ledger_card"
+        self.balance(
+            "ledger-card",
+            "credit_card",
+            "ledger-card",
+            (date(2026, 7, 1), date(2026, 7, 31), 0, 250),
+            [
+                (date(2026, 7, 5), 100, "EXAMPLE SHOP"),
+                (date(2026, 7, 20), 150, "EXAMPLE SHOP"),
+            ],
+            reader=reader,
+        )
+        first, second = (
+            row[0]
+            for row in self.admin.execute(
+                """SELECT source_record_id FROM source.source_tracker
+                   WHERE institution_code = %s ORDER BY transaction_date""",
+                (reader,),
+            ).fetchall()
+        )
+        shown = self.alert("shown", reader, date(2026, 7, 5), 100)
+        missing = self.alert("missing", reader, date(2026, 7, 10), 70)
+        waiting = self.alert("waiting", reader, date(2026, 8, 2), 80)
+        add = """INSERT INTO ledger.transactions
+                     (source_record_id, notification_id, transaction_date,
+                      direction, amount, currency, description, part_no)
+                 VALUES (%s, %s, %s, 'debit', %s, 'INR', 'EXAMPLE SHOP', %s)
+                 RETURNING transaction_id"""
+        day = date(2026, 7, 5)
+        ids = [
+            self.admin.execute(add, values).fetchone()[0]
+            for values in (
+                (None, shown, day, 100, 1),
+                (None, missing, date(2026, 7, 10), 70, 1),
+                (None, waiting, date(2026, 8, 2), 80, 1),
+                (second, None, date(2026, 7, 20), 60, 1),
+                (second, None, date(2026, 7, 20), 90, 2),
+            )
+        ]
+        for error, values in (
+            (CheckViolation, (None, None, day, 100, 1)),
+            (CheckViolation, (first, None, day, -1, 1)),
+            (UniqueViolation, (None, shown, day, 100, 1)),
+            (UniqueViolation, (second, None, day, 90, 2)),
+            (ForeignKeyViolation, (-1, None, day, 100, 1)),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(add, values)
+
+        def states():
+            return [
+                row[0]
+                for row in self.admin.execute(
+                    """SELECT match_state FROM ledger.v_transactions
+                       WHERE transaction_id = ANY(%s)
+                       ORDER BY transaction_id""",
+                    (ids,),
+                )
+            ]
+
+        statement = "statement only"
+        # The July statement is there, but does not show the second alert.
+        self.assertEqual(
+            states(), ["review", "review", "unmatched", statement, statement]
+        )
+        # A person chooses a category before the alert is linked.
+        choose = """UPDATE ledger.transactions
+                    SET category_id = %s, status = 'confirmed',
+                        decided_by = %s, reason = %s
+                    WHERE transaction_id = %s"""
+        fruits, sweets = self.category("Fruits"), self.category("Sweets")
+        self.admin.execute(choose, (fruits, "person", "I know it", ids[0]))
+        self.admin.execute(
+            """UPDATE ledger.transactions SET source_record_id = %s
+               WHERE transaction_id = %s""",
+            (first, ids[0]),
+        )
+        self.assertEqual(states()[0], "matched")
+        self.admin.execute(choose, (sweets, "person", "Corrected", ids[0]))
+        row = self.admin.execute(
+            """SELECT institution_code, sub_category, decided_by, is_final
+               FROM ledger.v_transactions WHERE transaction_id = %s""",
+            (ids[0],),
+        ).fetchone()
+        self.assertEqual(row, (reader, "Sweets", "person", True))
+        # Linking the statement is not a decision, so it adds no history.
+        history = self.admin.execute(
+            """SELECT old_category_id, new_category_id, new_reason
+               FROM ledger.decisions WHERE transaction_id = %s
+               ORDER BY decision_id""",
+            (ids[0],),
+        ).fetchall()
+        self.assertEqual(
+            history,
+            [(None, fruits, "I know it"), (fruits, sweets, "Corrected")],
+        )
+        for values in (
+            (sweets, "person", None, ids[1]),
+            (sweets, None, "No one chose it", ids[1]),
+            (None, "person", "No category", ids[1]),
+            (sweets, "rule", "No rule", ids[1]),
+        ):
+            with self.subTest(values), self.assertRaises(CheckViolation):
+                self.admin.execute(choose, values)
+        # A likely type can be saved while the row stays on the list to decide.
+        self.admin.execute(
+            """UPDATE ledger.transactions
+               SET category_id = (
+                       SELECT category_id FROM ledger.categories
+                       WHERE type = 'expense' AND sub_category = 'Not sure'
+                   ),
+                   decided_by = 'automatic', reason = 'Card purchase'
+               WHERE transaction_id = %s""",
+            (ids[2],),
+        )
+        row = self.admin.execute(
+            """SELECT type, sub_category, status FROM ledger.v_transactions
+               WHERE transaction_id = %s""",
+            (ids[2],),
+        ).fetchone()
+        self.assertEqual(row, ("expense", "Not sure", "not_sure"))
+        with self.assertRaises(ForeignKeyViolation):
+            self.admin.execute(
+                "DELETE FROM source.source_tracker WHERE source_record_id = %s",
+                (first,),
+            )
+        seen = self.admin.execute("""SELECT seen FROM ledger.v_descriptions
+               WHERE letters = 'EXAMPLESHOP' AND statement_type = 'credit_card'
+                 AND direction = 'debit'""").fetchone()
+        self.assertEqual(seen, (2,))
+
+    def test_cash_transactions(self):
+        """Bank rows and typed rows together give the cash in hand."""
+        from psycopg.errors import CheckViolation, UniqueViolation
+
+        add = """INSERT INTO ledger.cash_transactions
+                     (transaction_date, kind, amount, description,
+                      notification_id)
+                 VALUES (%s, %s, %s, %s, %s) RETURNING cash_id"""
+        day = date(2026, 7, 6)
+        alert = self.alert("cash", "quality_cash_bank", day, 500)
+        self.admin.execute(add, (day, "withdrawal", 500, "Cash", alert))
+        fruit = (day, "spent", 40, "Example cash fruit", None)
+        cash = self.admin.execute(add, fruit).fetchone()[0]
+        balances = "SELECT kind, cash_in_hand FROM ledger.v_cash"
+        # An unknown count is missing, not zero.
+        self.assertEqual(
+            self.admin.execute(balances).fetchall(),
+            [("withdrawal", None), ("spent", None)],
+        )
+        old = (date(2026, 7, 5), "spent", 999, "Before the count", None)
+        self.admin.execute(add, old)
+        self.admin.execute(add, (day, "counted", 20, "Count", None))
+        self.assertEqual(
+            self.admin.execute(balances).fetchall(),
+            [
+                ("spent", None),
+                ("counted", 20),
+                ("withdrawal", 520),
+                ("spent", 480),
+            ],
+        )
+        for error, values in (
+            (UniqueViolation, (day, "withdrawal", 500, "Again", alert)),
+            (UniqueViolation, (day, "counted", 1, "Again", None)),
+            (CheckViolation, (day, "withdrawal", 500, "Typed", None)),
+            (CheckViolation, (day, "spent", 0, "Nothing", None)),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(add, values)
+        link = """INSERT INTO ledger.transactions
+                      (cash_id, notification_id, transaction_date, direction,
+                       amount, currency, description)
+                  VALUES (%s, %s, %s, 'debit', 40, 'INR', 'Example cash fruit')
+                  RETURNING transaction_id"""
+        found = self.admin.execute(link, (cash, None, day)).fetchone()[0]
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(link, (cash, alert, day))
+        row = self.admin.execute(
+            """SELECT institution_code, statement_type, match_state, is_final
+               FROM ledger.v_transactions WHERE transaction_id = %s""",
+            (found,),
+        ).fetchone()
+        self.assertEqual(row, ("cash", "cash", "cash", True))
+        seen = self.admin.execute(
+            """SELECT letters, seen FROM ledger.v_descriptions
+               WHERE statement_type = 'cash' ORDER BY 1"""
+        ).fetchall()
+        self.assertEqual(
+            seen, [("BEFORETHECOUNT", 1), ("EXAMPLECASHFRUIT", 1)]
+        )
+
+    def test_book_keeper_cannot_reach_the_ledger(self):
+        from psycopg.errors import InsufficientPrivilege
+
+        with self.assertRaises(InsufficientPrivilege):
+            self.db.execute("SELECT 1 FROM ledger.transactions")
 
     def vested(self, name, content, received="2026-08-12T21:40:30+05:30"):
         """Save one invented email through the real export and reader."""

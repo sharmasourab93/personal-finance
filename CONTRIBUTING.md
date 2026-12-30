@@ -74,7 +74,7 @@ python tests/data_auto_deploy/postgres_identity.py
 
 The check creates a temporary cluster under /tmp with TCP disabled. It
 applies migrations 0001 through 0013, saves a synthetic legacy statement,
-applies the remaining drafts, 0014 to 0019, and exercises the writer as the
+applies the later source, ledger and quality files, and exercises the writer as the
 database writer role. It checks both investment review queries.
 It uses a private Unix socket and accepts no connection string. It stops
 the server on exit. This tests PostgreSQL behaviour only. The Aurora Data
@@ -153,6 +153,8 @@ is part of the transaction hash.
 - The checks in `sql/quality/` are the exception. A pull request to `dev` deploys them
   before the merge, and an edited file is applied again. The runner allows only views and
   `CREATE TABLE IF NOT EXISTS` there, inside the `quality` schema.
+- Use the next free number across all folders, because the runner orders files by number
+  and not by folder. `ledger/0030` runs after `source/0029`.
 - Never edit an applied migration. The
   [runner](personal_finance/data-auto-deploy/deploy.py) compares checksums and
   rejects changed files. Add a new file with the next number instead.

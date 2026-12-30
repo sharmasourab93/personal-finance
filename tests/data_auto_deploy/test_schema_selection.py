@@ -81,3 +81,13 @@ def test_a_pull_request_selects_only_checks(tmp_path, moved_sql):
     assert select(tmp_path, before, after, "quality/") == [
         (SQL / "quality/9999_new.sql").as_posix()
     ]
+
+
+def test_migrations_share_one_number_sequence():
+    """The runner orders by number, so a ledger file must follow its source."""
+    numbers = sorted(
+        int(path.name[:4])
+        for folder in ("source", "ledger", "analytics")
+        for path in (ROOT / SQL / folder).glob("*.sql")
+    )
+    assert numbers == list(range(1, len(numbers) + 1))

@@ -38,8 +38,9 @@ and documentation disagree, trust the code and report the mismatch.
 | `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
 | `tests/` | One folder for each area: `book_keeper`, `email_reader`, `data_auto_deploy` and `privacy` |
 
-These are not implemented: `sql/ledger/`, `sql/analytics/`
-and `book_keeper/receipt_readers/`. Do not describe them as working.
+These are not implemented: `sql/analytics/` and `book_keeper/receipt_readers/`. `sql/ledger/`
+holds only empty tables and the category names. Nothing fills them yet. Do not describe
+these as working.
 
 ## Commands
 

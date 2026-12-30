@@ -1,8 +1,9 @@
 # Ledger
 
-**Planned, for review.** The source layer says what each statement printed. The ledger says what it
-meant, so that money moved between your own accounts is never counted as spending or income. Nothing
-here is built. The [data model](../data-model.md#planned-ledger) explains why it is needed. See
+**In progress.** The first tables are written in migrations `ledger/0030` to `0036`, with a table for cash. Nothing fills them yet.
+The source layer says what each statement printed. The ledger says what it
+meant, so that money moved between your own accounts is never counted as spending or income. The
+[data model](../data-model.md#planned-ledger) explains why it is needed. See
 [all proposals](README.md).
 
 Never add amounts, names, account references or holdings here.
@@ -27,7 +28,7 @@ Never add amounts, names, account references or holdings here.
 | Cost of older holdings | CDSL shows units without a cost | Opening row in `holding_changes` on 1 April 2025. Shares have one. Mutual funds do not, so their cost stays missing. |
 | Fund orders before the first Coin report | CDSL may show the units without a price | Compare with CDSL, then type what is missing |
 | Money lent to others | It is not spending until it is written off | Mark the bank row as a loan given, and link repayments to it |
-| Cash withdrawn and spent | The bank shows only the withdrawal | Treat it as a transfer to cash |
+| Cash withdrawn and spent | The bank shows only the withdrawal | The ledger adds the withdrawal to `cash_transactions`. A person types what was bought. |
 | Life insurance with a cash value | The bank shows only the premium | Give premiums their own category from the start. The policy becomes an asset later. |
 
 ## Known gaps in the statements
@@ -47,47 +48,65 @@ First decide what each movement of money **is**. Only then give it a category.
 |---|---|---|
 | **Self transfer** | Between own accounts, or a card bill payment | No category |
 | **Investment** | Bank to broker, a mutual fund, PPF or a fixed deposit | An asset |
+| **Redemption** | Money that comes back from an investment | The asset it leaves |
+| **Withdrawal** | Cash taken from a bank account | Nothing yet. The cash is spent later. |
+| **Deposit** | Cash paid into a bank account. Not a fixed deposit. | No category |
+| **Transfer** | Money lent to or borrowed from other people | The person |
 | **Income** | Salary, interest, dividends | An income category |
 | **Expense** | Card purchase, UPI payment, rent | A spending category |
 | **Loan repayment** | The principal part of an instalment | The loan it lowers |
 | **Refund** | Money back on a card | The category of the purchase, which it lowers |
-| **Not sure** | No clear match or description | Waits for a person |
+| **Other** | Decided, but no other type fits, such as a payment that failed and came back | No category |
+| **Not sure** | No clear match or description | A likely type, and waits for a person |
 
 - **Not every debit is an expense.** A card bill is a bank debit, but the spending happened when the
   card was used.
 - **Not every card credit has a bank row.** Refunds and cashback do not come from the bank.
 
-A movement can have parts of different types. A loan instalment has interest, which is an expense, and
-principal, which is a loan repayment.
+One payment can have parts of different types. A loan instalment has interest, which is an expense, and
+principal, which is a loan repayment. It is split into parts that add up to the payment.
 
-Each movement is stored once, with two or more **lines that add up to zero**. A line adds an amount to an
-own account, an asset, an outside person or a category.
+**Tables**, in a `ledger` schema:
 
-| Movement | Lines |
-|---|---|
-| Card purchase | Card owes more, groceries go up |
-| Card bill paid | Bank goes down, card owes less |
-| One payment for two cards | Bank goes down once, each card owes less |
-| Loan instalment | Bank goes down, loan goes down by the principal, interest goes up |
-| Not sure | Bank goes down, "not sure" goes up |
+| Table | Holds | Status |
+|---|---|---|
+| `categories` | Every type, category and sub-category | Written |
+| `category_rules` | Patterns that map a description to a category | Written |
+| `cash_transactions` | Cash withdrawn, deposited, spent and received | Written |
+| `transactions` | Each bank, card, alert and cash transaction, with its category | Written |
+| `decisions` | Every change of a category or a rule, with the old and new value. Rows are only added. | Written |
+| `links` | Which payment belongs to which card bill, transfer or asset | Later |
+| `assets` | Each thing that is owned, such as a fund, gold or PPF | Later |
+| `asset_entries` | Each time that an asset goes up or down | Later |
 
-Lines that do not add up to zero cannot be saved.
+Descriptions, rules, decisions and assets are private. They stay in Aurora or in a private file, like the
+bond rows, and never enter the repository.
 
-**Tables**, in a `ledger` schema. The first four are built first, because matching depends on them.
+### Payments and assets
 
-| Table | Holds |
-|---|---|
-| `categories` | Every type, category and sub-category |
-| `category_rules` | Patterns that map a description to a category |
-| `transactions` | Each bank, card and alert transaction, with its category |
-| `decisions` | Every change of a category or a rule, with the old and new value. Rows are only added. |
-| `accounts` | Own accounts, cards, loans, broker cash, cash and people who owe money |
-| `movements` | What joins the sides of one event, such as a card bill and the bank payment |
-| `movement_lines` | Sides without a bank or card row, such as provident fund taken from salary |
-| `matches` | Suggested, confirmed and rejected links, with the rule that found them |
+Buying an asset has two sides. The **money** that was paid is in `transactions`. The **asset** that was
+received is in `asset_entries`. A row in `links` joins them, so the event is counted once.
 
-Account names, descriptions, rules and decisions are private. They stay in Aurora or in a private file, like
-the bond rows, and never enter the repository.
+| Table | Question | Example |
+|---|---|---|
+| `assets` | What is owned? | Gold |
+| `asset_entries` | When did it go up or down? | 5 grams more on a date |
+| `links` | Which payment paid for it? | The payment to the jeweller |
+
+There are three ways to pay for an asset:
+
+| Paid from | Assets | How it is linked |
+|---|---|---|
+| Bank, card or cash | Funds, PPF, bonds, metals, fixed deposits, US deposits | To the payment. One purchase can have several payments, and one payment several purchases. |
+| Salary or employer | EPF, NPS, employer shares | To the salary slip. No payment exists, so the entry says who paid. |
+| Money already invested | Shares through the broker, US shares | The bank payment links to the deposit. Buying shares then turns that cash into shares. |
+
+- Interest and growth inside EPF, PPF and NPS have no payment. They only raise the asset.
+- `links` also joins two transactions: a card bill to its bank payment, and both sides of a transfer. Each
+  link is suggested, confirmed or rejected, and says how it was found.
+- Four source tables already have a `bank_record_id`: bonds, PPF, loan payments and US deposits. `links`
+  starts from them.
+- The value today also needs prices, which belong to the analytics layer.
 
 ### Fields
 
@@ -96,7 +115,7 @@ the bond rows, and never enter the repository.
 | Field | Meaning |
 |---|---|
 | `category_id` | Primary key |
-| `type` | Income, expense, investment, loan repayment, self transfer or refund |
+| `type` | One of the 11 types above. "Not sure" is a status, not a type. |
 | `category`, `sub_category` | From the [category list](#category-list). Unique together with the type. |
 | `needs_match` | Whether another side must be found |
 | `is_active` | A category is retired, never deleted |
@@ -107,7 +126,7 @@ the bond rows, and never enter the repository.
 |---|---|
 | `rule_id` | Primary key |
 | `pattern` | Regular expression, compared with letters only |
-| `statement_type`, `direction` | Bank or card, debit or credit. Empty means both. |
+| `statement_type`, `direction` | Bank, card or cash, debit or credit. Empty means all. |
 | `min_amount`, `max_amount` | Optional limits |
 | `category_id` | Foreign key to `categories`. Empty means always ask. |
 | `priority` | Which rule is tried first |
@@ -120,21 +139,35 @@ the bond rows, and never enter the repository.
 | `transaction_id` | Primary key |
 | `source_record_id` | Foreign key to the statement row. Empty while only an alert exists. |
 | `notification_id` | Foreign key to the alert. Empty when there was none. |
+| `cash_id` | Foreign key to cash that was spent or received. Then the two fields above are empty. |
 | `part_no`, `amount` | One part, or more when a bill or instalment is split. The parts equal the source amount. |
 | `transaction_date`, `direction`, `currency` | From the statement, or from the alert until it arrives |
 | `description` | The text that the category was based on |
-| `category_id` | Foreign key to `categories`. Empty means not sure. |
+| `category_id` | Foreign key to `categories`. A row that is not sure gets a [likely type](#when-no-rule-matches). |
 | `status` | `not_sure`, `suggested` or `confirmed` |
 | `decided_by` | `rule`, `match`, `person` or `automatic` |
 | `rule_id` | Foreign key to the rule that was used |
 | `reason` | Why it has this category, in words |
-| `movement_id` | Foreign key to `movements`. Matching fills it. |
 | `note`, `updated_at` | A person's comment, and the last change |
 
-- At least one of `source_record_id` and `notification_id` is present. Each can be used once for each part.
+**`cash_transactions`**
+
+| Field | Meaning |
+|---|---|
+| `cash_id` | Primary key |
+| `transaction_date`, `amount`, `description` | Typed by hand, or from the bank row |
+| `kind` | `counted`, `withdrawal`, `deposit`, `spent` or `received` |
+| `direction` | Follows from `kind` |
+| `source_record_id`, `notification_id` | The bank row or alert of a withdrawal or deposit. Empty for the other kinds. |
+| `note` | A person's comment |
+
+- A row has a statement row, an alert, or both. A cash row has only `cash_id`. Each can be used once for
+  each part.
 - A linked source row cannot be deleted. `book_keeper.reconcile` deletes rows, so it must first handle
   the link.
 - The list of all descriptions, with counts and dates, is a view.
+- Triggers write `decisions`, so a change made by hand is recorded too.
+- The database does not check that the parts of a split add up. The monthly job must.
 
 ## Alerts and statements
 
@@ -154,13 +187,14 @@ updated from the statement. **The category stays,** also when a person chose it.
 **How an alert finds its row**
 
 1. The same bank or card, currency, direction and amount.
-2. The same reference number, when both have one. If the numbers differ, it is not a match.
+2. The same reference number, when both have it. Different numbers do not reject a match, because one bank
+   prints different numbers in its alerts and its statements.
 3. Otherwise the only candidate within 3 days.
 4. With several candidates, the only one on the same day.
 5. Otherwise a person decides. One statement row can take only one alert.
 
 In a read-only test on alerts since 1 April 2025, steps 1, 3 and 4 found one candidate for about 90%.
-The test did not check reference numbers, or whether two alerts chose the same row.
+A second test, in which each row could be used once, linked 89%. The links still need a check by hand.
 
 - **Provisional and final totals are shown apart.** A provisional amount never enters a final total.
 - **Accounts with alerts only** stay provisional, such as the Scapia card.
@@ -176,16 +210,18 @@ read `source` and write only to `ledger`.
 |---|---|
 | 1 | Add statement rows and alerts that are not in `transactions` yet |
 | 2 | Join each alert with its statement row |
-| 3 | Match card payments, transfers, investments and income |
-| 4 | Apply the approved rules to the rest |
-| 5 | Suggest new rules, and list what a person must decide |
+| 3 | Find cash withdrawals and deposits, and add them to `cash_transactions` |
+| 4 | Add the cash that was spent or received to `transactions` |
+| 5 | Match card payments, transfers, investments and income |
+| 6 | Apply the approved rules to the rest, then the [likely type](#when-no-rule-matches) |
+| 7 | Check the balances, suggest new rules and list what a person must decide |
 
 - **When:** on the 15th at 06:00 India time. Statements are collected on the 14th, and the
   [monthly report](monthly-quality-report.md) follows at 09:00.
 - **It is safe to repeat.** A second run adds nothing twice and never changes a person's choice.
 - **It saves everything or nothing.** A failed run leaves the ledger as it was.
-- **First by hand.** The same code runs as a command until two months are correct. Then the schedule is
-  turned on.
+- **First by hand.** The Lambda is built with its schedule turned off, and is started by hand until two
+  months are correct.
 - Alerts are also collected only once a month. To see provisional spending during the month, both the alert
   collection and this job must run more often.
 
@@ -263,7 +299,8 @@ repeats.
 | Expenses | Every expense category, less refunds. It includes loan interest. |
 | Loan repayment | Principal and extra repayments |
 | **Total outgo** | Expenses and loan repayment |
-| Net investment | Money invested, less money taken out |
+| Net investment | Investments less redemptions |
+| Not in any total | Withdrawals, deposits, transfers and self transfers. Other is shown apart. |
 
 ### Expenses
 
@@ -314,6 +351,7 @@ repeats.
 | | Interest on other instalments | `INTEREST ON EMI` |
 | | Post office, other | You choose |
 | | Automatic other expense | Unknown payments below 500 rupees |
+| | Cash not recorded | Cash that was withdrawn and spent without a note |
 
 - **A shop decides the category, not the item.** A supermarket bill goes to ration, because the statement
   does not list what was bought. A person can split it.
@@ -334,7 +372,7 @@ The spreadsheet counts the full instalment as an expense. Compare it with loan i
 | **Salary** | Basic, house rent allowance, special allowance, conveyance, education, core, food, leave travel and other allowance | Salary slip |
 | | Bonus, reimbursement, other | Salary slip |
 | **Employer contributions** | Provident fund, pension (EPS), NPS, share plan | Salary slip. They never reach the bank. |
-| **Bank interest** | One for each bank | `INTEREST CREDIT`, `INT PD`, `INTEREST PAID` |
+| **Bank interest** | Savings account. The transaction shows the bank. | `INTEREST CREDIT`, `INT PD`, `INTEREST PAID` |
 | **Deposit and bond interest** | Fixed deposit | Bank rows of the deposit |
 | | Gold bond | `SOVEREIGN GOLD` |
 | | Corporate bond | The name of the issuer, matched to the expected amount |
@@ -387,21 +425,73 @@ The employee's provident fund and share plan amounts are also deducted, but they
 | **Cash held for investing** | Broker cash | Bank | `ZERODHA` rows and the broker ledger |
 | | US cash | Bank | The deposits in `us_transactions` |
 
-- Each investment has a direction: **money in**, **money out** or **moved**. Funding a broker is money in.
-  Buying with broker cash only moves it, so it is not counted twice.
-- **A sale is not income.** The cost returns as money out, and only the gain is income.
+- Funding a broker is the investment. Buying with broker cash only moves it, so it is not counted twice.
+- **A redemption is not income.** It has the same categories as the investment. Matching splits the amount
+  into the cost, which is the redemption, and the gain, which is income.
 - Brokerage, stamp duty and other charges are kept apart from the amount invested.
 - Interest and growth inside EPF, PPF and NPS are not new investment.
 - The fund itself is the asset. The sub-category comes from the asset, not from the bank text.
 
-### Transfers and refunds
+### When no rule matches
+
+Matching runs first, so transfers between own accounts are already gone. Each row that is left gets a likely
+type, and its status stays `not_sure` until a person or a new rule decides:
+
+| Row | Likely type | Sub-category |
+|---|---|---|
+| Any debit below 500 rupees | Expense | Automatic other expense. Its status is `suggested`. |
+| Card debit of 500 or more | Expense | Not sure |
+| Bank debit from 500 to below 5,000 | Expense | Not sure |
+| Bank debit of 5,000 or more | Other | Money out. It is often a transfer, an investment or a loan. |
+| Card credit | Refund | Not sure |
+| Bank credit | Other | Money in. It is often a transfer or a refund, so it is not counted as income. |
+
+Income and investment also have a "Not sure" sub-category, for when a person knows only the type.
+
+### Until matching splits them
+
+The bank shows some amounts as one row. These hold the row until matching replaces it with its parts:
+
+| Type | Category | Sub-category |
+|---|---|---|
+| Income | Salary | Net pay, to be split |
+| Investment and redemption | Funds | To be matched |
+| Loan repayment | Loan | Instalment, to be split |
+
+Tax and other deductions come only from the salary slip. Their categories are added with that step.
+
+### Cash
+
+`cash_transactions` is one list of all cash, and the view `v_cash` shows the **cash in hand** after each row.
+
+| Kind | Effect | Added by |
+|---|---|---|
+| Counted | The start | A person, once |
+| Withdrawal | More cash | The ledger, from the bank row |
+| Deposit | Less cash | The ledger, from the bank row |
+| Spent | Less cash | A person |
+| Received | More cash | A person |
+
+- **A withdrawal is not an expense.** The expense is what the cash bought. Counting both would double it.
+- Cash that is spent or received also enters `transactions`, where it gets a category like any other row.
+  Withdrawals and deposits are there already, as bank rows.
+- **A person cannot type a withdrawal or a deposit.** The database refuses it, because the bank row would add
+  it again.
+- An alert can add a withdrawal before its statement arrives. The statement then completes the same row.
+- Withdrawals appear only when the ledger runs, so the cash in hand can look too low until then.
+- When a new count is lower than the cash in hand, type the difference as "Cash not recorded".
+
+### Transfers, cash and refunds
 
 | Type | Category | Recognised by |
 |---|---|---|
 | **Self transfer** | Own account | Both sides match, or the holder's own name |
 | | Card payment | The card shows the same payment |
-| | Cash withdrawn, cash deposited | `CASH WITHDRAWAL`, `CASH DEP` |
-| | Money lent, money returned | You choose |
+| **Withdrawal** | ATM, cheque or branch | `ATM`, `CASH WITHDRAWAL` |
+| **Deposit** | Machine or branch | `CASH DEP` |
+| **Transfer** | Money lent, money borrowed | You choose |
+| **Other** | Reversed payment | The same amount returned by the same payee |
+| | Not classified: money in, money out | You choose |
 | **Refund** | Purchase refund | The shop's name on a card credit |
 | | Cashback, reward | `CASHBACK`, `REWARD` |
 | | Fuel surcharge returned | `FUEL TRXN` |
@@ -445,9 +535,9 @@ Date limits to start with. Check them in the data tests before using them:
 | Bank to PPF | 10, as in the current review query |
 | Refund to purchase | 180, after the purchase |
 
-### What each movement means
+### What each event means
 
-| Movement | Rule |
+| Event | Rule |
 |---|---|
 | **Own transfer** | Never income or spending. If the other side has no statement, post it to that account and mark it unverified. |
 | **Card purchase** | Spending on the purchase date, not on the date of the bill |
@@ -456,15 +546,15 @@ Date limits to start with. Check them in the data tests before using them:
 | **Fees, interest and GST** | Their own categories, never part of the purchase |
 | **Salary** | Post the gross pay from the slip. Split it into net pay, tax, provident fund, share plan and other deductions. The bank credit must equal the net pay. |
 | **Employer contributions** | Income and an asset at the same time. They never reach the bank. |
-| **Broker funding** | An investment, held as broker cash. Buying is a second movement, from broker cash to the holding. |
+| **Broker funding** | An investment, held as broker cash. Buying shares only turns that cash into shares. |
 | **Share and fund orders** | Take the units from one source for each asset, and use CDSL only as a check. Charges get their own line. |
 | **Dividends and interest** | Income before tax. Tax deducted is a separate line, and the bank credit is what is left. |
 | **NPS, EPF and PPF** | A deposit is an investment. Interest or growth inside the account has no bank row. |
 | **Fixed deposit** | Opening it is an investment. At maturity, the principal returns to the bank and only the interest is income. |
 | **Loan** | The instalment is an outgo. Its interest is an expense and its principal is a repayment, which is not spending. A fixed amount that the bank takes on top of the schedule is a fee until it is explained. |
 | **Money lent** | A transfer to that person. A repayment lowers what they owe. It is spending only when written off. |
-| **Cash** | A withdrawal is a transfer to cash. Cash spending is typed by hand, and the rest stays as cash. |
-| **Foreign currency** | Keep the original amount, the currency and the rate. Each currency must add up to zero through an exchange line. |
+| **Cash** | A withdrawal moves money to `cash_transactions`. Cash spending is typed by hand, and the rest stays as cash in hand. |
+| **Foreign currency** | Keep the original amount, the currency and the rate. Never add up amounts in different currencies. |
 | **Splits and demergers** | Move units and cost only. They create no income. |
 
 ### Categories, dates and missing data
@@ -484,7 +574,9 @@ Date limits to start with. Check them in the data tests before using them:
 
 | Check | Compares |
 |---|---|
-| Movements | The lines of each movement add up to zero in each currency |
+| Parts | The parts of a split add up to the source amount |
+| Links | The payments linked to a card bill or an asset add up to it, or the difference has a reason |
+| Cash | The cash in hand agrees with a count, and is never below zero after all withdrawals are in |
 | Rows | Posted, overlapping and "not sure" rows equal the source rows |
 | Card payments | Every card payment has a bank row, or is listed with the reason |
 | Bank | The ledger balance equals the printed balance on each statement date |
@@ -498,20 +590,21 @@ Date limits to start with. Check them in the data tests before using them:
 
 Each step needs its own review, a migration, synthetic tests and a check on real rows.
 
-1. **Set up.** Create `categories`, `category_rules`, `transactions` and `decisions`. Add the statement rows
-   and alerts, join each alert with its row, and suggest the first rules. Then list the own accounts.
-2. **Card payments** to bank debits. One bank row can pay several cards.
-3. **Transfers** between own accounts.
-4. **Investments and income:** broker funding, funds, bonds, NPS, EPF, PPF, fixed deposits, the share
-   plan, salary, interest and dividends.
-5. **What is left** is an expense, a refund or "not sure". This includes the loan, money lent, cash and
-   fees.
-6. **Categories** for expenses and refunds, from the approved rules.
-7. **Balance check.** Open each account on 1 April 2025. The movements must explain every printed
+1. **Set up.** Create the tables for categories, rules, cash, transactions and decisions.
+2. **First Lambda,** with its schedule turned off. It adds the statement rows and alerts, joins them, adds
+   the cash withdrawals, matches card payments and own transfers, and applies the approved rules.
+3. **Assets.** Create `assets` and `asset_entries`, and link funds, PPF, bonds and US deposits first. EPF,
+   NPS, employer shares, metals and broker shares follow.
+4. **Income and loan:** split the salary, and link interest, dividends and the loan.
+5. **What is left:** money lent, fees and rows that are not sure.
+6. **Balance check.** Open each account on 1 April 2025. The transactions must explain every printed
    balance.
-8. **Ledger Lambda and schedule,** after two correct months by hand.
+7. **Schedule,** after two correct months.
 
-Spending can be compared with the spreadsheet after step 6. It is final only after step 7.
+Spending can be compared with the spreadsheet after step 2. It is final only after step 6.
+
+The analytics layer comes after the ledger. It shows each month by type, category, sub-category and
+transaction, which can be opened and closed like the expense sheet, and then a dashboard.
 
 The ledger is ready when every check passes for the period, and one month agrees with the
 maintainer's spreadsheet or each difference is explained.

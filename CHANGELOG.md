@@ -8,6 +8,20 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Ledger tables
+
+- Migrations `ledger/0030` to `0036` add the categories, the category rules, the transactions and the
+  history of decisions, with the names of every category. No rows are added to the
+  transactions yet.
+- `v_transactions` shows whether an alert is matched, waits for its statement or needs
+  review. `v_descriptions` lists the descriptions that new rules can come from.
+- A transaction that no rule knows can still get a likely type, such as expense, while its
+  status stays "not sure".
+- `cash_transactions` holds the cash withdrawals from the bank and the cash spending that is
+  typed by hand. `v_cash` shows the cash in hand.
+- The plan links payments to assets with three simple tables: `assets`, `asset_entries` and
+  `links`. They replace the movements and lines of the earlier plan.
+
 ### Ledger plan
 
 - The plan now decides what each movement is before it gets a category. It starts with
