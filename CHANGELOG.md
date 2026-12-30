@@ -19,8 +19,12 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### Source checks
 
+- Added a manual current-year quality query.
 - A `quality` schema with checks on the source tables: balances that continue between
   statements, missing months, card payments and salary in the bank, and card limits.
+- The checks no longer warn about a salary that moves on to another bank, one bank
+  payment that covers several cards on the same day, or a card that is only named on
+  a line of zero.
 - A pull request to `dev` deploys these checks. Files that did not change are skipped, and
   edited ones are applied again. Other migrations still deploy only after a merge.
 
