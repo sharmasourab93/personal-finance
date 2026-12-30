@@ -2,7 +2,8 @@
 
 Algorithm:
 1. Detect SBI card and transaction-table markers from document content.
-2. Read dated rows and verify any undated IGST debit against its fee.
+2. Read dated rows and verify any undated IGST row against its fee or interest.
+   Keep EMI lines that the printed totals leave out as notes, not as rows.
 3. Normalize C/D markers into canonical credits/debits without deduplication.
 4. Reconcile transaction totals, outstanding balance, and available rewards.
 """
@@ -54,9 +55,24 @@ class SbiCreditCardReader:
         re.I,
     )
     _tax_pattern = re.compile(
-        r"^(?P<description>IGST\s+DB\s+@\s*(?P<rate>\d{1,2}(?:\.\d{1,2})?)%)"
-        rf"\s+(?P<amount>{MONEY_PATTERN})\s+(?P<marker>D)$",
+        r"^(?P<description>IGST\s+(?:DB|(?P<refund>CR))\s+@\s*"
+        r"(?P<rate>\d{1,2}(?:\.\d{1,2})?)%)"
+        rf"\s+(?P<amount>{MONEY_PATTERN})\s+(?P<marker>(?(refund)C|D))$",
         re.I,
+    )
+    # SBI prints the monthly installment with the marker M, and the purchase
+    # that became an EMI without a marker. Neither is in the printed totals.
+    _emi_pattern = re.compile(
+        rf"^(?P<date>{_date_pattern})\s+(?:"
+        rf"(?P<installment>FP EMI \d+/\d+\s*\(EXCL TAX {MONEY_PATTERN}\))"
+        rf"\s+(?P<installment_amount>{MONEY_PATTERN})\s+M"
+        rf"|(?P<conversion>.+ TO MERCHANT EMI)"
+        rf"\s+(?P<conversion_amount>{MONEY_PATTERN}))$",
+        re.I,
+    )
+    _fee_pattern = re.compile(r"\b(?:fees?|charges?)\b", re.I)
+    _taxed_pattern = re.compile(
+        r"\b(?:fees?|charges?|interest on emi)\b", re.I
     )
 
     @property
@@ -101,6 +117,7 @@ class SbiCreditCardReader:
         account = first_match(r"\b((?:X{4}\s+){3}[X\d]{4})\b", first_page_text)
         account = re.sub(r"\s+", "", account) if account else None
         transactions: list[FinancialTransaction] = []
+        emi_notes: list[dict[str, int | str]] = []
         table_count = 0
         for page_number, page in enumerate(context.pdf_document.pdf.pages, 1):
             page_text = page.extract_text(x_tolerance=1, y_tolerance=3) or ""
@@ -127,7 +144,7 @@ class SbiCreditCardReader:
                     )
                     or ""
                 )
-                previous = None
+                section: list[FinancialTransaction] = []
                 first_after_header = False
                 for raw_line in table_text.splitlines():
                     line = raw_line.strip()
@@ -135,7 +152,7 @@ class SbiCreditCardReader:
                     first_after_header = line.startswith("TRANSACTIONS FOR ")
                     match = self._transaction_pattern.fullmatch(line)
                     if match:
-                        previous = self._transaction(
+                        row = self._transaction(
                             context,
                             match,
                             account,
@@ -144,12 +161,18 @@ class SbiCreditCardReader:
                             page_number,
                             first_purchase=first_purchase,
                         )
-                        transactions.append(previous)
+                        section.append(row)
+                        transactions.append(row)
+                        continue
+                    if note := self._emi_pattern.fullmatch(line):
+                        emi_notes.append(
+                            self._emi_note(note, start, end, page_number)
+                        )
                         continue
 
-                    # Only an immediately preceding dated row in this table
-                    # can supply a date. Headers and tax lines break the link.
-                    fee, previous = previous, None
+                    # Only dated rows since the last header or tax line in
+                    # this table can supply a date.
+                    taxed, section = section, []
                     if tax := self._tax_pattern.fullmatch(line):
                         transactions.append(
                             self._transaction(
@@ -159,7 +182,7 @@ class SbiCreditCardReader:
                                 start,
                                 end,
                                 page_number,
-                                inherited_date=self._tax_date(tax, fee),
+                                inherited_date=self._tax_date(tax, taxed),
                             )
                         )
                     elif re.match(r"^\d{1,2}\s+", line) or re.search(
@@ -171,6 +194,8 @@ class SbiCreditCardReader:
                     elif not (
                         not line.strip()
                         or line.startswith("Date ")
+                        # The heading can be split over two lines.
+                        or line == "Transaction Details"
                         or line.startswith("for Statement Period:")
                         or first_after_header
                     ):
@@ -200,27 +225,66 @@ class SbiCreditCardReader:
                     + Decimal(summary["fees_taxes_interest"])
                 ),
                 "reported_credit_total": summary["credits"],
+                # Stored statements without EMI lines keep their metadata.
+                **({"emi_notes": emi_notes} if emi_notes else {}),
             },
         )
 
-    @staticmethod
-    def _tax_date(
-        tax: re.Match[str], fee: FinancialTransaction | None
-    ) -> date:
-        """Require a fee debit and verify the printed tax to the paise."""
+    def _emi_note(
+        self, note: re.Match[str], start: date, end: date, page_number: int
+    ) -> dict[str, int | str]:
+        """Keep a printed EMI line without counting it as money that moved."""
 
-        if (
-            fee is None
-            or fee.direction != "debit"
-            or not re.search(r"\b(?:fees?|charges?)\b", fee.description, re.I)
-        ):
-            raise SbiCardTaxError("SBI tax has no preceding fee debit")
-        expected = (fee.amount * Decimal(tax["rate"]) / 100).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-        if expected <= 0 or parse_money(tax["amount"]) != expected:
-            raise SbiCardTaxError("SBI tax does not reconcile with its fee")
-        return fee.transaction_date
+        printed = self._parse_date(note["date"])
+        if not start <= printed <= end:
+            raise StatementValidationError(
+                "SBI card EMI line outside statement period"
+            )
+        kind = "installment" if note["installment"] else "conversion"
+        return {
+            "kind": kind,
+            "date": printed.isoformat(),
+            "description": clean_description(note[kind]),
+            "amount": str(parse_money(note[f"{kind}_amount"])),
+            "page_number": page_number,
+        }
+
+    def _tax_date(
+        self, tax: re.Match[str], rows: list[FinancialTransaction]
+    ) -> date:
+        """Require the taxed rows and verify the printed tax to the paise."""
+
+        if tax["refund"]:
+            # A payment can stand between a refunded fee and its tax.
+            groups = [
+                [row]
+                for row in rows
+                if row.direction == "credit"
+                and self._fee_pattern.search(row.description)
+            ]
+            if len(groups) != 1:
+                raise SbiCardTaxError("SBI tax refund needs one refunded fee")
+        else:
+            charged: list[FinancialTransaction] = []
+            for row in reversed(rows):
+                if row.direction != "debit" or not self._taxed_pattern.search(
+                    row.description
+                ):
+                    break
+                charged.append(row)
+            if not charged:
+                raise SbiCardTaxError("SBI tax has no preceding fee debit")
+            # One line can hold the tax on the last row or on all of them.
+            groups = [charged[:1], charged]
+        printed = parse_money(tax["amount"])
+        for group in groups:
+            amount = sum((row.amount for row in group), Decimal(0))
+            expected = (amount * Decimal(tax["rate"]) / 100).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if expected > 0 and printed == expected:
+                return group[0].transaction_date
+        raise SbiCardTaxError("SBI tax does not reconcile with its fee")
 
     def _transaction(
         self,
@@ -240,14 +304,17 @@ class SbiCreditCardReader:
         metadata: dict[str, int | str] = {"page_number": page_number}
         if inherited_date is not None:
             metadata["date_source"] = "preceding_fee"
-        # The first purchase under a cardholder heading can be dated one
-        # day before the cycle. Preserve the printed date and require the
-        # same exact debit/credit reconciliation as for every other row.
-        if (
-            first_purchase
-            and match["marker"].upper() == "D"
-            and (start - transaction_date).days == 1
-        ):
+        # The first purchase under a cardholder heading, or a refunded fee,
+        # can be dated one day before the cycle. Preserve the printed date and
+        # require the same exact reconciliation as for every other row.
+        debit = match["marker"].upper() == "D"
+        early = (
+            # A tax line uses the date of a row that was already checked.
+            inherited_date is not None
+            or (first_purchase and debit)
+            or (not debit and self._fee_pattern.search(match["description"]))
+        )
+        if early and (start - transaction_date).days == 1:
             metadata["days_before_statement_period"] = 1
         elif not start <= transaction_date <= end:
             raise StatementValidationError(
@@ -354,8 +421,9 @@ class SbiCreditCardReader:
             "SBI reward summary",
             re.S,
         )[1]
+        # Refunds can take back more points than the month earned.
         points = require_match(
-            r"^([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)(?:\s+.*)?$",
+            r"^([\d,]+)\s+(-?[\d,]+)\s+([\d,]+)\s+([\d,]+)(?:\s+.*)?$",
             section,
             "SBI reward summary points",
             re.M,

@@ -8,6 +8,15 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### SBI Card EMI lines
+
+- The SBI Card reader accepts statements with a merchant EMI. The installment and
+  conversion lines are not in the printed totals, so they are kept in the
+  statement metadata as `emi_notes` and not as transactions.
+- One tax line can cover a fee and EMI interest. A refunded fee, its tax and a
+  table heading split over two lines are also accepted. Totals must still match.
+- Earned reward points can be negative when refunds take points back.
+
 ### Source checks
 
 - A `quality` schema with checks on the source tables: balances that continue between
