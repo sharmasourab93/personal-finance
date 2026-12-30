@@ -8,6 +8,39 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Ledger tables
+
+- `v_bank_balances` shows the last balance of each bank.
+- Migrations `ledger/0038` to `0043` add fixed deposits, accounts, assets, dues and the links that
+  join payments to them, with a view of each balance. Fixed deposits for emergencies have
+  their own total.
+- Migrations `analytics/0044` to `0046` add the first reporting views: card spending, investment
+  transactions, holdings, and a breakdown by financial year, month and category. Money that was
+  lent is never counted as spending.
+- Migrations `ledger/0030` to `0036` add the categories, the category rules, the transactions and the
+  history of decisions, with the names of every category. No rows are added to the
+  transactions yet.
+- `v_transactions` shows whether an alert is matched, waits for its statement or needs
+  review. `v_descriptions` lists the descriptions that new rules can come from.
+- A transaction that no rule knows can still get a likely type, such as expense, while its
+  status stays "not sure".
+- `cash_transactions` holds the cash withdrawals from the bank and the cash spending that is
+  typed by hand. `v_cash` shows the cash in hand.
+- The plan links payments to assets with three simple tables: `assets`, `asset_entries` and
+  `links`. They replace the movements and lines of the earlier plan.
+- The plan now covers receivables and liabilities.
+
+### Ledger plan
+
+- The plan now decides what each movement is before it gets a category. It starts with
+  card payments and transfers, and checks the balances at the end.
+- Rules map repeated descriptions to categories. A person approves a rule once, not each
+  transaction, and a choice made by a person is never changed.
+- Added the full list of expense, income, investment, transfer and refund categories. A
+  loan instalment is an outgo: its interest is an expense and its principal a repayment.
+- Fixed the fields of the first four tables. An alert and its statement row share one
+  transaction, so nothing is counted twice. A monthly Lambda keeps the ledger up to date.
+
 ### Monthly quality report
 
 - A plan for a scheduled Lambda that runs the quality checks on the 15th of each month

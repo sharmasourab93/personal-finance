@@ -9,8 +9,8 @@ This document covers what is stored, and what stops it from being wrong.
 | Layer | Purpose | Status |
 |---|---|---|
 | **Source** | What each statement says, unchanged | Deployed |
-| **Ledger** | What the transactions mean, with transfers matched | Planned |
-| **Analytics** | Summaries for reporting | Planned |
+| **Ledger** | What the transactions mean, with transfers matched | Tables written. Nothing fills them yet. |
+| **Analytics** | Summaries for reporting | First views written. Most need the ledger to be filled. |
 
 Source rows are kept as evidence. Categories and corrections belong in later
 layers, so a mistake there never changes the original record.
@@ -307,6 +307,54 @@ See the [contributing guide](../CONTRIBUTING.md#change-the-database-schema).
   later one is rejected for review.
 - **Conflicts have no review screen.** They must be investigated in the database.
 - **Totals are not checked by the database.** It relies on the reader.
+
+## Ledger tables
+
+Migrations `ledger/0030` to `0043` create the tables. Nothing fills `transactions` yet. The
+[ledger plan](proposals/ledger.md#fields) lists every field.
+
+| Table or view | Holds |
+|---|---|
+| `categories` | The type, category and sub-category names |
+| `category_rules` | Patterns that map a description to a category |
+| `transactions` | Each bank, card, alert and cash transaction, with its category and the reason for it |
+| `cash_transactions` | Cash withdrawn, deposited, spent and received |
+| `decisions` | Every change of a category or a rule. Triggers add the rows, so manual changes are kept too. |
+| `fixed_deposits` | Money put into fixed deposits, and what came back |
+| `accounts` | Own bank accounts and cards, with an opening balance |
+| `assets`, `asset_entries` | What is owned, and each time that it goes up or down |
+| `dues` | Each person or loan that owes money or is owed money |
+| `links` | Which payment belongs to which card bill, transfer, asset or due |
+| `v_bank_balances` | The last printed balance of each bank. It reads only `source`. |
+| `v_account_balances`, `v_fixed_deposits`, `v_dues`, `v_due_payments` | The balance of each account, the total in deposits, what is still owed and the payments behind it |
+| `v_transactions` | One readable line for each transaction. Start here. |
+| `v_cash` | The cash in hand after each row of `cash_transactions` |
+| `v_descriptions` | Every description, with how often it was seen |
+
+`v_transactions.match_state` compares alerts with statements:
+
+| State | Meaning |
+|---|---|
+| `matched` | An alert and its statement row |
+| `statement only` | There was no alert |
+| `unmatched` | An alert that waits for its statement |
+| `review` | A statement covers the date of the alert, but the alert is not linked to a row |
+| `cash` | Spent or received in cash, so no statement shows it |
+
+The ledger points to the `source` rows and never changes them. A linked row cannot be deleted.
+BookKeeper has no access to this schema.
+
+## Analytics views
+
+A view stays in `ledger` when the ledger needs it to match, check or decide. A view that is only for reading
+is in `analytics`. The ledger never reads from `analytics`.
+
+| View | Shows |
+|---|---|
+| `v_card_spends` | The monthly spending on each card. It reads only `source`. |
+| `v_investment_transactions` | Every purchase, sale and other change of an asset |
+| `v_holdings` | The units of each asset, with the ones still held first |
+| `v_breakdown` | Money by financial year, month, type, category and sub-category |
 
 ## Planned: ledger
 

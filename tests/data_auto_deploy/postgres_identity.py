@@ -248,6 +248,11 @@ class IdentityTests(unittest.TestCase):
                         raise RuntimeError("Legacy insert failed")
             with admin.transaction():
                 admin.execute(path.read_text(encoding="utf-8"))
+        for schema in ("ledger", "analytics"):
+            admin.execute(f"CREATE SCHEMA {schema}")
+            for path in sorted((SQL.parent / schema).glob("*.sql")):
+                with admin.transaction():
+                    admin.execute(path.read_text(encoding="utf-8"))
         # Checks can be deployed again after an edit, so apply them twice.
         admin.execute("CREATE SCHEMA quality")
         for path in sorted((SQL.parent / "quality").glob("*.sql")) * 2:
@@ -1522,6 +1527,723 @@ class IdentityTests(unittest.TestCase):
                                     'card within its limit')""").fetchall()
         self.assertEqual(len(rows), 3)
         self.assertEqual({status for _, status in rows}, {"NOT CHECKED"})
+
+    def category(self, name, type="expense"):
+        """Return the ID of the only sub-category with this name."""
+        ((found,),) = self.admin.execute(
+            """SELECT category_id FROM ledger.categories
+               WHERE sub_category = %s AND type = %s""",
+            (name, type),
+        ).fetchall()
+        return found
+
+    def alert(self, name, reader, day, amount):
+        """Save one alert as a finished document, and return its ID."""
+        claim = self.writer.claim_statement(revision("alert-" + name))
+        return self.admin.execute(
+            """INSERT INTO source.transaction_notifications
+                   (document_id, message_key, schema_version, provider,
+                    message_id, thread_id, selected_label, received_at,
+                    processed_at, transaction_date, description, direction,
+                    amount, currency, institution_code, statement_type)
+               VALUES (%s, %s, 3, 'example', %s, 'thread', 'label', now(),
+                       now(), %s, 'EXAMPLE SHOP', 'debit', %s, 'INR', %s,
+                       'credit_card')
+               RETURNING notification_id""",
+            (
+                claim.statement_uuid,
+                sha256(name.encode()).hexdigest(),
+                name,
+                day,
+                amount,
+                reader,
+            ),
+        ).fetchone()[0]
+
+    def test_ledger_categories_and_rules(self):
+        """Refuse unusable patterns, and keep the history of a rule."""
+        from psycopg.errors import (
+            CheckViolation,
+            InvalidRegularExpression,
+            UniqueViolation,
+        )
+
+        types = self.admin.execute(
+            "SELECT DISTINCT type FROM ledger.categories ORDER BY 1"
+        ).fetchall()
+        self.assertEqual(len(types), 11)
+        ration = self.category("Ration")
+        add = """INSERT INTO ledger.category_rules
+                     (pattern, direction, min_amount, max_amount, category_id)
+                 VALUES (%s, 'debit', %s, %s, %s) RETURNING rule_id"""
+        for error, values in (
+            (CheckViolation, ("", None, None, ration)),
+            (CheckViolation, ("SHOP|", None, None, ration)),
+            (CheckViolation, ("EXAMPLE SHOP", None, None, ration)),
+            (CheckViolation, ("shop", None, None, ration)),
+            (CheckViolation, ("SHOP", 10, 5, ration)),
+            (InvalidRegularExpression, ("SHOP(", None, None, ration)),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(add, values)
+        values = ("EXAMPLERULE", None, None, ration)
+        rule = self.admin.execute(add, values).fetchone()[0]
+        with self.assertRaises(UniqueViolation):
+            self.admin.execute(add, values)
+        self.admin.execute(
+            "UPDATE ledger.category_rules SET state = 'approved'"
+            " WHERE rule_id = %s",
+            (rule,),
+        )
+        history = self.admin.execute(
+            """SELECT old_status, new_status, new_category_id
+               FROM ledger.decisions WHERE rule_id = %s""",
+            (rule,),
+        ).fetchall()
+        self.assertEqual(history, [("suggested", "approved", ration)])
+
+    def test_ledger_transactions(self):
+        """An alert waits, then shares its row with the statement."""
+        from psycopg.errors import (
+            CheckViolation,
+            ForeignKeyViolation,
+            UniqueViolation,
+        )
+
+        reader = "quality_ledger_card"
+        self.balance(
+            "ledger-card",
+            "credit_card",
+            "ledger-card",
+            (date(2026, 7, 1), date(2026, 7, 31), 0, 250),
+            [
+                (date(2026, 7, 5), 100, "EXAMPLE SHOP"),
+                (date(2026, 7, 20), 150, "EXAMPLE SHOP"),
+            ],
+            reader=reader,
+        )
+        first, second = (
+            row[0]
+            for row in self.admin.execute(
+                """SELECT source_record_id FROM source.source_tracker
+                   WHERE institution_code = %s ORDER BY transaction_date""",
+                (reader,),
+            ).fetchall()
+        )
+        shown = self.alert("shown", reader, date(2026, 7, 5), 100)
+        missing = self.alert("missing", reader, date(2026, 7, 10), 70)
+        waiting = self.alert("waiting", reader, date(2026, 8, 2), 80)
+        add = """INSERT INTO ledger.transactions
+                     (source_record_id, notification_id, transaction_date,
+                      direction, amount, currency, description, part_no)
+                 VALUES (%s, %s, %s, 'debit', %s, 'INR', 'EXAMPLE SHOP', %s)
+                 RETURNING transaction_id"""
+        day = date(2026, 7, 5)
+        ids = [
+            self.admin.execute(add, values).fetchone()[0]
+            for values in (
+                (None, shown, day, 100, 1),
+                (None, missing, date(2026, 7, 10), 70, 1),
+                (None, waiting, date(2026, 8, 2), 80, 1),
+                (second, None, date(2026, 7, 20), 60, 1),
+                (second, None, date(2026, 7, 20), 90, 2),
+            )
+        ]
+        for error, values in (
+            (CheckViolation, (None, None, day, 100, 1)),
+            (CheckViolation, (first, None, day, -1, 1)),
+            (UniqueViolation, (None, shown, day, 100, 1)),
+            (UniqueViolation, (second, None, day, 90, 2)),
+            (ForeignKeyViolation, (-1, None, day, 100, 1)),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(add, values)
+
+        def states():
+            return [
+                row[0]
+                for row in self.admin.execute(
+                    """SELECT match_state FROM ledger.v_transactions
+                       WHERE transaction_id = ANY(%s)
+                       ORDER BY transaction_id""",
+                    (ids,),
+                )
+            ]
+
+        statement = "statement only"
+        # The July statement is there, but does not show the second alert.
+        self.assertEqual(
+            states(), ["review", "review", "unmatched", statement, statement]
+        )
+        # A person chooses a category before the alert is linked.
+        choose = """UPDATE ledger.transactions
+                    SET category_id = %s, status = 'confirmed',
+                        decided_by = %s, reason = %s
+                    WHERE transaction_id = %s"""
+        fruits, sweets = self.category("Fruits"), self.category("Sweets")
+        self.admin.execute(choose, (fruits, "person", "I know it", ids[0]))
+        self.admin.execute(
+            """UPDATE ledger.transactions SET source_record_id = %s
+               WHERE transaction_id = %s""",
+            (first, ids[0]),
+        )
+        self.assertEqual(states()[0], "matched")
+        self.admin.execute(choose, (sweets, "person", "Corrected", ids[0]))
+        row = self.admin.execute(
+            """SELECT institution_code, sub_category, decided_by, is_final
+               FROM ledger.v_transactions WHERE transaction_id = %s""",
+            (ids[0],),
+        ).fetchone()
+        self.assertEqual(row, (reader, "Sweets", "person", True))
+        # Linking the statement is not a decision, so it adds no history.
+        history = self.admin.execute(
+            """SELECT old_category_id, new_category_id, new_reason
+               FROM ledger.decisions WHERE transaction_id = %s
+               ORDER BY decision_id""",
+            (ids[0],),
+        ).fetchall()
+        self.assertEqual(
+            history,
+            [(None, fruits, "I know it"), (fruits, sweets, "Corrected")],
+        )
+        for values in (
+            (sweets, "person", None, ids[1]),
+            (sweets, None, "No one chose it", ids[1]),
+            (None, "person", "No category", ids[1]),
+            (sweets, "rule", "No rule", ids[1]),
+        ):
+            with self.subTest(values), self.assertRaises(CheckViolation):
+                self.admin.execute(choose, values)
+        # A likely type can be saved while the row stays on the list to decide.
+        self.admin.execute(
+            """UPDATE ledger.transactions
+               SET category_id = (
+                       SELECT category_id FROM ledger.categories
+                       WHERE type = 'expense' AND sub_category = 'Not sure'
+                   ),
+                   decided_by = 'automatic', reason = 'Card purchase'
+               WHERE transaction_id = %s""",
+            (ids[2],),
+        )
+        row = self.admin.execute(
+            """SELECT type, sub_category, status FROM ledger.v_transactions
+               WHERE transaction_id = %s""",
+            (ids[2],),
+        ).fetchone()
+        self.assertEqual(row, ("expense", "Not sure", "not_sure"))
+        with self.assertRaises(ForeignKeyViolation):
+            self.admin.execute(
+                "DELETE FROM source.source_tracker WHERE source_record_id = %s",
+                (first,),
+            )
+        seen = self.admin.execute("""SELECT seen FROM ledger.v_descriptions
+               WHERE letters = 'EXAMPLESHOP' AND statement_type = 'credit_card'
+                 AND direction = 'debit'""").fetchone()
+        self.assertEqual(seen, (2,))
+
+    def test_cash_transactions(self):
+        """Bank rows and typed rows together give the cash in hand."""
+        from psycopg.errors import CheckViolation, UniqueViolation
+
+        add = """INSERT INTO ledger.cash_transactions
+                     (transaction_date, kind, amount, description,
+                      notification_id)
+                 VALUES (%s, %s, %s, %s, %s) RETURNING cash_id"""
+        day = date(2026, 7, 6)
+        alert = self.alert("cash", "quality_cash_bank", day, 500)
+        self.admin.execute(add, (day, "withdrawal", 500, "Cash", alert))
+        fruit = (day, "spent", 40, "Example cash fruit", None)
+        cash = self.admin.execute(add, fruit).fetchone()[0]
+        balances = "SELECT kind, cash_in_hand FROM ledger.v_cash"
+        # An unknown count is missing, not zero.
+        self.assertEqual(
+            self.admin.execute(balances).fetchall(),
+            [("withdrawal", None), ("spent", None)],
+        )
+        old = (date(2026, 7, 5), "spent", 999, "Before the count", None)
+        self.admin.execute(add, old)
+        self.admin.execute(add, (day, "counted", 20, "Count", None))
+        self.assertEqual(
+            self.admin.execute(balances).fetchall(),
+            [
+                ("spent", None),
+                ("counted", 20),
+                ("withdrawal", 520),
+                ("spent", 480),
+            ],
+        )
+        for error, values in (
+            (UniqueViolation, (day, "withdrawal", 500, "Again", alert)),
+            (UniqueViolation, (day, "counted", 1, "Again", None)),
+            (CheckViolation, (day, "withdrawal", 500, "Typed", None)),
+            (CheckViolation, (day, "spent", 0, "Nothing", None)),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(add, values)
+        link = """INSERT INTO ledger.transactions
+                      (cash_id, notification_id, transaction_date, direction,
+                       amount, currency, description)
+                  VALUES (%s, %s, %s, 'debit', 40, 'INR', 'Example cash fruit')
+                  RETURNING transaction_id"""
+        found = self.admin.execute(link, (cash, None, day)).fetchone()[0]
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(link, (cash, alert, day))
+        row = self.admin.execute(
+            """SELECT institution_code, statement_type, match_state, is_final
+               FROM ledger.v_transactions WHERE transaction_id = %s""",
+            (found,),
+        ).fetchone()
+        self.assertEqual(row, ("cash", "cash", "cash", True))
+        # Cash that was lent is linked in the same way as a bank payment.
+        due = self.admin.execute(
+            """INSERT INTO ledger.dues (name, kind)
+               VALUES ('Example cash friend', 'lent') RETURNING due_id"""
+        ).fetchone()[0]
+        self.link(found, "due_id", due, 40)
+        row = self.admin.execute(
+            """SELECT payment, amount, institution_code, cash_id
+               FROM ledger.v_due_payments WHERE due_id = %s""",
+            (due,),
+        ).fetchall()
+        self.assertEqual(row, [("paid", 40, "cash", cash)])
+        seen = self.admin.execute(
+            """SELECT letters, seen FROM ledger.v_descriptions
+               WHERE statement_type = 'cash' ORDER BY 1"""
+        ).fetchall()
+        self.assertEqual(
+            seen, [("BEFORETHECOUNT", 1), ("EXAMPLECASHFRUIT", 1)]
+        )
+
+    def pay(self, reader, day, direction, amount):
+        """Copy one saved statement row into the ledger, and return its ID."""
+        ((found,),) = self.admin.execute(
+            """INSERT INTO ledger.transactions
+                   (source_record_id, transaction_date, direction, amount,
+                    currency, description)
+               SELECT source_record_id, transaction_date, direction, amount,
+                      currency, description
+               FROM source.source_tracker
+               WHERE institution_code = %s AND transaction_date = %s
+                 AND direction = %s AND amount = %s
+               RETURNING transaction_id""",
+            (reader, day, direction, amount),
+        ).fetchall()
+        return found
+
+    def link(self, payment, column, other, amount, status="confirmed"):
+        return self.admin.execute(
+            f"""INSERT INTO ledger.links
+                    (transaction_id, {column}, amount, status, found_by, reason)
+                VALUES (%s, %s, %s, %s, 'person', 'Example')
+                RETURNING link_id""",
+            (payment, other, amount, status),
+        ).fetchone()[0]
+
+    def test_balance_views(self):
+        """The latest statement wins, and alerts fill only the open days."""
+        bank, card = "quality_view_bank", "quality_view_card"
+        for name, first, last, opening, closing, change in (
+            ("view-new", date(2024, 8, 1), date(2024, 8, 31), 60, 75, 15),
+            ("view-old", date(2024, 7, 1), date(2024, 7, 31), 50, 60, 10),
+        ):
+            self.balance(
+                name,
+                "bank_account",
+                "view-bank",
+                (first, last, opening, closing),
+                [(first, change, "Example")],
+                reader=bank,
+            )
+        row = self.admin.execute(
+            """SELECT balance, as_of FROM ledger.v_bank_balances
+               WHERE institution_code = %s""",
+            (bank,),
+        ).fetchall()
+        self.assertEqual(row, [(75, date(2024, 8, 31))])
+        self.balance(
+            "view-card",
+            "credit_card",
+            "view-card",
+            (date(2024, 7, 1), date(2024, 7, 31), 0, 70),
+            [
+                (date(2024, 7, 5), 100, "Example"),
+                (date(2024, 7, 20), -30, "Example refund"),
+            ],
+            reader=card,
+        )
+        self.alert("view-inside", card, date(2024, 7, 5), 100)
+        self.alert("view-after", card, date(2024, 7, 28), 40)
+        self.alert("view-next", card, date(2024, 8, 2), 7)
+        rows = self.admin.execute(
+            """SELECT month, spent, spent_in_alerts, paid_or_refunded,
+                      purchases
+               FROM analytics.v_card_spends WHERE institution_code = %s""",
+            (card,),
+        ).fetchall()
+        self.assertEqual(
+            rows,
+            [
+                (date(2024, 8, 1), 0, 7, 0, 1),
+                (date(2024, 7, 1), 100, 40, 30, 2),
+            ],
+        )
+
+    def test_fixed_deposits(self):
+        from psycopg.errors import CheckViolation, UniqueViolation
+
+        reader = "quality_fd_bank"
+        days = [date(2024, 7, day) for day in (2, 10, 20)]
+        self.balance(
+            "fd",
+            "bank_account",
+            "fd",
+            (date(2024, 7, 1), date(2024, 7, 31), 5000, 4055),
+            [
+                (days[0], -2000, "SWEEP OUT"),
+                (days[1], 1050, "SWEEP IN"),
+                (days[2], 5, "Example"),
+            ],
+            reader=reader,
+        )
+        placed, returned, other = (
+            row[0]
+            for row in self.admin.execute(
+                """SELECT source_record_id FROM source.source_tracker
+                   WHERE institution_code = %s ORDER BY transaction_date""",
+                (reader,),
+            ).fetchall()
+        )
+        add = """INSERT INTO ledger.fixed_deposits
+                     (institution_code, transaction_date, kind, amount,
+                      interest, source_record_id, for_emergency)
+                 VALUES (%s, %s, %s, %s, %s, %s, true)"""
+        self.admin.execute(
+            add, (reader, days[0], "placed", 2000, None, placed)
+        )
+        self.admin.execute(
+            add, (reader, days[1], "returned", 1050, None, returned)
+        )
+        view = """SELECT kind, in_deposits, is_exact
+                  FROM ledger.v_fixed_deposits
+                  WHERE institution_code = %s AND for_emergency"""
+        self.assertEqual(
+            self.admin.execute(view, (reader,)).fetchall(),
+            [("placed", None, None), ("returned", None, None)],
+        )
+        self.admin.execute(
+            add, (reader, date(2024, 7, 1), "opening", 500, None, None)
+        )
+        self.assertEqual(
+            self.admin.execute(view, (reader,)).fetchall(),
+            [
+                ("opening", 500, True),
+                ("placed", 2500, True),
+                ("returned", 1450, False),
+            ],
+        )
+        self.admin.execute(
+            """UPDATE ledger.fixed_deposits SET interest = 50
+               WHERE source_record_id = %s""",
+            (returned,),
+        )
+        self.assertEqual(
+            self.admin.execute(view, (reader,)).fetchall()[-1],
+            ("returned", 1500, True),
+        )
+        # Other deposits of the same bank have their own total.
+        self.admin.execute(
+            """INSERT INTO ledger.fixed_deposits
+                   (institution_code, transaction_date, kind, amount,
+                    for_emergency, interest_rate)
+               VALUES (%s, %s, 'opening', 70, false, 6.25)""",
+            (reader, days[0]),
+        )
+        totals = self.admin.execute(
+            """SELECT DISTINCT ON (for_emergency) for_emergency, in_deposits
+               FROM ledger.v_fixed_deposits WHERE institution_code = %s
+               ORDER BY for_emergency, transaction_date DESC""",
+            (reader,),
+        ).fetchall()
+        self.assertEqual(totals, [(False, 70), (True, 1500)])
+        for error, values in (
+            (UniqueViolation, ("opening", 1, None, None)),
+            (UniqueViolation, ("placed", 2000, None, placed)),
+            (CheckViolation, ("placed", 2000, None, None)),
+            (CheckViolation, ("placed", 5, 1, other)),
+            (CheckViolation, ("returned", 5, 6, other)),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(add, (reader, days[2], *values))
+
+    def test_accounts_assets_and_dues(self):
+        """Links join payments to cards, accounts, assets and people."""
+        from psycopg.errors import CheckViolation, UniqueViolation
+
+        bank, card = "quality_link_bank", "quality_link_card"
+        days = [date(2024, 7, day) for day in range(1, 32)]
+        self.balance(
+            "link-bank",
+            "bank_account",
+            "link-bank",
+            (days[0], days[-1], 1000, 440),
+            [
+                (days[1], -100, "Card bill"),
+                (days[2], -200, "Own account"),
+                (days[3], -150, "Gold"),
+                (days[4], -150, "Friend"),
+                (days[5], 40, "Friend"),
+            ],
+            reader=bank,
+        )
+        self.balance(
+            "link-card",
+            "credit_card",
+            "link-card",
+            (days[0], days[-1], 0, 60),
+            [(days[1], -100, "Payment"), (days[2], 90, "Gold")],
+            reader=card,
+        )
+        bill = self.pay(bank, days[1], "debit", 100)
+        own = self.pay(bank, days[2], "debit", 200)
+        gold = self.pay(bank, days[3], "debit", 150)
+        lent = self.pay(bank, days[4], "debit", 150)
+        back = self.pay(bank, days[5], "credit", 40)
+        paid = self.pay(card, days[1], "credit", 100)
+        gold_card = self.pay(card, days[2], "debit", 90)
+        add = """INSERT INTO ledger.accounts
+                     (name, kind, institution_code, opening_balance,
+                      opening_date)
+                 VALUES (%s, %s, %s, %s, %s) RETURNING account_id"""
+        for values in (
+            ("Example bank", "bank", bank, 1000, days[0]),
+            ("Example card", "card", card, 70, days[0]),
+            ("Example unknown", "bank", None, None, None),
+        ):
+            self.admin.execute(add, values)
+        hidden = self.admin.execute(
+            add, ("Example hidden", "bank", None, 5, days[0])
+        ).fetchone()[0]
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(add, ("Example half", "bank", None, 5, None))
+
+        self.link(bill, "other_transaction_id", paid, 100)
+        self.link(own, "account_id", hidden, 200)
+        balances = self.admin.execute(
+            """SELECT name, balance, printed_balance, difference
+               FROM ledger.v_account_balances WHERE name LIKE 'Example %'
+               ORDER BY name"""
+        ).fetchall()
+        self.assertEqual(
+            balances,
+            [
+                ("Example bank", 440, 440, 0),
+                ("Example card", 60, None, None),
+                ("Example hidden", 205, None, None),
+                ("Example unknown", None, None, None),
+            ],
+        )
+        # The same two sides are linked once, in either order.
+        with self.assertRaises(UniqueViolation):
+            self.link(paid, "other_transaction_id", bill, 1, "suggested")
+        with self.assertRaises(CheckViolation):
+            self.link(bill, "other_transaction_id", bill, 1, "suggested")
+
+        asset = """INSERT INTO ledger.assets
+                       (name, category_id, identifiers, unit)
+                   VALUES (%s, %s, %s, 'grams') RETURNING asset_id"""
+        metal = self.category("Physical gold", "investment")
+        held = self.admin.execute(
+            asset, ("Example gold", metal, ["EXAMPLE22"])
+        ).fetchone()[0]
+        with self.assertRaises(UniqueViolation):
+            self.admin.execute(asset, ("Copy", metal, ["NEW", "EXAMPLE22"]))
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(asset, ("Food", self.category("Milk"), []))
+        entry = """INSERT INTO ledger.asset_entries
+                       (asset_id, entry_date, kind, units, amount, paid_from,
+                        source_table, source_key)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   RETURNING entry_id"""
+        bought = self.admin.execute(
+            entry,
+            (held, days[3], "buy", 5, 240, "payment", "metal_purchases", "1"),
+        ).fetchone()[0]
+        for values in (
+            ("opening", 3, None, "nothing", None, None),
+            ("sell", -2, 110, "payment", None, None),
+        ):
+            self.admin.execute(entry, (held, days[4], *values))
+        for error, values in (
+            (
+                UniqueViolation,
+                ("buy", 5, 240, "payment", "metal_purchases", "1"),
+            ),
+            (CheckViolation, ("buy", -5, 240, "payment", None, None)),
+            (CheckViolation, ("sell", 5, 240, "payment", None, None)),
+            (
+                CheckViolation,
+                ("buy", 5, 240, "payment", "metal_purchases", None),
+            ),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(entry, (held, days[4], *values))
+        # One purchase, paid from a bank and a card.
+        self.link(gold, "entry_id", bought, 150)
+        self.link(gold_card, "entry_id", bought, 90)
+        holding = self.admin.execute(
+            """SELECT held, money_put_in, money_taken_out, unknown_amounts,
+                      is_live
+               FROM analytics.v_holdings WHERE asset_id = %s""",
+            (held,),
+        ).fetchone()
+        self.assertEqual(holding, (6, 240, 110, 1, True))
+        listed = self.admin.execute("""SELECT kind, units, price, payment_found
+               FROM analytics.v_investment_transactions
+               WHERE name = 'Example gold'""").fetchall()
+        self.assertEqual(
+            listed,
+            [
+                ("sell", -2, 55, False),
+                ("opening", 3, None, False),
+                ("buy", 5, 48, True),
+            ],
+        )
+        self.admin.execute(
+            entry, (held, days[5], "sell", -6, None, "payment", None, None)
+        )
+        live = self.admin.execute(
+            "SELECT is_live FROM analytics.v_holdings WHERE asset_id = %s",
+            (held,),
+        ).fetchone()
+        self.assertEqual(live, (False,))
+
+        due = """INSERT INTO ledger.dues
+                     (name, kind, opening_balance, opening_date)
+                 VALUES (%s, %s, %s, %s) RETURNING due_id"""
+        friend, lender = (
+            self.admin.execute(due, values).fetchone()[0]
+            for values in (
+                ("Example friend", "lent", 0, None),
+                ("Example lender", "borrowed", 500, days[0]),
+            )
+        )
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(due, ("Example undated", "lent", 5, None))
+        # A shared bill: a part is lent, and a part repays someone else.
+        self.link(lent, "due_id", friend, 100)
+        repaid = self.link(lent, "due_id", lender, 60, "suggested")
+        confirm = """UPDATE ledger.links SET status = 'confirmed', amount = %s
+                     WHERE link_id = %s"""
+        with self.assertRaises(CheckViolation):
+            self.admin.execute(confirm, (60, repaid))
+        self.admin.execute(confirm, (50, repaid))
+        self.link(back, "due_id", friend, 40, "suggested")
+        view = """SELECT name, owed_to_me, owed_by_me, links_to_confirm, status
+                  FROM ledger.v_dues ORDER BY name"""
+        self.assertEqual(
+            self.admin.execute(view).fetchall(),
+            [
+                ("Example friend", 100, None, 1, "pending"),
+                ("Example lender", None, 450, 0, "pending"),
+            ],
+        )
+        payments = self.admin.execute(
+            """SELECT payment, amount, institution_code, link_status,
+                      transaction_id, source_record_id IS NOT NULL
+               FROM ledger.v_due_payments WHERE name = 'Example friend'"""
+        ).fetchall()
+        self.assertEqual(
+            payments,
+            [
+                ("paid", 100, bank, "confirmed", lent, True),
+                ("received", 40, bank, "suggested", back, True),
+            ],
+        )
+        self.admin.execute("UPDATE ledger.links SET status = 'confirmed'")
+        self.assertEqual(self.admin.execute(view).fetchall()[0][1], 60)
+        self.admin.execute(
+            "UPDATE ledger.dues SET status = 'written off' WHERE due_id = %s",
+            (friend,),
+        )
+        self.assertEqual(self.admin.execute(view).fetchall()[0][1], 0)
+
+    def test_breakdown(self):
+        """Each level adds up, and lent money is never spending."""
+        reader = "quality_breakdown_bank"
+        march, april = date(2023, 3, 31), date(2023, 4, 1)
+        self.balance(
+            "breakdown",
+            "bank_account",
+            "breakdown",
+            (date(2023, 3, 1), date(2023, 4, 30), 1000, 1035),
+            [
+                (march, -10, "Example"),
+                (april, -20, "Example"),
+                (april, -30, "Example"),
+                (april, -100, "Example shared bill"),
+                (april, 5, "Example refund"),
+                (april, 190, "Example"),
+            ],
+            reader=reader,
+        )
+        choose = """UPDATE ledger.transactions
+                    SET category_id = %s, status = 'confirmed',
+                        decided_by = 'person', reason = 'Example'
+                    WHERE transaction_id = %s"""
+        ids = {}
+        for day, way, amount, name, kind in (
+            (march, "debit", 10, "Milk", "expense"),
+            (april, "debit", 20, "Milk", "expense"),
+            (april, "debit", 30, "Rent", "expense"),
+            (april, "debit", 100, "Eating out", "expense"),
+            (april, "credit", 5, "Purchase refund", "refund"),
+        ):
+            ids[amount] = self.pay(reader, day, way, amount)
+            self.admin.execute(
+                choose, (self.category(name, kind), ids[amount])
+            )
+        self.pay(reader, april, "credit", 190)
+        due = self.admin.execute(
+            """INSERT INTO ledger.dues (name, kind)
+               VALUES ('Example dinner', 'lent') RETURNING due_id"""
+        ).fetchone()[0]
+        self.link(ids[100], "due_id", due, 60)
+        view = """SELECT month, type, category, sub_category, amount
+                  FROM analytics.v_breakdown
+                  WHERE financial_year = %s AND type IN
+                        ('expense', 'refund', 'not decided')"""
+        self.assertEqual(
+            self.admin.execute(
+                view + " AND month IS NULL", ("FY2022-23",)
+            ).fetchall(),
+            [
+                (None, "expense", None, None, 10),
+                (None, "expense", "Food: essential", None, 10),
+                (None, "expense", "Food: essential", "Milk", 10),
+            ],
+        )
+        rows = self.admin.execute(
+            view + " AND month IS NOT NULL", ("FY2023-24",)
+        ).fetchall()
+        self.assertEqual(
+            [row[1:] for row in rows if row[2] is None],
+            [
+                ("expense", None, None, 90),
+                ("not decided", None, None, -190),
+                ("refund", None, None, 5),
+            ],
+        )
+        # The own share of the shared bill stays, and the lent part does not.
+        self.assertIn(
+            (april, "expense", "Food: outing", "Eating out", 40), rows
+        )
+        self.assertEqual({row[0] for row in rows}, {april})
+
+    def test_book_keeper_cannot_reach_the_ledger(self):
+        from psycopg.errors import InsufficientPrivilege
+
+        with self.assertRaises(InsufficientPrivilege):
+            self.db.execute("SELECT 1 FROM ledger.transactions")
 
     def vested(self, name, content, received="2026-08-12T21:40:30+05:30"):
         """Save one invented email through the real export and reader."""
