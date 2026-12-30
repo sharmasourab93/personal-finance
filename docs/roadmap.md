@@ -41,7 +41,9 @@ The [changelog](../CHANGELOG.md) has the details.
    statement.
 4. **Ledger:** link transfers, card payments and refunds so nothing is counted
    twice. It also covers PPF and fixed deposits. The [data model](data-model.md#planned-ledger) explains why.
-5. **Reporting:** summaries built from the ledger, not from raw statements. The goal is
+5. **Monthly quality report:** a [scheduled job](proposals/monthly-quality-report.md) that
+   runs the quality checks on the 15th and saves a report in S3. Emails come after that.
+6. **Reporting:** summaries built from the ledger, not from raw statements. The goal is
    to replace the maintainer's spreadsheet.
 
 The [proposals](proposals/README.md) cover the first three. The ledger comes before

@@ -2,7 +2,8 @@
 
 **Proposed for later deployment.** The [current-year review](../../personal_finance/data-auto-deploy/review/current_year_quality.sql)
 runs manually against Aurora. It reads the existing quality views and source
-tables. No worker, alert or repair is enabled by this proposal.
+tables. No worker, alert or repair is enabled by this proposal. The first automated
+step is the [monthly quality report](monthly-quality-report.md), after the Ledger.
 
 ## Decision to support
 

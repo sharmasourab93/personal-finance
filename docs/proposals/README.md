@@ -13,6 +13,7 @@ One design document for each phase, from email to database.
 | [Next sources and the asset register](next-sources.md) | Next | Partly built | Checks before the ledger, and the asset register |
 | [Quality after ingestion](ingestion-quality.md) | Before Ledger | Proposed | Current-year checks, review and alerts |
 | [Ledger](ledger.md) | Next | Planned, for review | Its rules, tables, checks and order of work, and what no statement gives |
+| [Monthly quality report](monthly-quality-report.md) | After Ledger | Planned | A scheduled Lambda that saves the check results in S3 on the 15th |
 
 Update the status here and at the top of the proposal when a phase changes.
 The [roadmap](../roadmap.md) shows how the phases fit the wider plan.
