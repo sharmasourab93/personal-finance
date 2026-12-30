@@ -8,6 +8,15 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Ledger plan
+
+- The plan now decides what each movement is before it gets a category. It starts with
+  card payments and transfers, and checks the balances at the end.
+- Rules map repeated descriptions to categories. A person approves a rule once, not each
+  transaction, and a choice made by a person is never changed.
+- Added the full list of expense, income, investment, transfer and refund categories. A
+  loan instalment is an outgo: its interest is an expense and its principal a repayment.
+
 ### Monthly quality report
 
 - A plan for a scheduled Lambda that runs the quality checks on the 15th of each month
