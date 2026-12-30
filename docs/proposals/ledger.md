@@ -1,21 +1,258 @@
 # Ledger
 
-**In progress.** All the tables are written in migrations `ledger/0030` to `0050`. Nothing fills them yet.
-The source layer says what each statement printed. The ledger says what it
-meant, so that money moved between your own accounts is never counted as spending or income. The
-[data model](../data-model.md#planned-ledger) explains why it is needed. See
-[all proposals](README.md).
+**In progress.** The tables are live on dev in migrations `ledger/0030` to `0050`. The job that
+fills them is written in `personal_finance/ledger/`, without the stages for income and assets, and is not
+deployed. Migrations `0052` and `0053` add its log and its login. The [data model](../data-model.md#planned-ledger) explains why the ledger
+is needed. See [all proposals](README.md).
 
 Never add amounts, names, account references or holdings here.
 
-## Scope
+**Contents:** [the plan in points](#the-plan-in-points), then the reference: [tables and fields](#tables),
+[category list](#category-list), [rules](#rules) and [checks](#checks-that-must-always-pass).
 
-- Start with the current and the previous financial year, from 1 April 2025. Older rows stay
-  in the source tables, and gaps in them do not hold up the ledger.
-- A holding bought before that date enters as an opening position.
-- Finish the [data tests](next-sources.md#data-tests) first. The ledger cannot repair a missing or
-  repeated row.
-- Out of scope: tax calculations, prices and reports. They belong to the analytics layer.
+## The plan in points
+
+### 1. What the ledger does
+
+- It says what each bank, card, alert and cash transaction **means**, and what it **belongs to**.
+- It reads `source` and never changes it. Reports are in `analytics`, and the ledger never reads them.
+- It covers 1 April 2025 onwards. An older holding enters as an opening amount.
+- Tax, prices and the dashboard are not part of it.
+
+### 2. When it runs
+
+- On the 15th at 06:00 India time. Statements are collected on the 14th, and the
+  [monthly report](monthly-quality-report.md) follows at 09:00.
+- The schedule stays **off** until two months are correct. Until then a person starts it.
+- It has a **check only** mode, which shows the counts and saves nothing.
+
+### 3. The stages
+
+Each run goes through the same stages in the same order:
+
+| # | Stage | What it does | Writes to | Status |
+|---|---|---|---|---|
+| 1 | `add_rows` | Adds new bank and card rows, alerts and typed cash. An alert and its statement row share one row. | `transactions` | Written |
+| 2 | `use_due_links` | Marks payments that a person linked as lent, returned, borrowed or repaid | `transactions` | Written |
+| 3 | `match_transfers` | Pairs card bills with bank payments, and both sides of an own transfer | `links` | Written |
+| 4 | Match income and loan | Finds the salary, bond interest and loan instalments from their own records | `transactions`, `links` | Planned |
+| 5 | Match assets | Adds what was bought or sold, and links it to its payment | `asset_entries`, `links` | Planned |
+| 6 | `apply_rules` | Uses the approved rules on what is left | `transactions` | Written |
+| 7 | `fill_cash_and_deposits` | Adds withdrawals, cash deposits and fixed deposits | `cash_transactions`, `fixed_deposits` | Written |
+| 8 | `give_likely_type` | Gives the rest a [likely type](#when-no-rule-matches), still "not sure" | `transactions` | Written |
+| 9 | `check` | Stops if a source row is missing. Compares balances and counts what a person must decide. | the log | Written |
+
+- **Matching comes before rules.** Text can mislead: an own transfer can carry a note such as "loan repayment".
+- **The text can still stop a match.** When a rule reads one side as something else, such as interest, the other
+  side must read as a transfer.
+- If a stage fails, the later ones do not run. A card bill that was not matched could become an expense.
+
+### 4. How a category is chosen
+
+First the **type** is decided, then the category. The first answer wins:
+
+| Order | Who decides | Example | Status |
+|---|---|---|---|
+| 1 | A person | Marked as rent | `confirmed` |
+| 2 | A match with another record | The amount and date of a fund order | `suggested`, until its kind of match is trusted |
+| 3 | An approved rule | `DMART` is ration | `confirmed` |
+| 4 | The likely type | Unknown card purchase: expense | `not_sure`, or `suggested` for small amounts |
+
+What each type is based on:
+
+| Type | Based on | Where the category comes from |
+|---|---|---|
+| **Income** | The payslip for salary, `bond_transactions` for bond interest, and approved rules for bank interest and dividends | The record or the rule. An unknown credit is **never** guessed as income. |
+| **Investment, redemption** | A match with a fund, PPF, bond, metal or US record. Without one, an approved rule. | The **asset**, such as large cap funds or physical gold. With only a rule, "To be matched". |
+| **Expense** | Approved rules on the description, and the interest part of a loan | The rule |
+| **Loan repayment** | `loan_payments` splits the instalment | Principal, interest and fee are separate parts |
+| **Self transfer** | Both sides are found | Own account, or card payment |
+| **Transfer** | A person's link to a due | Lent, returned, borrowed or repaid |
+| **Withdrawal, deposit** | An approved rule, such as `ATM` | The rule |
+| **Refund** | A card credit that is not a bill payment | The rule. It never becomes income. |
+
+- **A later match replaces a rule or a likely type,** because a record can arrive after its payment. It never
+  replaces a person's choice.
+- **The direction must fit.** A rule for an expense cannot be used on a credit, or one for income on a debit.
+- Money sent to a broker is one investment. Buying shares with it later is not a second one.
+- **The salary credit is the net pay.** Basic pay, tax and other lines stay in the payslip rows, and reports
+  read them there. They are not copied into the ledger.
+- Every category stores who chose it and why. Every change is kept in `decisions`.
+
+### 5. Investments and assets
+
+One chain: **payment → what was bought → what is owned.**
+
+- `transactions` holds the payment, `asset_entries` what was bought or sold, and `assets` what is owned.
+- `links` joins the payment to the entry. One purchase can have several payments.
+
+What must be loaded before an entry is added:
+
+| Asset | Added when this is loaded | Then checked against | Payment |
+|---|---|---|---|
+| Funds | The order email or the CDSL statement | CDSL units | Bank row |
+| Shares and ETFs | The contract note | CDSL units | Broker cash |
+| PPF | The PPF row | The bank | Bank row |
+| Bonds | The bond row | The interest received | Bank row or broker cash |
+| US cash and funds | The US account file | The deposit | Bank row, then US cash |
+| Metals | The purchase row | The item list | Several bank, card or cash rows |
+| **EPF** | **The payslip of the month** | `retirement_transactions` | None. Taken from salary, or paid by the employer. |
+| **NPS** | **The NPS transaction and the payslip of that month** | The units in the NPS statement | None from salary. A bank row for an own deposit. |
+| Employer shares | The share plan row and the payslip | The payslip amounts | None |
+
+- **Nothing is added from half of the evidence.** With a payslip but no NPS transaction, the month waits. With
+  an NPS transaction but no payslip, it waits too.
+- **An NPS transaction belongs to the payslip of the month before.** This fits all 18 transactions since April
+  2025. The amount alone cannot decide, because it is the same in most months.
+- The NPS amount can be slightly lower than the payslip, by about 0.3% in 2025. Up to 0.5% is accepted, and the
+  difference is stored as a charge. A larger one goes to review.
+- NPS arrives some weeks after the payslip, so a month of waiting is normal.
+- A wait longer than 75 days is shown for review.
+
+### 6. Resuming after a crash
+
+A resumed run and a new run must never be confused, so the difference is stored, not guessed:
+
+- **A run writes all its stages to `run_stages` as `pending` before it starts.**
+- **A run has a cutoff,** the time it began. Each stage uses only source rows that were loaded before it. A
+  resumed run therefore works on the same rows as the first attempt.
+- **The load time** is `completed_at` in `bookkeeper_tracker` for statement rows, joined by `statement_uuid`, and
+  `ingested_at` for alerts. Eight tables that are loaded by hand have neither: `bonds`, `bond_transactions`,
+  `metal_items`, `metal_purchases`, `loan_payments`, `retirement_transactions`, `share_plan_transactions` and
+  `holding_changes`. Decide with the income and asset stages whether they need a load time.
+- **A stage saves its results and its `done` mark together.** Both are saved or neither is, so a stage is never
+  half done.
+- **Starting the job always looks for an unfinished run first:**
+
+| Last run | What happens |
+|---|---|
+| Completed | A new full run, with a new number and a new cutoff |
+| Failed or crashed | The **same run number** continues at the first stage that is not done |
+| Still running | Nothing. The second start stops. |
+| Abandoned by a person | A new full run |
+
+- Stages do not depend on this for safety. Each one also skips what the ledger already has.
+
+### 7. The log
+
+**`runs`**: one row for each run
+
+| Field | Meaning |
+|---|---|
+| `run_id`, `kind` | The number, and `full` or `open records` |
+| `started_by` | `schedule` or `person` |
+| `state` | `running`, `failed`, `completed` or `abandoned` |
+| `cutoff` | Source rows loaded after this time wait for the next run |
+| `attempts`, `running_until` | How often it was started, and when a crashed run stops blocking others |
+| `started_at`, `finished_at`, `code_version` | When, and with which code |
+| `summary` | Counts from the last check |
+
+**`run_stages`**: one row for each stage of a run
+
+| Field | Meaning |
+|---|---|
+| `run_id`, `stage`, `position` | Which stage, and its place in the order |
+| `output_table` | Where its records go |
+| `state` | `pending`, `running`, `done` or `failed` |
+| `records_read`, `added`, `changed`, `waiting`, `failed` | Counts |
+| `attempts`, `started_at`, `finished_at` | How often, and how long |
+| `reason_code` | Why it failed. Never a name, an amount or a description. |
+
+### 8. One run at a time
+
+- One run is expected, but AWS can send a scheduled event twice, and a person can start one during another.
+- The log is the lock: the database allows only one run that is `running`.
+- A crash cannot block the job for long. The mark ends 20 minutes after the last stage began.
+
+### 9. Trying again
+
+| Cause | What happens |
+|---|---|
+| Temporary, such as the database waking up | The stage is tried up to 3 times |
+| A write that timed out | The stage first checks whether its `done` mark was saved |
+| An error in the code or data | The run stops as `failed`. A person starts it again after the fix, and it resumes. |
+
+It never tries until it succeeds. The same error would only repeat.
+
+### 10. Records that fail or wait
+
+**`open_records`** holds each record that a stage could not finish:
+
+| Field | Meaning |
+|---|---|
+| `source_table`, `source_key`, `stage` | Which record, and where it stopped. Unique together. |
+| `state` | `failed`, `waiting`, `solved` or `ignored` |
+| `reason_code` | Such as `direction_unknown`, `category_changed` or `payslip_missing` |
+| `attempts`, `first_seen`, `last_tried` | Its history |
+
+- **One bad record does not stop the others.** Every run tries the open ones again.
+- An **open records** run uses the same stages on only these records. There is no second version of the code.
+- A stage fails as a whole when more than 5% of its records fail, and at least 10. That points to a mistake in
+  the code.
+- While a record is `failed`, the report says that the totals are incomplete.
+- **Two possible matches are not a failure.** They go to a person for review.
+
+### 11. The code
+
+One package, `personal_finance/ledger/`:
+
+| Part | Its one job |
+|---|---|
+| `lambda_handler.py` | Reads the event and starts the runner |
+| `runner.py` | Order of stages, resume, lock and log. It knows nothing about money. |
+| `stages/` | One small class for each stage |
+| `matching/` | Compares records and returns pairs. No database. |
+| `assets/` | One reader for each kind of asset |
+| `categories/` | Rules, direction and likely type. No database. |
+| `storage/` | All SQL, and nothing else |
+| `models.py` | The records that the parts exchange. They cannot be changed after they are made. |
+
+How the design principles apply:
+
+| Principle | In this code |
+|---|---|
+| **Single responsibility** | A stage decides, `storage` saves, and the runner orders. None does the work of another. |
+| **Open for extension** | A new asset is a new reader in `assets/`, and a new stage is a new class in the list. The runner does not change. |
+| **Substitution** | Every stage has the same form: `name`, `output_table` and `run(context)`, which returns counts. One shared test runs against each stage. |
+| **Small interfaces** | A stage receives only the storage that it uses |
+| **Dependencies passed in** | Stages receive their storage and clock, so tests use simple stand-ins and no AWS |
+
+- Plain functions come before classes, and a pattern is used only where it removes repetition.
+- The Aurora client of BookKeeper is reused and not copied. BookKeeper keeps working as it does now.
+- Every stage is tested for: a normal run, a second run that adds nothing, a crash and a resume, one bad
+  record, and a person's choice that stays.
+
+### 12. Safety
+
+- A new login, `ledger_writer`, reads `source` and writes only to `ledger`. It cannot delete, and it cannot change
+  categories, rules, accounts, assets or dues. BookKeeper has no access to the ledger.
+- A new table needs its own grant. The stage for assets must add one for `asset_entries`.
+- A person's choice is never changed.
+- Logs hold counts and reason codes only.
+- Matches start as `suggested`. After a person has checked a sample of one kind, that kind can confirm itself.
+
+### 13. Order of work
+
+1. Migrations for `runs`, `run_stages`, `open_records` and the `ledger_writer` login.
+2. The runner with its log, lock and resume, tested with invented stages.
+3. Stages 1 to 3: rows with their alerts, a person's links and transfers.
+4. Stages 6 to 9: rules, cash, deposits, likely type and checks.
+5. **A trial on real rows, read-only, with nothing saved.** A person checks the result.
+6. Stages 4 and 5: income, loan and assets. Funds, PPF, bonds and US deposits first, then EPF, NPS and
+   employer shares, then metals and broker shares. A second trial follows.
+7. Commands to load and approve rules, and to link a payment to a person.
+8. The Lambda, its deployment and its schedule, turned off.
+9. **Opening amounts** on 1 April 2025, typed by a person. The transactions must then explain every printed
+   balance.
+10. The schedule is turned on after two correct months.
+
+**Later:** refunds paired with their purchases.
+
+### 14. What a person provides
+
+- Approval of the rules, from a list with the matches of each one
+- Cash in hand, deposits on 1 April 2025, and the names of people who owe or are owed money
+- The password of the new login, set in AWS
 
 ## Details that no statement gives
 
@@ -40,7 +277,7 @@ Never add amounts, names, account references or holdings here.
   own account, not spending.
 - **Months the bank never emailed:** they stay missing. The ledger marks the month as incomplete.
 
-## How it works
+## Tables
 
 First decide what each movement of money **is**. Only then give it a category.
 
@@ -81,6 +318,8 @@ principal, which is a loan repayment. It is split into parts that add up to the 
 | `asset_entries` | Each time that an asset goes up or down | Written |
 | `dues` | Each person or loan that owes money or is owed money | Written |
 | `links` | Which payment belongs to which card bill, transfer, asset or due | Written |
+| `runs`, `run_stages` | [The log](#7-the-log) of the job | Written |
+| `open_records` | [Records that failed or wait](#10-records-that-fail-or-wait) | Written |
 
 Descriptions, rules, decisions, accounts, assets, dues and links are private. They stay in Aurora or in a private file, like the
 bond rows, and never enter the repository.
@@ -356,30 +595,6 @@ A second test, in which each row could be used once, linked 89%. The links still
 - **An alert may never become final,** for example after a declined payment or a changed amount.
 - The link is stored only in the ledger. `source` stays read-only for this job.
 
-## The monthly job
-
-A **Ledger Lambda** adds and categorises the rows. It is separate from BookKeeper, and its database role can
-read `source` and write only to `ledger`.
-
-| Order | Step |
-|---|---|
-| 1 | Add statement rows and alerts that are not in `transactions` yet |
-| 2 | Join each alert with its statement row |
-| 3 | Find cash withdrawals and deposits, and add them to `cash_transactions`. Do the same for `fixed_deposits`. |
-| 4 | Add the cash that was spent or received to `transactions` |
-| 5 | Match card payments, transfers, investments and income |
-| 6 | Apply the approved rules to the rest, then the [likely type](#when-no-rule-matches) |
-| 7 | Check the balances, suggest new rules and list what a person must decide |
-
-- **When:** on the 15th at 06:00 India time. Statements are collected on the 14th, and the
-  [monthly report](monthly-quality-report.md) follows at 09:00.
-- **It is safe to repeat.** A second run adds nothing twice and never changes a person's choice.
-- **It saves everything or nothing.** A failed run leaves the ledger as it was.
-- **First by hand.** The Lambda is built with its schedule turned off, and is started by hand until two
-  months are correct.
-- Alerts are also collected only once a month. To see provisional spending during the month, both the alert
-  collection and this job must run more often.
-
 ## Learning categories from descriptions
 
 **Approve rules, not transactions.** One approved rule sorts every past and future transaction that it
@@ -417,24 +632,19 @@ matches.
 | `mixed`, or rules that disagree | Ask |
 | Unknown, below a small amount | "Other expense", marked as automatic. It can be changed later. |
 | Unknown, above that amount | Ask |
-| Marked by a person | Never changed by the monthly run |
+| Marked by a person | Never changed by the job |
 
 The monthly report shows the total of automatic "other expense", so it cannot hide a growing cost.
 
-### Each month
+### New rules
 
-1. Add new transactions, then match transfers, card payments, investments and income.
-2. Apply the approved rules.
-3. Suggest new rules: from a payee that a person marked the same way twice, and from new descriptions
-   that repeat. Show each one with its matches and total, for one yes or no.
-4. Ask about the few that are left, largest amount first.
-5. Check the rules. A rule that a person corrects twice returns to `suggested`.
+- After a run, suggest a rule for a payee that a person marked the same way twice, and for new descriptions
+  that repeat. Show each one with its matches and total, for one yes or no.
+- Ask about the few that are left, largest amount first.
+- A rule that a person corrects twice returns to `suggested`.
 
 **The first run** uses every stored description, including those before 1 April 2025. They add
 knowledge, but only rows in scope enter the ledger.
-
-**Matching comes before rules.** Text can mislead: a transfer between own accounts can carry a note
-such as "loan repayment".
 
 ## Category list
 
@@ -699,8 +909,8 @@ Date limits to start with. Check them in the data tests before using them:
 | **Card payment** | A transfer to the card. A bill paid in parts stays as separate payments. |
 | **Refund or reversal** | Lowers the category of the purchase. Without a purchase it still lowers spending. It is never income. |
 | **Fees, interest and GST** | Their own categories, never part of the purchase |
-| **Salary** | Post the gross pay from the slip. Split it into net pay, tax, provident fund, share plan and other deductions. The bank credit must equal the net pay. |
-| **Employer contributions** | Income and an asset at the same time. They never reach the bank. |
+| **Salary** | The bank credit must equal the net pay on the payslip. The other lines stay in the payslip rows. |
+| **Employer contributions** | An asset entry, paid by the employer. They never reach the bank, so they are not in `transactions`. A report on income reads them from the payslip. |
 | **Broker funding** | An investment, held as broker cash. Buying shares only turns that cash into shares. |
 | **Share and fund orders** | Take the units from one source for each asset, and use CDSL only as a check. Charges get their own line. |
 | **Dividends and interest** | Income before tax. Tax deducted is a separate line, and the bank credit is what is left. |
@@ -742,26 +952,7 @@ Date limits to start with. Check them in the data tests before using them:
 | Dues | No pending due is below zero, and a closed one is zero |
 | Holdings | Units equal the CDSL, NPS and Vested units on the same date |
 
-## Order of work
-
-Each step needs its own review, a migration, synthetic tests and a check on real rows.
-
-1. **Set up.** Create all the tables: first categories, rules, cash, transactions and decisions, then
-   accounts, assets, asset entries, dues and links.
-2. **First Lambda,** with its schedule turned off. It adds the statement rows and alerts, joins them, adds
-   the cash withdrawals, matches card payments and own transfers, and applies the approved rules.
-3. **Assets.** Link funds, PPF, bonds and US deposits first. EPF, NPS, employer shares, metals and broker
-   shares follow.
-4. **Receivables and liabilities:** money lent and borrowed, deposits and the loan.
-5. **Income and what is left:** split the salary, link interest and dividends, then fees and rows that are not
-   sure.
-6. **Balance check.** Open each account on 1 April 2025. The transactions must explain every printed
-   balance.
-7. **Schedule,** after two correct months.
-
-Spending can be compared with the spreadsheet after step 2. It is final only after step 6.
-
-### Compared with the spreadsheet
+## Compared with the spreadsheet
 
 The ledger decides what each transaction means and what it is linked to. The views that look like the sheets
 belong to the `analytics` schema and only read. The first ones are written, and the rest follow the ledger.

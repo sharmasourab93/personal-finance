@@ -8,6 +8,23 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Monthly AI audit proposal
+
+- Documented a [monthly read-only audit and owner-approved corrections](docs/proposals/ai-quality-auditor.md),
+  including signed email approval and rejection, a pilot with writes disabled, security checks
+  and revised monthly AWS cost estimates.
+  No audit or correction job has been enabled.
+
+### Ledger job
+
+- `personal_finance/ledger/` fills the ledger from the bank, card and alert rows. It joins alerts
+  with their statement rows, pairs card bills and own transfers, applies the approved rules,
+  follows cash and fixed deposits, and gives the rest a likely type. It is not deployed yet.
+- Each stage saves its work and its progress together, so a failed run continues where it
+  stopped. Only one run works at a time.
+- Failures are sent to CloudWatch with the name of the stage and a fixed reason.
+- Migrations `0052` and `0053` add the log of the job and its own login.
+
 ### Ledger fixes
 
 - An alert and its statement row that were saved apart can be joined later. One row replaces

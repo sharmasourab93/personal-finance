@@ -33,10 +33,11 @@ and documentation disagree, trust the code and report the mismatch.
 |---|---|
 | `personal_finance/email_reader/` | Lambda for Gmail discovery, stream dispatch and extraction |
 | `personal_finance/book_keeper/` | Lambda that parses statement PDFs and writes to Aurora |
+| `personal_finance/ledger/` | Job that fills the `ledger` schema. Not deployed yet. |
 | `personal_finance/data-auto-deploy/` | Migration runner and ordered SQL |
 | `infra/cfn/`, `infra/params/` | CloudFormation templates and their parameters |
 | `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
-| `tests/` | One folder for each area: `book_keeper`, `email_reader`, `data_auto_deploy` and `privacy` |
+| `tests/` | One folder for each area: `book_keeper`, `email_reader`, `ledger`, `data_auto_deploy` and `privacy` |
 
 `book_keeper/receipt_readers/` is not implemented. `sql/ledger/` holds empty tables and the
 category names, and nothing fills them yet. In `sql/analytics/`, only `v_card_spends` shows data
@@ -54,6 +55,7 @@ python -m pytest
 # By area
 python -m pytest tests/email_reader
 python -m pytest tests/book_keeper
+python -m pytest tests/ledger
 python -m pytest tests/data_auto_deploy
 python -m pytest tests/privacy
 
@@ -111,6 +113,13 @@ everything on merges to `dev` and manual runs.
   `book_keeper` package.
 - A new test area also needs an entry in
   `.github/scripts/select-test-areas.sh`.
+
+**Ledger job**
+- A stage must be safe to run twice, and must never change a row that a person decided.
+- The runner knows nothing about money. Decisions belong in `matching/` and `categories/`, and all SQL in
+  `storage/`.
+- `runs` is the lock and the resume point. A stage and its `done` mark are saved in one transaction. This is
+  why a stage can be tried again after a timeout.
 
 **Boundaries**
 - Only the Email Reader unlocks PDFs. BookKeeper expects unlocked files.

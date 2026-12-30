@@ -13,6 +13,9 @@ fi
 areas=()
 while IFS= read -r file; do
   case "$file" in
+    # The ledger uses the same Aurora client.
+    personal_finance/book_keeper/database_writer/*)
+      areas+=(book_keeper ledger) ;;
     personal_finance/book_keeper/* | tests/book_keeper/* | \
       .github/scripts/build-lambda.sh)
       areas+=(book_keeper) ;;
@@ -26,6 +29,8 @@ while IFS= read -r file; do
     personal_finance/data-auto-deploy/* | tests/data_auto_deploy/* | \
       .github/scripts/select-schema-files.py)
       areas+=(data_auto_deploy) ;;
+    personal_finance/ledger/* | tests/ledger/*)
+      areas+=(ledger) ;;
     tests/privacy/* | .githooks/* | .gitignore | \
       .github/scripts/check-sensitive-data.py | \
       .github/sensitive-data-allowlist.txt)
@@ -35,7 +40,7 @@ while IFS= read -r file; do
       .github/scripts/check-lambda-package.py | \
       .github/scripts/select-test-areas.sh | \
       .github/workflows/personal-finance-unittests.yml)
-      areas+=(book_keeper email_reader data_auto_deploy privacy) ;;
+      areas+=(book_keeper email_reader ledger data_auto_deploy privacy) ;;
   esac
 done <<< "$files"
 
