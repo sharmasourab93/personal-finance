@@ -9,7 +9,7 @@ This document covers what is stored, and what stops it from being wrong.
 | Layer | Purpose | Status |
 |---|---|---|
 | **Source** | What each statement says, unchanged | Deployed |
-| **Ledger** | What the transactions mean, with transfers matched | First tables written. Nothing fills them yet. |
+| **Ledger** | What the transactions mean, with transfers matched | Tables written. Nothing fills them yet. |
 | **Analytics** | Summaries for reporting | Planned |
 
 Source rows are kept as evidence. Categories and corrections belong in later
@@ -310,7 +310,7 @@ See the [contributing guide](../CONTRIBUTING.md#change-the-database-schema).
 
 ## Ledger tables
 
-Migrations `ledger/0030` to `0036` create the first tables. Nothing fills `transactions` yet. The
+Migrations `ledger/0030` to `0043` create the tables. Nothing fills `transactions` yet. The
 [ledger plan](proposals/ledger.md#fields) lists every field.
 
 | Table or view | Holds |
@@ -320,6 +320,13 @@ Migrations `ledger/0030` to `0036` create the first tables. Nothing fills `trans
 | `transactions` | Each bank, card, alert and cash transaction, with its category and the reason for it |
 | `cash_transactions` | Cash withdrawn, deposited, spent and received |
 | `decisions` | Every change of a category or a rule. Triggers add the rows, so manual changes are kept too. |
+| `fixed_deposits` | Money put into fixed deposits, and what came back |
+| `accounts` | Own bank accounts and cards, with an opening balance |
+| `assets`, `asset_entries` | What is owned, and each time that it goes up or down |
+| `dues` | Each person or loan that owes money or is owed money |
+| `links` | Which payment belongs to which card bill, transfer, asset or due |
+| `v_bank_balances`, `v_card_spends` | The last printed balance of each bank, and the monthly spending on each card. They read only `source`, so they work already. |
+| `v_account_balances`, `v_fixed_deposits`, `v_holdings`, `v_dues` | The balance of each account, the total in deposits, the assets held and what is still owed |
 | `v_transactions` | One readable line for each transaction. Start here. |
 | `v_cash` | The cash in hand after each row of `cash_transactions` |
 | `v_descriptions` | Every description, with how often it was seen |

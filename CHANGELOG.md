@@ -10,6 +10,10 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### Ledger tables
 
+- `v_bank_balances` shows the last balance of each bank, and `v_card_spends` the monthly spending
+  on each card. Both read only the source rows.
+- Migrations `ledger/0038` to `0043` add fixed deposits, accounts, assets, dues and the links that
+  join payments to them, with a view of each balance.
 - Migrations `ledger/0030` to `0036` add the categories, the category rules, the transactions and the
   history of decisions, with the names of every category. No rows are added to the
   transactions yet.
@@ -21,8 +25,7 @@ by merged pull request, newest first. Dates are merge dates.
   typed by hand. `v_cash` shows the cash in hand.
 - The plan links payments to assets with three simple tables: `assets`, `asset_entries` and
   `links`. They replace the movements and lines of the earlier plan.
-- The plan now covers receivables and liabilities, and lists the fields of the remaining
-  tables: `accounts`, `assets`, `asset_entries`, `dues` and `links`.
+- The plan now covers receivables and liabilities.
 
 ### Ledger plan
 

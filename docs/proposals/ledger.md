@@ -1,6 +1,6 @@
 # Ledger
 
-**In progress.** The first tables are written in migrations `ledger/0030` to `0036`, with a table for cash. Nothing fills them yet.
+**In progress.** All the tables are written in migrations `ledger/0030` to `0043`. Nothing fills them yet.
 The source layer says what each statement printed. The ledger says what it
 meant, so that money moved between your own accounts is never counted as spending or income. The
 [data model](../data-model.md#planned-ledger) explains why it is needed. See
@@ -75,11 +75,12 @@ principal, which is a loan repayment. It is split into parts that add up to the 
 | `cash_transactions` | Cash withdrawn, deposited, spent and received | Written |
 | `transactions` | Each bank, card, alert and cash transaction, with its category | Written |
 | `decisions` | Every change of a category or a rule, with the old and new value. Rows are only added. | Written |
-| `accounts` | Own bank accounts and cards, with the balance on 1 April 2025 | For review |
-| `assets` | Each thing that is owned, such as a fund, gold or PPF | For review |
-| `asset_entries` | Each time that an asset goes up or down | For review |
-| `dues` | Each person or loan that owes money or is owed money | For review |
-| `links` | Which payment belongs to which card bill, transfer, asset or due | For review |
+| `fixed_deposits` | Money put into fixed deposits, and what came back | Written |
+| `accounts` | Own bank accounts and cards, with the balance on 1 April 2025 | Written |
+| `assets` | Each thing that is owned, such as a fund, gold or PPF | Written |
+| `asset_entries` | Each time that an asset goes up or down | Written |
+| `dues` | Each person or loan that owes money or is owed money | Written |
+| `links` | Which payment belongs to which card bill, transfer, asset or due | Written |
 
 Descriptions, rules, decisions, accounts, assets, dues and links are private. They stay in Aurora or in a private file, like the
 bond rows, and never enter the repository.
@@ -194,10 +195,22 @@ prices, so it is calculated in the analytics layer.
 - Triggers write `decisions`, so a change made by hand is recorded too.
 - The database does not check that the parts of a split add up. The monthly job must.
 
-### Fields to review
+### Fields of accounts, deposits, assets, dues and links
 
-These tables are not written yet. Each becomes a migration after the fields are agreed. None of them changes
-the tables above.
+**`fixed_deposits`**: one list for each bank, like the cash list
+
+| Field | Meaning |
+|---|---|
+| `fd_entry_id` | Primary key |
+| `institution_code`, `transaction_date`, `amount` | The bank, the day and the amount |
+| `kind` | `opening`, typed once for each bank, `placed` or `returned` |
+| `interest` | The part of a returned amount that is income. Typed by hand. Empty means unknown. |
+| `source_record_id`, `notification_id` | The bank row or alert. Empty only for `opening`. |
+| `note` | A person's comment |
+
+- **A fixed deposit is an investment.** Money that comes back is a redemption, and only its interest is income.
+- The bank rows do not say which deposit was closed, so the table follows the total of each bank.
+- While interest is unknown, the total in deposits is too low. The view marks it as not exact.
 
 **`accounts`**: one row for each own bank account and card
 
@@ -220,11 +233,11 @@ One `institution_code` is one account today. Card numbers that share a statement
 | `name` | A short name. Unique. |
 | `category_id` | Foreign key to an investment category, such as gold or large cap funds |
 | `identifiers` | How the sources name it: ISIN, symbol, fund name or bond code. A name belongs to one asset only. |
-| `unit` | `units`, `grams` or `money`. EPF, PPF, fixed deposits, broker cash and US cash are counted in money. |
+| `unit` | `units`, `grams` or `money`. EPF, PPF, broker cash and US cash are counted in money. |
 | `currency` | Rupees or dollars |
 | `is_active`, `note` | A sold asset is kept |
 
-Gold of a different purity is a different asset. Futures and options are not assets. Their result is trading
+Gold of a different purity is a different asset. Fixed deposits are in their own table. Futures and options are not assets. Their result is trading
 income.
 
 **`asset_entries`**: one row each time that an asset goes up or down
@@ -284,7 +297,10 @@ Its migration also adds the categories for a deposit paid, a deposit returned an
 
 | View | Shows |
 |---|---|
+| `v_bank_balances` | The balance that each bank printed last. Needs only the source rows. |
+| `v_card_spends` | What was spent on each card in each month, with alerts apart. Needs only the source rows. |
 | `v_account_balances` | The balance of each account, next to the balance that the bank printed |
+| `v_fixed_deposits` | The total in deposits after each row |
 | `v_holdings` | The units of each asset, with the money put in and taken out |
 | `v_dues` | What each person or loan still owes, or is owed |
 
@@ -329,7 +345,7 @@ read `source` and write only to `ledger`.
 |---|---|
 | 1 | Add statement rows and alerts that are not in `transactions` yet |
 | 2 | Join each alert with its statement row |
-| 3 | Find cash withdrawals and deposits, and add them to `cash_transactions` |
+| 3 | Find cash withdrawals and deposits, and add them to `cash_transactions`. Do the same for `fixed_deposits`. |
 | 4 | Add the cash that was spent or received to `transactions` |
 | 5 | Match card payments, transfers, investments and income |
 | 6 | Apply the approved rules to the rest, then the [likely type](#when-no-rule-matches) |
