@@ -310,7 +310,7 @@ See the [contributing guide](../CONTRIBUTING.md#change-the-database-schema).
 
 ## Ledger tables
 
-Migrations `ledger/0030` to `0043` create the tables. Nothing fills `transactions` yet. The
+Migrations `ledger/0030` to `0050` create the tables. Nothing fills `transactions` yet. The
 [ledger plan](proposals/ledger.md#fields) lists every field.
 
 | Table or view | Holds |
@@ -342,6 +342,8 @@ Migrations `ledger/0030` to `0043` create the tables. Nothing fills `transaction
 | `cash` | Spent or received in cash, so no statement shows it |
 
 The ledger points to the `source` rows and never changes them. A linked row cannot be deleted.
+The views also use columns of `source`. Adding a column still works, but the type of a used column cannot
+change until the view is replaced.
 BookKeeper has no access to this schema.
 
 ## Analytics views

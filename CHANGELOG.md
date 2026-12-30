@@ -8,6 +8,15 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Ledger fixes
+
+- An alert and its statement row that were saved apart can be joined later. One row replaces
+  the other, and only one is counted.
+- Money that a person has written off is counted as an expense.
+- An amount cannot be lower than its confirmed links, and cash and deposit rows must agree with
+  the bank row.
+- Every change of a rule is recorded, with its limits and priority.
+
 ### Ledger tables
 
 - `v_bank_balances` shows the last balance of each bank.
