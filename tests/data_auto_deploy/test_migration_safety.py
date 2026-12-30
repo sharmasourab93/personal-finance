@@ -300,6 +300,43 @@ class MigrationHistoryTests(TestCase):
         self.assertEqual(len(self.history), 2)
         self.assertEqual(self.statements, ["SELECT 1", "SELECT 1"])
 
+    def test_a_changed_check_is_applied_again(self):
+        self.exists = True
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "quality/0001_example.sql"
+            path.parent.mkdir()
+            with patch.object(deploy, "SQL_ROOT", root):
+                for number in (1, 2):
+                    path.write_text(
+                        "DROP VIEW IF EXISTS quality.v;"
+                        f"CREATE VIEW quality.v AS SELECT {number}",
+                        encoding="utf-8",
+                    )
+                    self.assertTrue(self.db.execute_file(path))
+                    self.assertFalse(self.db.execute_file(path))
+        self.assertEqual(len(self.history), 1)
+        self.assertEqual(len(self.statements), 4)
+
+    def test_a_check_cannot_touch_data(self):
+        for sql in (
+            "UPDATE quality.t SET a = 1",
+            "INSERT INTO quality.t VALUES (1)",
+            "CREATE TABLE quality.t (a integer)",
+            "CREATE TABLE IF NOT EXISTS source.t (a integer)",
+            "CREATE TABLE IF NOT EXISTS t (a integer)",
+            "CREATE VIEW source.v AS SELECT 1",
+            "DROP VIEW IF EXISTS source.v_statement_summary",
+            "DROP VIEW IF EXISTS quality.v, source.v",
+            "DROP VIEW quality.v",
+            "DROP INDEX IF EXISTS source.i",
+            "ALTER TABLE source.t ADD a integer",
+            "GRANT SELECT ON source.t TO someone",
+            "SELECT 1",
+        ):
+            with self.subTest(sql=sql), self.assertRaises(ValueError):
+                deploy.check_migration("quality/0001_example.sql", sql)
+
     def test_failed_migration_is_retryable_and_stops_the_batch(self):
         self.exists = True
         with TemporaryDirectory() as directory:

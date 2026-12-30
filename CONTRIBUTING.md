@@ -150,6 +150,9 @@ is part of the transaction hash.
 > database.** Any push to `dev`, `qa` or `main` that changes a migration starts
 > the [schema workflow](.github/workflows/deploy-data-schemas.yml).
 
+- The checks in `sql/quality/` are the exception. A pull request to `dev` deploys them
+  before the merge, and an edited file is applied again. The runner allows only views and
+  `CREATE TABLE IF NOT EXISTS` there, inside the `quality` schema.
 - Never edit an applied migration. The
   [runner](personal_finance/data-auto-deploy/deploy.py) compares checksums and
   rejects changed files. Add a new file with the next number instead.

@@ -50,6 +50,9 @@ The last step of the source phase. Record only counts and reasons here, never va
 
 **Validation: do the records agree with each other?**
 
+The [source checks](../data-model.md#source-checks) answer the balance, card payment, salary and
+missing month questions. Every line must be `OK`, `INFO` or `WAITING`.
+
 - [ ] The closing balance of each bank statement equals the opening balance of the next.
 - [ ] Each running balance follows from the row before it.
 - [ ] Each card payment appears in both the bank and the card. A card without statements for some

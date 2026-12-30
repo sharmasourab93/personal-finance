@@ -24,7 +24,10 @@ from pglast.parser import ParseError
 from pglast.visitors import Visitor
 
 SQL_ROOT = Path(__file__).resolve().parent / "sql"
-SCHEMAS = {"source", "ledger", "analytics"}
+SCHEMAS = {"source", "ledger", "analytics", "quality"}
+# These files hold checks, not data. A changed file is applied again, so it can
+# contain only statements that are safe to repeat.
+REPEATABLE = "quality"
 FILE_ERRORS = (BotoCoreError, ClientError, OSError, ParseError, ValueError)
 
 # One-time import for the verified dev schema before tracking began. The numbers
@@ -149,6 +152,7 @@ def _bootstrap(execute):
 
 
 def _already_applied(execute, name, checksum):
+    """Return whether these contents have run. Only checks can change."""
     rows = execute(
         "SELECT checksum FROM deployment.schema_migrations WHERE path = :path",
         path=name,
@@ -156,6 +160,8 @@ def _already_applied(execute, name, checksum):
     if not rows:
         return False
     if rows[0][0]["stringValue"] != checksum:
+        if name.startswith(f"{REPEATABLE}/"):
+            return False
         raise ValueError(
             "Applied migration changed. Restore it and add a new SQL file."
         )
@@ -241,10 +247,37 @@ def reviewed_items(sql):
     return set()
 
 
+def check_repeatable(statements):
+    """Allow only what can run twice and cannot reach another schema."""
+    for raw in statements:
+        node = raw.stmt
+        kind = type(node).__name__
+        if kind == "ViewStmt":
+            names = [node.view.schemaname]
+        elif kind == "CreateStmt" and node.if_not_exists:
+            names = [node.relation.schemaname]
+        elif (
+            kind == "DropStmt"
+            and node.removeType == ObjectType.OBJECT_VIEW
+            and node.missing_ok
+        ):
+            names = [target[0].sval for target in node.objects]
+        else:
+            names = []
+        if not names or set(names) != {REPEATABLE}:
+            raise ValueError(
+                "A quality file can only create or drop quality views, and "
+                "create quality tables with IF NOT EXISTS"
+            )
+
+
 def check_migration(name, sql):
     """Reject a file that is unsafe or has not recorded its review."""
     checks = MigrationChecks()
-    checks(parse_sql(sql))
+    statements = parse_sql(sql)
+    checks(statements)
+    if name.startswith(f"{REPEATABLE}/"):
+        check_repeatable(statements)
     reviewed = REVIEWED_BEFORE_MARKERS.get(name) or reviewed_items(sql)
     if checks.needs_review != reviewed:
         expected = ", ".join(sorted(checks.needs_review))
@@ -309,7 +342,7 @@ class Aurora:
         )
         if schema is None:
             raise ValueError(
-                "File is outside sql/source, sql/ledger, and sql/analytics"
+                "File is outside the sql folders for the known schemas"
             )
 
         if path.suffix != ".sql":
@@ -346,6 +379,10 @@ class Aurora:
                     INSERT INTO deployment.schema_migrations
                         (path, checksum, revision)
                     VALUES (:path, :checksum, NULLIF(:revision, ''))
+                    ON CONFLICT (path) DO UPDATE
+                    SET checksum = EXCLUDED.checksum,
+                        revision = EXCLUDED.revision,
+                        recorded_at = CURRENT_TIMESTAMP
                 """,
                     path=name,
                     checksum=checksum,

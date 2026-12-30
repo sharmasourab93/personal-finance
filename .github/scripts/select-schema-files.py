@@ -1,4 +1,7 @@
-"""Select added or changed migrations by SQL-relative path and Git blob."""
+"""Select added or changed migrations by SQL-relative path and Git blob.
+
+An optional third argument, such as "quality/", limits them to one folder.
+"""
 
 import os
 import re
@@ -32,7 +35,7 @@ def migration_order(name):
     return [int(part) if part.isdigit() else part for part in parts], name
 
 
-def changed_files(before, after):
+def changed_files(before, after, folder=""):
     previous = {}
     if before.strip("0"):
         previous = inventory(before, SQL_ROOT)
@@ -41,7 +44,7 @@ def changed_files(before, after):
             previous = inventory(before, OLD_ROOT)
     current = inventory(after, SQL_ROOT)
     for name in sorted(current, key=migration_order):
-        if current[name] != previous.get(name):
+        if name.startswith(folder) and current[name] != previous.get(name):
             yield f"{SQL_ROOT}/{name}"
 
 

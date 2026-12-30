@@ -20,9 +20,9 @@ def snapshot(repo):
     ).strip()
 
 
-def select(repo, before, after):
+def select(repo, before, after, *folder):
     data = subprocess.check_output(
-        [sys.executable, SCRIPT, before, after], cwd=repo
+        [sys.executable, SCRIPT, before, after, *folder], cwd=repo
     )
     return [os.fsdecode(path) for path in data.split(b"\0") if path]
 
@@ -68,4 +68,16 @@ def test_move_with_edits_and_new_files(tmp_path, moved_sql):
     edited.rename(root / "source/11_renamed.sql")
     assert select(tmp_path, after, snapshot(tmp_path)) == [
         (SQL / "source/11_renamed.sql").as_posix()
+    ]
+
+
+def test_a_pull_request_selects_only_checks(tmp_path, moved_sql):
+    before = snapshot(tmp_path)
+    root = tmp_path / SQL
+    (root / "source/9999_new.sql").write_text("SELECT 1;", encoding="utf-8")
+    (root / "quality/9999_new.sql").write_text("SELECT 1;", encoding="utf-8")
+    after = snapshot(tmp_path)
+    assert len(select(tmp_path, before, after)) == 2
+    assert select(tmp_path, before, after, "quality/") == [
+        (SQL / "quality/9999_new.sql").as_posix()
     ]

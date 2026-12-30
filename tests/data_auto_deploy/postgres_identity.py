@@ -248,6 +248,11 @@ class IdentityTests(unittest.TestCase):
                         raise RuntimeError("Legacy insert failed")
             with admin.transaction():
                 admin.execute(path.read_text(encoding="utf-8"))
+        # Checks can be deployed again after an edit, so apply them twice.
+        admin.execute("CREATE SCHEMA quality")
+        for path in sorted((SQL.parent / "quality").glob("*.sql")) * 2:
+            with admin.transaction():
+                admin.execute(path.read_text(encoding="utf-8"))
 
     def setUp(self):
         self.db = self.enterContext(self.connect())
@@ -1113,6 +1118,285 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(
             results[3], [(bank, day(2025, 5, 1), day(2025, 5, 31), 1)]
         )
+
+    def balance(self, name, kind, account, days, amounts, printed=True):
+        """Save one statement. Each amount is (day, signed change, text).
+
+        ``printed`` is the opening and closing balance, or None if the reader
+        does not store them.
+        """
+        first, last, opening, closing = days
+        base = sample("quality-" + name, kind=kind)
+        # A bank credit adds to the balance. A card credit lowers the debt.
+        rises = "credit" if kind == "bank_account" else "debit"
+        falls = "debit" if kind == "bank_account" else "credit"
+        rows = [
+            replace(
+                base.transactions[0],
+                institution_key="quality_" + kind,
+                account_identifier=account,
+                transaction_date=day,
+                amount=abs(Decimal(change)),
+                signed_amount=Decimal(change),
+                direction=rises if Decimal(change) > 0 else falls,
+                description=text,
+            )
+            for day, change, text in amounts
+        ]
+        balances = {"opening_balance": opening, "closing_balance": closing}
+        metadata = {}
+        if printed:
+            # Bank readers store balances at the top, card readers in a summary.
+            metadata = (
+                balances if kind == "bank_account" else {"summary": balances}
+            )
+        if kind == "bank_account":
+            metadata["statement_period"] = [
+                first.isoformat(),
+                last.isoformat(),
+            ]
+        result = replace(
+            base,
+            reader_key="quality_" + kind,
+            transactions=rows,
+            metadata=metadata,
+        )
+        self.assertTrue(self.save("quality-" + name, result))
+
+    def findings(self, check, source):
+        return self.admin.execute(
+            """SELECT finding_date, result FROM quality.v_findings
+               WHERE check_name = %s AND source = %s
+               ORDER BY finding_date, item""",
+            (check, source),
+        ).fetchall()
+
+    def test_source_checks(self):
+        """Each planted mistake is found, and nothing else is."""
+        day = date
+        bank, card = "quality_bank_account", "quality_credit_card"
+        pay = "BPPY CC PAYMENT"
+        # Account 1234: July is missing, and October starts wrongly.
+        for name, first, last, opening, closing, rows in (
+            (
+                "b1",
+                day(2025, 4, 1),
+                day(2025, 6, 30),
+                "1000",
+                "900",
+                [(day(2025, 4, 5), "-100.00", "groceries")],
+            ),
+            (
+                "b2",
+                day(2025, 8, 1),
+                day(2025, 9, 30),
+                "900",
+                "59777.25",
+                [
+                    (day(2025, 8, 12), "-1123.00", "card bill"),
+                    (day(2025, 8, 30), "60000.25", "salary"),
+                ],
+            ),
+            (
+                "b3",
+                day(2025, 10, 1),
+                day(2026, 3, 31),
+                "59000",
+                "58990",
+                [(day(2025, 10, 2), "-10", "tea")],
+            ),
+        ):
+            self.balance(
+                name,
+                "bank_account",
+                "XX991234",
+                (first, last, opening, closing),
+                rows,
+            )
+        # A second account is fine, except that a stored row was lost.
+        self.balance(
+            "b4",
+            "bank_account",
+            "XX995678",
+            (day(2025, 4, 1), day(2026, 3, 31), "5", "15"),
+            [(day(2025, 5, 1), "9", "interest")],
+        )
+        # The card has no period. Its closing balance is in whole rupees, and
+        # nobody used it from September to December.
+        for name, opening, closing, rounding, rows in (
+            (
+                "c1",
+                "0",
+                "1123",
+                "0.40",
+                [(day(2025, 7, 20), "1122.60", "shop")],
+            ),
+            (
+                "c2",
+                "1123",
+                "50",
+                "0",
+                [
+                    (day(2025, 8, 13), "-1123.00", pay),
+                    (day(2025, 8, 14), "50.00", "shop"),
+                ],
+            ),
+            (
+                "c3",
+                "50",
+                "5043",
+                "0",
+                [
+                    # Paid twice, but no bank row shows either payment.
+                    (day(2026, 1, 3), "-7.00", pay),
+                    (day(2026, 1, 9), "5000.00", "shop"),
+                ],
+            ),
+            (
+                "c4",
+                "5043",
+                "5020",
+                "0",
+                [
+                    (day(2026, 4, 2), "-11.00", pay),
+                    (day(2026, 4, 3), "-12.00", "SHOP REFUND UPI"),
+                ],
+            ),
+        ):
+            self.balance(
+                name,
+                "credit_card",
+                "4000XX4321",
+                (None, None, opening, closing),
+                rows,
+            )
+            self.admin.execute(
+                """UPDATE source.bookkeeper_tracker SET statement_metadata =
+                       jsonb_set(statement_metadata,
+                           '{summary,due_rounding_adjustment}', to_jsonb(%s::text))
+                   WHERE s3_key = %s""",
+                (rounding, f"quality-{name}.pdf"),
+            )
+        self.assertTrue(
+            self.save(
+                "p/salary/quality", self.salary("8888888", month="August 2025")
+            )
+        )
+
+        ok, look = "OK", "LOOK"
+        self.assertEqual(
+            self.findings("balance continues", bank),
+            [
+                (day(2025, 4, 1), "INFO"),
+                (day(2025, 4, 1), "INFO"),
+                (day(2025, 8, 1), ok),
+                (day(2025, 10, 1), look),
+            ],
+        )
+        self.assertEqual(
+            [r for _, r in self.findings("balance continues", card)],
+            ["INFO", ok, ok, ok],
+        )
+        self.assertEqual(
+            sorted(r for _, r in self.findings("rows add up", bank)),
+            [look, ok, ok, ok],
+        )
+        self.assertEqual(
+            {r for _, r in self.findings("rows add up", card)}, {ok}
+        )
+        self.assertEqual(
+            [f for f in self.findings("no month missing", bank) if f[1] != ok],
+            [(day(2025, 8, 1), look)],
+        )
+        # The card starts late. Its quiet months are explained by the balance.
+        self.assertEqual(
+            [r for _, r in self.findings("no month missing", card)],
+            [look, ok, ok, ok],
+        )
+        self.assertEqual(
+            self.findings("card payment left the bank", card),
+            [
+                (day(2025, 8, 13), ok),
+                (day(2026, 1, 3), look),
+                (day(2026, 4, 2), "WAITING"),
+            ],
+        )
+        self.assertEqual(
+            self.findings("other card credits", card),
+            [(day(2026, 4, 3), "INFO")],
+        )
+        self.assertIn(
+            (day(2025, 8, 1), ok),
+            self.findings("salary reached the bank", "salary slip"),
+        )
+
+        # The limit rises in 2026, so only the earlier statements use the old one.
+        limit = "card within its limit"
+        self.assertEqual(
+            {r for _, r in self.findings(limit, card)}, {"NOT CHECKED"}
+        )
+        self.admin.execute("""INSERT INTO quality.card_limits VALUES
+                   ('quality_credit_card', '4321', '2025-01-01', 1000),
+                   ('quality_credit_card', '4321', '2026-01-01', 5030)""")
+        self.assertEqual(
+            [r for _, r in self.findings(limit, card)], [look, ok, look, ok]
+        )
+
+        # An explained finding stops the alert.
+        summary = """SELECT account, status, look, accepted, look_at
+            FROM quality.v_source_checks
+            WHERE check_name = 'balance continues' AND source = %s
+            ORDER BY account"""
+        rows = self.admin.execute(summary, (bank,)).fetchall()
+        self.assertEqual(
+            sorted(rows, key=lambda row: row[1]),
+            [
+                (
+                    rows[0][0] if rows[0][1] == "INFO" else rows[1][0],
+                    "INFO",
+                    0,
+                    0,
+                    None,
+                ),
+                (
+                    rows[0][0] if rows[0][1] == look else rows[1][0],
+                    look,
+                    1,
+                    0,
+                    "2025-10-01",
+                ),
+            ],
+        )
+        self.admin.execute("""INSERT INTO quality.accepted_findings
+                   (check_name, item, reason)
+               SELECT check_name, item, 'example' FROM quality.v_findings
+               WHERE check_name = 'balance continues'
+                 AND source = 'quality_bank_account' AND result = 'LOOK'""")
+        rows = self.admin.execute(summary, (bank,)).fetchall()
+        self.assertEqual(
+            {row[1:4] for row in rows}, {("INFO", 0, 0), (ok, 0, 1)}
+        )
+
+    def test_source_checks_without_stored_balances(self):
+        """Say NOT CHECKED, never OK, when a reader stores no balance."""
+        for month in (5, 6):
+            self.balance(
+                f"plain{month}",
+                "credit_card",
+                "5000XX0001",
+                (None, None, None, None),
+                [(date(2025, month, 3), "20.00", "shop")],
+                printed=False,
+            )
+        rows = self.admin.execute("""SELECT check_name, status
+               FROM quality.v_source_checks JOIN (
+                   SELECT DISTINCT reader, account FROM quality.v_statements
+                   WHERE account_last4 = '0001') AS mine
+                 ON source = reader AND mine.account = v_source_checks.account
+               WHERE check_name IN ('balance continues', 'rows add up',
+                                    'card within its limit')""").fetchall()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({status for _, status in rows}, {"NOT CHECKED"})
 
     def vested(self, name, content, received="2026-08-12T21:40:30+05:30"):
         """Save one invented email through the real export and reader."""
