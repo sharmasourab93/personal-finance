@@ -8,6 +8,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Monthly quality report
+
+- A plan for a scheduled Lambda that runs the quality checks on the 15th of each month
+  and saves a report in S3. It starts after the ledger.
+
 ### SBI Card EMI lines
 
 - The SBI Card reader accepts statements with a merchant EMI. The installment and
