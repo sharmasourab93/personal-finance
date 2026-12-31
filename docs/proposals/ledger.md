@@ -185,7 +185,7 @@ It never tries until it succeeds. The same error would only repeat.
 |---|---|
 | `source_table`, `source_key`, `stage` | Which record, and where it stopped. Unique together. |
 | `state` | `failed`, `waiting`, `solved` or `ignored` |
-| `reason_code` | Such as `direction_unknown`, `category_changed` or `payslip_missing` |
+| `reason_code` | Such as `direction_unknown`, `category_changed`, `interest_unclear` or `payslip_missing` |
 | `attempts`, `first_seen`, `last_tried` | Its history |
 
 - **One bad record does not stop the others.** Every run tries the open ones again.
@@ -513,6 +513,7 @@ prices, so it is calculated in the analytics layer.
 | `for_emergency` | Whether the money is set aside for emergencies. Each bank has one total for each. |
 | `interest_rate` | Percent a year, when it is known |
 | `interest` | The part of a returned amount that is income. Typed by hand. Empty means unknown. |
+| `estimated_interest` | The same part, estimated by the job. Used only while `interest` is empty. |
 | `source_record_id`, `notification_id` | The bank row or alert. Empty only for `opening`. |
 | `note` | A person's comment |
 
@@ -521,6 +522,17 @@ prices, so it is calculated in the analytics layer.
 - Banks word a deposit differently. Some rows say sweep, and others only name the account that was funded.
 - A row must agree with the bank row on the bank, the direction and the amount. Cash rows are checked too.
 - While interest is unknown, the total in deposits is too low. The view marks it as not exact.
+- **The job estimates the interest of SBI sweeps,** because the bank returns the deposit and its interest as one
+  amount:
+  1. If the amount is one earlier deposit, or what is left of it, with believable interest for the days it was
+     held, the rest is interest.
+  2. Otherwise the part above the last full 5,000 is interest. If that is more than 10% of the deposit, the part
+     above the last full 1,000 is used, because older sweeps moved thousands.
+  3. If that is not believable either, the row waits as `interest_unclear` until a person types the interest.
+- **An estimate is never exact.** A deposit from before 1 April 2025 is not known, and tax may be deducted. The
+  amount on the interest certificate of the bank belongs in `interest`, and wins.
+- **`v_breakdown` counts this interest as income** and the rest as a redemption. In `v_transactions` the bank row
+  stays one redemption with its whole amount.
 
 **`accounts`**: one row for each own bank account and card
 

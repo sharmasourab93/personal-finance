@@ -401,6 +401,87 @@ class LedgerJobTests(unittest.TestCase):
         )
         self.assertEqual(self.total("links"), 2)
 
+    def test_interest_of_a_returned_deposit(self):
+        bank, credit = "sbi_bank_account", {"direction": "credit"}
+        for kind in ("investment", "redemption"):
+            self.admin.execute(
+                """INSERT INTO ledger.category_rules
+                       (pattern, category_id, direction, state)
+                   VALUES ('SWEEP', %s, %s, 'approved')""",
+                (
+                    self.category(kind, "Emergency", "Fixed deposits"),
+                    "debit" if kind == "investment" else "credit",
+                ),
+            )
+        self.row(bank, 200000, "SWEEP OUT", day=date(2025, 4, 10))
+        whole = self.row(
+            bank, 212000, "SWEEP IN 1", day=date(2026, 4, 10), **credit
+        )
+        part = self.row(
+            bank, 20150, "SWEEP IN 2", day=date(2026, 5, 10), **credit
+        )
+        odd = self.row(
+            bank, 700, "SWEEP IN 3", day=date(2026, 5, 11), **credit
+        )
+        other = self.row("bank_a", 20150, "SWEEP IN 4", **credit)
+        report = self.run_job()
+
+        def estimates():
+            return dict(
+                self.admin.execute(
+                    """SELECT source_record_id, estimated_interest
+                       FROM ledger.fixed_deposits WHERE kind = 'returned'"""
+                )
+            )
+
+        def totals():
+            return dict(self.admin.execute("""SELECT type, sum(amount)
+                       FROM analytics.v_breakdown
+                       WHERE level = 'type' AND month >= '2026-01-01'
+                       GROUP BY type"""))
+
+        self.assertEqual(
+            estimates(), {whole: 12000, part: 150, odd: None, other: None}
+        )
+        # Only the interest is income, and nothing is lost.
+        self.assertEqual(totals(), {"income": 12150, "redemption": 220700})
+        self.assertEqual(
+            self.one(
+                """SELECT reason_code, state FROM ledger.open_records
+                   WHERE source_key = %s""",
+                str(odd),
+            ),
+            ("interest_unclear", "waiting"),
+        )
+        self.assertEqual(report.stages["fill_cash_and_deposits"].changed, 2)
+
+        before = self.contents()
+        self.run_job()
+        self.assertEqual(self.contents(), before)
+
+        # What a person types wins, and the job leaves it alone.
+        self.admin.execute(
+            """UPDATE ledger.fixed_deposits SET interest = 180
+               WHERE source_record_id = %s""",
+            (part,),
+        )
+        self.admin.execute(
+            """UPDATE ledger.fixed_deposits SET interest = 0
+               WHERE source_record_id = %s""",
+            (odd,),
+        )
+        self.run_job()
+        self.assertEqual(totals(), {"income": 12180, "redemption": 220670})
+        self.assertEqual(
+            self.one(
+                """SELECT interest FROM ledger.fixed_deposits
+                   WHERE source_record_id = %s""",
+                part,
+            )[0],
+            180,
+        )
+        self.assertEqual(self.total("open_records", "state = 'waiting'"), 0)
+
     def test_a_retired_rule_and_a_new_one(self):
         ids = self.example()
         self.run_job()

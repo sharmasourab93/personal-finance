@@ -41,6 +41,8 @@ by merged pull request, newest first. Dates are merge dates.
 - A second alert for one payment is no longer joined to another equal payment by a later run.
 - The job waits up to 5 minutes for a paused database.
 - Pull requests now build the ledger package and run the job on a real PostgreSQL 16.
+- The job estimates the interest inside returned SBI sweep deposits, and the breakdown counts it as income.
+  An amount that a person types always wins. Migrations `0054` and `0055` add this.
 
 ### Ledger fixes
 

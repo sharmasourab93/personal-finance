@@ -1,9 +1,10 @@
 """Fill ledger.cash_transactions and ledger.fixed_deposits from bank rows."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 
-from ledger.models import Transaction
+from ledger.models import SourceKey, Transaction
 from ledger.storage.database import Database
 
 
@@ -66,6 +67,41 @@ class CashStore:
                     WHERE num_nonnulls(source_record_id, notification_id) > 0"""
             )
         }
+
+    def typed_interest(self) -> dict[SourceKey, Decimal]:
+        """The interest that a person typed, by the source of the deposit."""
+        return {
+            (row["source_table"], row["source_key"]): Decimal(row["interest"])
+            for row in self._db.rows("""SELECT interest,
+                       CASE WHEN source_record_id IS NOT NULL
+                           THEN 'source_tracker'
+                           ELSE 'transaction_notifications'
+                       END AS source_table,
+                       coalesce(source_record_id::text, notification_id::text)
+                           AS source_key
+                FROM ledger.fixed_deposits
+                WHERE kind = 'returned' AND interest IS NOT NULL""")
+        }
+
+    def save_estimates(
+        self, interest: Mapping[SourceKey, Decimal | None]
+    ) -> int:
+        """Never touch the interest that a person typed."""
+        return self._db.change_many(
+            """UPDATE ledger.fixed_deposits AS f
+               SET estimated_interest = r.interest
+               FROM jsonb_to_recordset(CAST(:items AS jsonb))
+                   AS r(source_table text, source_key text, interest numeric)
+               WHERE f.kind = 'returned'
+                 AND r.source_key = CASE r.source_table
+                         WHEN 'source_tracker' THEN f.source_record_id::text
+                         ELSE f.notification_id::text END
+                 AND f.estimated_interest IS DISTINCT FROM r.interest""",
+            [
+                {"source_table": table, "source_key": key, "interest": amount}
+                for (table, key), amount in interest.items()
+            ],
+        )
 
     def _complete(self, table: str, items: Iterable[dict[str, object]]) -> int:
         """A statement arrived for a row that began with an alert."""
