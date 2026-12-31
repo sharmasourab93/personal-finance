@@ -1,13 +1,17 @@
 """Store the progress of a run. This is also the lock and the resume point."""
 
 import json
+import logging
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 
 from ledger.errors import RunLost
+from ledger.logs import log_event
 from ledger.models import OpenRecord, Run, SourceKey, StageResult
 from ledger.runner import Stage
 from ledger.storage.database import Database, to_json
+
+logger = logging.getLogger(__name__)
 
 # Longer than Lambda can run, so a crashed run never overlaps its next start.
 _UNTIL = "clock_timestamp() + interval '20 minutes'"
@@ -38,6 +42,11 @@ class AuroraRunLog:
                 "open records",
             ):
                 # A full run does all of its work, and adds the new rows.
+                log_event(
+                    logger,
+                    "unfinished_run_replaced",
+                    run_id=unfinished[0]["run_id"],
+                )
                 self._db.change(
                     """UPDATE ledger.runs
                        SET state = 'abandoned', running_until = NULL,
@@ -165,6 +174,9 @@ class AuroraRunLog:
         with self._db.transaction():
             self._hold(run)
             if start_over:
+                log_event(
+                    logger, "next_start_repeats_all_stages", run_id=run.run_id
+                )
                 self._db.change(
                     """UPDATE ledger.run_stages
                        SET state = 'pending', finished_at = NULL
@@ -246,7 +258,7 @@ class AuroraRunLog:
         self, run: Run, stage: str, records: Sequence[OpenRecord]
     ) -> None:
         """Every open record was tried, so one that is not here is solved."""
-        self._db.change(
+        solved = self._db.change(
             """UPDATE ledger.open_records
                SET state = 'solved', last_tried = clock_timestamp()
                WHERE stage = :stage AND state IN ('failed', 'waiting')
@@ -280,6 +292,13 @@ class AuroraRunLog:
                 }
                 for record in records
             ],
+        )
+        log_event(
+            logger,
+            "open_records_saved",
+            stage=stage,
+            still_open=len(records),
+            solved=solved,
         )
 
 

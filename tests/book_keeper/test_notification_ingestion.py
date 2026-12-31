@@ -18,13 +18,14 @@ from book_keeper.book_keeper import (
     MessageProcessingError,
     failure_code,
 )
-from book_keeper.database_writer import AuroraWriter, NotificationWriter
 from book_keeper.database_writer.aurora_writer import (
+    AuroraWriter,
     StatementBusyError,
     StatementPersistenceError,
 )
 from book_keeper.database_writer.notification_writer import (
     NotificationOutcomeUnknown,
+    NotificationWriter,
 )
 from book_keeper.ingestion_models import MessageReceipt, StatementRevision
 from book_keeper.notification_readers import (

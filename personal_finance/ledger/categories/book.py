@@ -1,9 +1,13 @@
 """The list of categories, found by number or by name."""
 
+import logging
 from collections.abc import Iterable
 
 from ledger.errors import LedgerError
+from ledger.logs import log_event
 from ledger.models import Category
+
+logger = logging.getLogger(__name__)
 
 _DEBIT = {"expense", "investment", "loan repayment", "withdrawal"}
 _CREDIT = {"income", "refund", "redemption", "deposit"}
@@ -23,6 +27,15 @@ class CategoryBook:
     def named(self, type: str, category: str, sub_category: str) -> Category:
         found = self._by_name.get((type, category, sub_category))
         if found is None:
+            # These names are fixed in the code.
+            log_event(
+                logger,
+                "category_missing",
+                level=logging.ERROR,
+                type=type,
+                category=category,
+                sub_category=sub_category,
+            )
             raise LedgerError("category_missing")
         return found
 

@@ -1,9 +1,14 @@
 """Stage 1: add new statement rows, alerts and typed cash."""
 
+import logging
+
+from ledger.logs import log_event
 from ledger.matching.alerts import match_alerts
 from ledger.models import Evidence, OpenRecord, RunContext, StageResult
 from ledger.storage.evidence import EvidenceStore
 from ledger.storage.transactions import TransactionStore
+
+logger = logging.getLogger(__name__)
 
 _ROW = "source_tracker"
 _ALERT = "transaction_notifications"
@@ -70,12 +75,23 @@ class AddRows:
         ]
         new_rows = [row for row in new_rows if row.direction in _DIRECTIONS]
         new_alerts = _new(alerts, _ALERT, paired, context)
-        added = self._transactions.add_cash(
-            context.cutoff
-        ) + self._transactions.add(new_rows, new_alerts, joined)
+        cash = self._transactions.add_cash(context.cutoff)
+        added = cash + self._transactions.add(new_rows, new_alerts, joined)
         self._transactions.confirm_alerts(confirmed)
         self._transactions.replace(separate)
         self._transactions.add_alerts(late + separate)
+        log_event(
+            logger,
+            "rows_added",
+            typed_cash=cash,
+            statement_rows=len(new_rows),
+            alerts=len(new_alerts),
+            rows_with_alert=len(joined),
+            alerts_confirmed=len(confirmed),
+            late_alerts=len(late),
+            separate_rows_joined=len(separate),
+            unclear=len(unclear),
+        )
         return StageResult(
             records_read=len(alerts) + len(rows),
             added=added,

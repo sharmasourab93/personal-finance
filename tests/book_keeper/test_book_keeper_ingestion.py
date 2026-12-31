@@ -15,9 +15,10 @@ from pdfminer.pdfdocument import PDFEncryptionError
 
 from aws_mocks import aws_client
 from book_keeper.book_keeper import BookKeeper
-from book_keeper.database_writer import AuroraWriter, aurora_client
+from book_keeper.database_writer import aurora_client
 from book_keeper.database_writer.aurora_client import AuroraClient
 from book_keeper.database_writer.aurora_writer import (
+    AuroraWriter,
     StatementBusyError,
     StatementPersistenceError,
 )

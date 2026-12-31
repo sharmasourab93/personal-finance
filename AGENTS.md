@@ -33,7 +33,7 @@ and documentation disagree, trust the code and report the mismatch.
 |---|---|
 | `personal_finance/email_reader/` | Lambda for Gmail discovery, stream dispatch and extraction |
 | `personal_finance/book_keeper/` | Lambda that parses statement PDFs and writes to Aurora |
-| `personal_finance/ledger/` | Job that fills the `ledger` schema. Not deployed yet. |
+| `personal_finance/ledger/` | Lambda job that fills the `ledger` schema. Its deployment is written, but not deployed yet. |
 | `personal_finance/data-auto-deploy/` | Migration runner and ordered SQL |
 | `infra/cfn/`, `infra/params/` | CloudFormation templates and their parameters |
 | `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
@@ -120,6 +120,14 @@ everything on merges to `dev` and manual runs.
   `storage/`.
 - `runs` is the lock and the resume point. A stage and its `done` mark are saved in one transaction. This is
   why a stage can be tried again after a timeout.
+
+- Keep `LEDGER_RUN` off in `infra/params/email-discovery-schedules.json` until a person has checked two months.
+- Keep the Lambda timeout below the 20 minutes in `storage/run_log.py`.
+- Log with `log_event` from `ledger/logs.py`: counts, fixed codes and durations only.
+- The ledger ZIP holds only `aurora_client.py` from BookKeeper. Keep `book_keeper/database_writer/__init__.py`
+  free of imports.
+- `python tests/ledger/postgres_ledger.py` tests the SQL on a real PostgreSQL 16, on Linux only. pytest does not
+  run it, but pull requests do.
 
 **Boundaries**
 - Only the Email Reader unlocks PDFs. BookKeeper expects unlocked files.

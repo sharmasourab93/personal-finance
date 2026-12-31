@@ -1,7 +1,7 @@
 """Run the stages in order. Resume, lock, log and retry, and nothing else."""
 
-import json
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass, field
@@ -16,6 +16,7 @@ from ledger.errors import (
     describe,
     location,
 )
+from ledger.logs import log_event
 from ledger.metrics import Metrics
 from ledger.models import Run, RunContext, SourceKey, StageResult
 
@@ -102,9 +103,18 @@ class Runner:
             kind, started_by, self._version, list(self._stages.values())
         )
         if run is None:
-            logger.warning(json.dumps({"event": "ledger_run_in_progress"}))
+            log_event(logger, "ledger_run_in_progress", level=logging.WARNING)
             return RunReport("busy")
 
+        log_event(
+            logger,
+            "ledger_run_resumed" if run.attempts > 1 else "ledger_run_started",
+            run_id=run.run_id,
+            kind=run.kind,
+            attempt=run.attempts,
+            stages_done=sum(state == "done" for _, state in run.stages),
+            stages=len(run.stages),
+        )
         results: dict[str, StageResult] = {}
         summary = dict(run.summary)
         stage = "start"
@@ -112,6 +122,7 @@ class Runner:
             context = self._context(run)
             for stage, state in run.stages:
                 if state == "done":
+                    log_event(logger, "ledger_stage_skipped", stage=stage)
                     continue
                 result = self._run_stage(run, stage, context)
                 if result is not None:
@@ -121,15 +132,23 @@ class Runner:
             self._log.finish_run(run, summary)
         except Exception as error:
             raise self._stop(run, stage, error) from None
-        self._metrics.run(
-            RunFailed=0, RunCompleted=1, Seconds=monotonic() - began
+        seconds = monotonic() - began
+        log_event(
+            logger,
+            "ledger_run_completed",
+            run_id=run.run_id,
+            seconds=round(seconds, 1),
         )
+        self._metrics.run(RunFailed=0, RunCompleted=1, Seconds=seconds)
         return RunReport(
             "completed", run.run_id, run.attempts > 1, results, summary
         )
 
     def _context(self, run: Run) -> RunContext:
-        only = None if run.kind == "full" else self._log.open_keys(run)
+        if run.kind == "full":
+            return RunContext(run.cutoff, None)
+        only = self._log.open_keys(run)
+        log_event(logger, "ledger_open_records_selected", records=len(only))
         return RunContext(run.cutoff, only)
 
     def _run_stage(
@@ -143,6 +162,9 @@ class Runner:
         for attempt in range(1, ATTEMPTS + 1):
             if self._seconds_left() < SECONDS_FOR_A_STAGE:
                 raise LedgerError("out_of_time")
+            log_event(
+                logger, "ledger_stage_started", stage=name, attempt=attempt
+            )
             began = monotonic()
             try:
                 result = self._save_stage(run, stage, context)
@@ -153,11 +175,25 @@ class Runner:
                 self._report("ledger_stage_retried", run, name, failure, error)
                 self._pause(5 * attempt)
                 continue
-            if result is not None:
+            if result is None:
+                # An earlier attempt was saved, and only its answer was lost.
+                log_event(logger, "ledger_stage_already_saved", stage=name)
+            else:
+                seconds = monotonic() - began
+                log_event(
+                    logger,
+                    "ledger_stage_finished",
+                    stage=name,
+                    seconds=round(seconds, 1),
+                    **result.counts,
+                    reasons=Counter(
+                        record.reason_code for record in result.open_records
+                    ),
+                )
                 self._metrics.stage(
                     name,
                     StageFailed=0,
-                    Seconds=monotonic() - began,
+                    Seconds=seconds,
                     Added=result.added,
                     Changed=result.changed,
                     Waiting=result.count("waiting"),
@@ -202,18 +238,16 @@ class Runner:
     def _report(
         event: str, run: Run, stage: str, failure: Failure, error: Exception
     ) -> None:
-        logger.error(
-            json.dumps(
-                {
-                    "event": event,
-                    "run_id": run.run_id,
-                    "attempt": run.attempts,
-                    "stage": stage,
-                    "reason_code": failure.code,
-                    "error_type": type(error).__name__,
-                    "location": location(error),
-                }
-            )
+        log_event(
+            logger,
+            event,
+            level=logging.ERROR,
+            run_id=run.run_id,
+            attempt=run.attempts,
+            stage=stage,
+            reason_code=failure.code,
+            error_type=type(error).__name__,
+            location=location(error),
         )
 
 

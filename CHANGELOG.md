@@ -28,6 +28,13 @@ by merged pull request, newest first. Dates are merge dates.
   and withdrawals that were counted twice are reported as open records.
 - A run that missed a statement repeats all its stages, and a full run replaces an unfinished run of
   the open records.
+- Added the deployment of the job, for dev only: a stack with its own login secret and dependency layer, and
+  a workflow that deploys it. Deploy it before the EventBridge stack, which now needs it.
+- The discovery schedules file and **Invoke Scheduled Event**, which was Invoke Email Discovery, also
+  hold the events of the ledger. Its monthly schedule is off.
+- Every part of the job logs what it did, with counts and reasons but no private values.
+- The job waits up to 5 minutes for a paused database.
+- Pull requests now build the ledger package and run the job on a real PostgreSQL 16.
 
 ### Ledger fixes
 

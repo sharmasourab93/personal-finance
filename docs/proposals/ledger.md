@@ -1,8 +1,9 @@
 # Ledger
 
 **In progress.** The tables are live on dev in migrations `ledger/0030` to `0050`. The job that
-fills them is written in `personal_finance/ledger/`, without the stages for income and assets, and is not
-deployed. Migrations `0052` and `0053` add its log and its login. The [data model](../data-model.md#planned-ledger) explains why the ledger
+fills them is written in `personal_finance/ledger/`, without the stages for income and assets. Its
+[deployment](#15-deploying-and-starting-it) is written, but nothing is deployed yet. Migrations `0052` and
+`0053` add its log and its login. The [data model](../data-model.md#planned-ledger) explains why the ledger
 is needed. See [all proposals](README.md).
 
 Never add amounts, names, account references or holdings here.
@@ -254,7 +255,58 @@ How the design principles apply:
 
 - Approval of the rules, from a list with the matches of each one
 - Cash in hand, deposits on 1 April 2025, and the names of people who owe or are owed money
-- The password of the new login, set in AWS
+- The password of the new login, copied once from AWS to the database
+
+### 15. Deploying and starting it
+
+[One stack](../../infra/cfn/ledger-lambda.yml) holds the Lambda, its dependency layer and the login secret. It
+exists only on dev. The Lambda is outside the private network, because it needs only the Data API. Its schedule
+is in the [EventBridge stack](../../infra/cfn/eventbridge.yml), with the ones for email. Alarms get a stack of
+their own later. Until then, a failure shows only in the logs and in `ledger.runs`.
+
+**The first time**, in this order:
+
+1. Merge to `dev`, and check that the schema workflow applied `0052` and `0053`.
+2. Run **Deploy Personal Finance Ledger Lambda**. It creates the secret `personal-finance-dev-ledger-writer` with
+   a new password. It does not start the job.
+3. Give the login the same password. Connect with `psql` as the admin through the tunnel, enter
+   `\password ledger_writer`, and paste the password from the secret. `psql` sends only a hash, so the password
+   is not kept in a log or a query history.
+4. Run **Deploy Personal Finance EventBridge** with the preview option off. It needs the ledger stack.
+5. Run **Invoke Scheduled Event** with `LEDGER_CHECK`. Nothing is saved. Compare the counts in the log with the
+   statements.
+6. Send `LEDGER_RUN`, and then once more. The second run must add nothing.
+
+| Event | What it does |
+|---|---|
+| `LEDGER_RUN` | Adds every new row, or continues a run that did not finish. The only one that may be `ENABLED`. |
+| `LEDGER_CHECK` | The same, but saves nothing |
+| `LEDGER_OPEN_RECORDS` | Tries only the records that failed or wait |
+| `LEDGER_ABANDON` | Gives up a run that did not finish |
+
+| Setting | Value | Why |
+|---|---|---|
+| Schedule | The 15th at 06:00 India time, off | Set `LEDGER_RUN` to `ENABLED` in [the schedule file](../../infra/params/email-discovery-schedules.json) after two correct months |
+| Time limit | 15 minutes | A run stays locked for 20, so a second one cannot start next to it |
+| Waiting for Aurora | Up to 5 minutes | A paused database needs time to wake up. No run begins before it answers. |
+| Automatic retries | None | The job tries again itself when that can help. After that, a person looks first. |
+
+### 16. Reading the logs
+
+Each line in `/aws/lambda/personal-finance-dev-ledger` is JSON with an `event`. To follow a run, read these first:
+
+| Event | Shows |
+|---|---|
+| `ledger_requested`, `database_ready` | What was asked for, and how long Aurora took to wake up |
+| `ledger_run_started`, `ledger_run_resumed` | The run number, and how many stages were already done |
+| `ledger_stage_started`, `ledger_stage_finished` | Each stage with its counts, its time and why records stay open |
+| `ledger_stage_retried`, `ledger_stage_failed`, `ledger_start_failed` | The reason code and the line of code |
+| `statement_failed` | Which table a failed query was for |
+| `ledger_finished` | The counts of the whole run |
+
+Each stage also explains its result, for example `alerts_compared` and `rules_applied`. `statement_done` shows the
+time and the number of rows of every query. Logs never hold descriptions, amounts or source keys, and a test
+checks this.
 
 ## Details that no statement gives
 

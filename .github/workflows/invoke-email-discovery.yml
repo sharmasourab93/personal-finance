@@ -1,5 +1,5 @@
-name: Invoke Email Discovery
-run-name: "Discover ${{ inputs.event_name }} on dev"
+name: Invoke Scheduled Event
+run-name: "Send ${{ inputs.event_name }} on dev"
 
 # Sends the event of a deployed schedule now, even if the schedule is disabled.
 on:
@@ -32,6 +32,10 @@ on:
           - SCAPIA_CARD_ALERTS
           - VESTED_ALERTS
           - ZERODHA_ALERTS
+          - LEDGER_CHECK
+          - LEDGER_RUN
+          - LEDGER_OPEN_RECORDS
+          - LEDGER_ABANDON
 
 permissions:
   contents: read
@@ -43,7 +47,7 @@ concurrency:
 
 jobs:
   invoke:
-    name: Send the discovery event
+    name: Send the event
     runs-on: ubuntu-latest
     environment: dev
     timeout-minutes: 10
@@ -66,14 +70,17 @@ jobs:
           EVENT_NAME: ${{ inputs.event_name }}
         run: |
           set -euo pipefail
-          # AWS cannot run a schedule on demand, so send exactly what it sends.
+          # AWS cannot run a schedule on demand, so send what it sends. The ledger
+          # stores who started it, and here that is a person.
           entries="$(aws scheduler get-schedule --name "$EVENT_NAME" \
             --group-name personal-finance-dev-schedules --output json \
             | jq -c '[{
                 EventBusName: .Target.Arn,
                 Source: .Target.EventBridgeParameters.Source,
                 DetailType: .Target.EventBridgeParameters.DetailType,
-                Detail: .Target.Input
+                Detail: (.Target.Input | fromjson
+                  | if has("started_by") then .started_by = "person" else . end
+                  | tojson)
               }]')"
           failed="$(aws events put-events --entries "$entries" \
             --query FailedEntryCount --output text)"
@@ -81,4 +88,4 @@ jobs:
             echo "::error::EventBridge did not accept $EVENT_NAME."
             exit 1
           fi
-          echo "Sent $EVENT_NAME. The Email Reader logs show the result."
+          echo "Sent $EVENT_NAME. The logs of the Email Reader or the ledger show the result."

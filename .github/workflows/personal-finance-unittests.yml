@@ -128,6 +128,12 @@ jobs:
           bash .github/scripts/build-email-reader-lambda.sh
           python -I -S .github/scripts/check-lambda-package.py email-reader
 
+      - name: Build and verify the ledger package
+        if: matrix.area == 'ledger'
+        run: |
+          bash .github/scripts/build-ledger-lambda.sh
+          python -I -S .github/scripts/check-lambda-package.py ledger
+
   postgres:
     name: PostgreSQL 16 writer integration
     needs: select
@@ -148,10 +154,31 @@ jobs:
       - name: Run synthetic writer checks on a private Unix socket
         run: PATH="/usr/lib/postgresql/16/bin:$PATH" python tests/data_auto_deploy/postgres_identity.py
 
+  postgres-ledger:
+    name: PostgreSQL 16 ledger job
+    needs: select
+    # A migration can break the job too.
+    if: contains(fromJSON(needs.select.outputs.areas), 'ledger') || contains(fromJSON(needs.select.outputs.areas), 'data_auto_deploy')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install test dependencies
+        run: |
+          test -x /usr/lib/postgresql/16/bin/initdb
+          python -m pip install -e . "psycopg[binary]>=3.3,<4"
+      - name: Run the ledger job on invented rows
+        run: PATH="/usr/lib/postgresql/16/bin:$PATH" python tests/ledger/postgres_ledger.py
+
   # Require only this check in the branch rule. It always reports a result.
   tests-passed:
     name: tests-passed
-    needs: [formatting, privacy, select, tests, postgres]
+    needs: [formatting, privacy, select, tests, postgres, postgres-ledger]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -1,12 +1,16 @@
 """Choose a category from the description with the approved rules."""
 
+import logging
 import re
 from collections.abc import Iterable
 from enum import Enum
 
 from ledger.categories.book import CategoryBook, fits_direction
 from ledger.errors import LedgerError
+from ledger.logs import log_event
 from ledger.models import Decision, Rule, Transaction
+
+logger = logging.getLogger(__name__)
 
 
 class Ask(Enum):
@@ -29,6 +33,12 @@ class Rulebook:
                 self._rules.append((re.compile(rule.pattern), rule))
             except re.error:
                 # PostgreSQL knows a few patterns that Python does not.
+                log_event(
+                    logger,
+                    "invalid_rule_pattern",
+                    level=logging.ERROR,
+                    rule_id=rule.rule_id,
+                )
                 raise LedgerError("invalid_rule_pattern") from None
 
     def decide(self, row: Transaction) -> Decision | Ask | None:

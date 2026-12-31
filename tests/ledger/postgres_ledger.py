@@ -4,6 +4,7 @@ Like postgres_identity.py, it uses only a new private cluster. The job logs in
 as ledger_writer, so its permissions are tested too.
 """
 
+import logging
 import re
 import sys
 import unittest
@@ -92,6 +93,29 @@ class LedgerJobTests(unittest.TestCase):
         self.database = Database(self.aurora)
         self.statements = {}
         self.number = 0
+        self.keep_logs()
+
+    def keep_logs(self):
+        self.logs = []
+        handler = logging.Handler()
+        handler.emit = lambda record: self.logs.append(record.getMessage())
+        logging.getLogger("ledger").addHandler(handler)
+        self.addCleanup(logging.getLogger("ledger").removeHandler, handler)
+        self.addCleanup(self.check_that_logs_are_private)
+
+    def check_that_logs_are_private(self):
+        """No description and no key of an alert may be in any log line."""
+        self.assertTrue(self.logs)
+        logs = "\n".join(self.logs)
+        for (value,) in self.admin.execute(
+            """SELECT description FROM source.source_tracker
+               UNION SELECT description FROM source.transaction_notifications
+               UNION SELECT notification_id::text
+                     FROM source.transaction_notifications
+               UNION SELECT description FROM ledger.cash_transactions"""
+        ):
+            if value:
+                self.assertNotIn(value, logs)
 
     def one(self, sql, *values):
         return self.admin.execute(sql, values).fetchone()

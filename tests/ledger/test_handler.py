@@ -1,12 +1,16 @@
 """The Lambda entry point, without a database."""
 
 import json
+import os
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from botocore.exceptions import ClientError
+
+from book_keeper.database_writer import aurora_client
 from book_keeper.database_writer.aurora_client import AuroraStartupError
 from ledger import lambda_handler
 from ledger.models import StageResult
@@ -91,3 +95,59 @@ class HandlerTests(TestCase):
         self.assertEqual(str(error), "a: database_busy")
         # The runner sends these metrics, so the handler does not repeat them.
         self.assertEqual(output.getvalue(), "")
+
+
+class SleepingAurora:
+    """Answer like a paused cluster until it is awake, on a clock of its own."""
+
+    def __init__(self, awake_after):
+        self.awake_after = awake_after
+        self.now = 0.0
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def execute_statement(self, **request):
+        self.now += 0.1
+        if self.now < self.awake_after:
+            raise ClientError(
+                {"Error": {"Code": "DatabaseResumingException"}},
+                "ExecuteStatement",
+            )
+        return {"records": [[{"longValue": 1}]]}
+
+
+class WakeUpTests(TestCase):
+    def start(self, awake_after):
+        aurora = SleepingAurora(awake_after)
+        connection = dict.fromkeys(
+            ("region", "cluster_arn", "database_name", "secret_arn"), "example"
+        )
+        with (
+            patch.dict(os.environ, AURORA_CONNECTION=json.dumps(connection)),
+            patch.object(aurora_client.boto3, "client", return_value=aurora),
+            patch.object(aurora_client, "monotonic", lambda: aurora.now),
+            patch.object(aurora_client, "sleep", aurora.sleep),
+            patch.object(lambda_handler, "_start") as start,
+            redirect_stdout(StringIO()),
+            self.assertLogs(level="WARNING"),
+        ):
+            try:
+                lambda_handler.handler({}, _CONTEXT)
+            except lambda_handler.LedgerJobError as error:
+                start.assert_not_called()
+                return str(error)
+            start.assert_called_once()
+            return "started"
+
+    def test_the_job_waits_until_a_paused_database_is_awake(self):
+        for seconds in (5, 60, 280):
+            with self.subTest(seconds):
+                self.assertEqual(self.start(seconds), "started")
+
+    def test_a_database_that_stays_asleep_starts_no_run(self):
+        self.assertEqual(self.start(3600), "start: aurora_probe_unavailable")
+
+    def test_waiting_leaves_most_of_the_time_for_the_work(self):
+        limit = _CONTEXT.get_remaining_time_in_millis() / 1000
+        self.assertLess(lambda_handler.SECONDS_TO_WAKE_UP, limit / 2)

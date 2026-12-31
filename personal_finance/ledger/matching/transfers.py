@@ -1,12 +1,16 @@
 """Find both sides of card bills and of transfers between own accounts."""
 
+import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from ledger.logs import log_event
 from ledger.matching.pairs import unique_pairs
 from ledger.models import Transaction
+
+logger = logging.getLogger(__name__)
 
 DAYS_TO_CARD = 5
 DAYS_TO_BANK = 3
@@ -65,6 +69,15 @@ def match_transfers(
             paid.institution_code != received.institution_code
             and is_likely(paid, received)
         ),
+    )
+    log_event(
+        logger,
+        "transfers_compared",
+        payments=len(payments),
+        credits=len(credits),
+        rejected_before=len(rejected),
+        card_payments=len(to_cards),
+        own_transfers=len(to_banks),
     )
     return to_cards + to_banks
 

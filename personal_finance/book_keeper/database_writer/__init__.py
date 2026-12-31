@@ -1,6 +1,5 @@
-"""Database persistence for extracted statements and email alerts."""
+"""Database persistence for extracted statements and email alerts.
 
-from book_keeper.database_writer.aurora_writer import AuroraWriter
-from book_keeper.database_writer.notification_writer import NotificationWriter
-
-__all__ = ["AuroraWriter", "NotificationWriter"]
+Import from the modules directly. The ledger job ships only ``aurora_client``,
+so this file must not load the writers or the statement readers.
+"""

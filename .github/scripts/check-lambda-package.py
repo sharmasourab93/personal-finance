@@ -11,6 +11,7 @@ from zipfile import ZipFile
 HANDLERS = {
     "book-keeper": "lambda_handler.handler",
     "email-reader": "email_reader.lambda_handler.lambda_handler",
+    "ledger": "ledger.lambda_handler.handler",
 }
 
 

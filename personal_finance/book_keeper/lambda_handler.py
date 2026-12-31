@@ -26,11 +26,12 @@ if not __package__ and "book_keeper" not in sys.modules:
         raise
 
 from book_keeper.book_keeper import BookKeeper, failure_code
-from book_keeper.database_writer import AuroraWriter, NotificationWriter
 from book_keeper.database_writer.aurora_client import (
     AuroraClient,
     AuroraStartupError,
 )
+from book_keeper.database_writer.aurora_writer import AuroraWriter
+from book_keeper.database_writer.notification_writer import NotificationWriter
 from book_keeper.investments.coin import CoinReader
 from book_keeper.notification_readers import NotificationReader
 from book_keeper.notifications import message_receipt

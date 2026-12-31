@@ -1,5 +1,9 @@
 """Follow the money that leaves a bank as cash or into a fixed deposit."""
 
+import logging
+from collections import Counter
+
+from ledger.logs import log_event
 from ledger.models import (
     Category,
     OpenRecord,
@@ -11,6 +15,8 @@ from ledger.models import (
 from ledger.storage.cash import BankEntry, CashStore
 from ledger.storage.categories import CategoryStore
 from ledger.storage.transactions import TransactionStore
+
+logger = logging.getLogger(__name__)
 
 _CASH = {"withdrawal": "withdrawal", "deposit": "deposit"}
 _DEPOSITS = {"investment": "placed", "redemption": "returned"}
@@ -83,6 +89,17 @@ class FillCashAndDeposits:
         results = (
             self._cash.save_cash(cash),
             self._cash.save_deposits(deposits),
+        )
+        log_event(
+            logger,
+            "cash_and_deposits_filled",
+            rows=len(rows),
+            cash=Counter(entry.kind for entry in cash),
+            deposits=Counter(entry.kind for entry in deposits),
+            cash_added=results[0][0],
+            deposits_added=results[1][0],
+            statements_arrived=results[0][1] + results[1][1],
+            problems=len(problems),
         )
         return StageResult(
             records_read=len(rows),

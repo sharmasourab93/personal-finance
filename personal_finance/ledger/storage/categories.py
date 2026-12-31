@@ -1,10 +1,14 @@
 """Read the categories and the approved rules. A person changes them."""
 
+import logging
 from decimal import Decimal
 
 from ledger.categories.book import CategoryBook
+from ledger.logs import log_event
 from ledger.models import Category, Rule
 from ledger.storage.database import Database
+
+logger = logging.getLogger(__name__)
 
 
 class CategoryStore:
@@ -22,7 +26,7 @@ class CategoryStore:
         )
 
     def approved_rules(self) -> list[Rule]:
-        return [
+        rules = [
             Rule(
                 **{
                     **row,
@@ -38,6 +42,9 @@ class CategoryStore:
                    FROM ledger.category_rules WHERE state = 'approved'"""
             )
         ]
+        if not rules:
+            log_event(logger, "no_approved_rules", level=logging.WARNING)
+        return rules
 
 
 def _amount(value: str | None) -> Decimal | None:

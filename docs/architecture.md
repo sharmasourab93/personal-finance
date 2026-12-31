@@ -62,6 +62,7 @@ There is no public API. Components communicate through events.
 
 | Event | From and to | Contains |
 |---|---|---|
+| `LEDGER_JOB` | Operator, or EventBridge, to the ledger job | `action` and `started_by` |
 | `EMAIL_DISCOVERY` | Operator, or EventBridge, to Email Reader | Required `has_attachment` (`true` for PDFs, `false` for notifications) and an optional label name |
 | New email record | DynamoDB Streams to Email Reader | The new DynamoDB record |
 | Extraction task | Email Reader to itself, through SQS | `EMAIL_EXTRACTION` marker, connection and message ID only |
@@ -71,16 +72,17 @@ Events carry references, not statement content.
 
 ### Discovery schedules
 
-EventBridge Scheduler sends each discovery event to the event bus, and one rule
-passes it to the Email Reader. All schedules are in
+EventBridge Scheduler sends each event to the event bus. One rule passes the
+discovery events to the Email Reader, and another passes the ledger events to
+the ledger job. All schedules are in
 [one file](../infra/params/email-discovery-schedules.json), with their times and
 `ENABLED` or `DISABLED`. Times are in India time.
 
 - **Change a schedule:** edit the file and run **Deploy Personal Finance
   EventBridge** with the preview option off.
-- **Run an event now:** run **Invoke Email Discovery** and choose its name. This
+- **Run an event now:** run **Invoke Scheduled Event** and choose its name. This
   also works for a disabled schedule. A successful run means the event was sent,
-  so check the Email Reader logs for the result.
+  so check the logs of the Email Reader or the ledger for the result.
 - **Add an event:** add it to the file and to the list in the invoke workflow. A
   test checks that they match.
 
@@ -237,6 +239,8 @@ storage, messaging and the database, then the two Lambdas.
   outbound access.
 - **S3 and DynamoDB** use gateway endpoints and do not pass through the NAT
   instance.
+- **The ledger job** is a third Lambda, not deployed yet. It runs outside the VPC, because it needs only the RDS
+  Data API. The [ledger proposal](proposals/ledger.md#15-deploying-and-starting-it) has the steps.
 - **The database** is not public. Lambdas use the RDS Data API, and local access
   uses an SSM tunnel that can be stopped when it is not needed.
 - **Schema changes** run through a
@@ -269,8 +273,8 @@ The reasoning is in the [decision records](adr/README.md), which also cover the
   compared with printed totals, and that reader does not check the closing
   balance. The HDFC and ICICI card readers accept dates outside the statement
   period.
-- **Tests do not use a real database.** Migration syntax is checked, but how the
-  SQL behaves on PostgreSQL is not.
+- **Tests do not use Aurora.** The statement writer and the ledger job are tested on PostgreSQL 16, but the
+  Data API and the AWS permissions are not.
 - **Permanent failures are retried** like temporary ones.
 - **A failed migration stops the run.** Later files must then be run manually.
 - **The NAT instance is a single point of failure.**

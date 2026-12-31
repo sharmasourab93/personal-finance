@@ -13,7 +13,7 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 
 from book_keeper.book_keeper import BookKeeper, MessageProcessingError
-from book_keeper.database_writer import AuroraWriter
+from book_keeper.database_writer.aurora_writer import AuroraWriter
 from book_keeper.ingestion_models import MessageReceipt, StatementRevision
 from book_keeper.notifications import is_archived
 from book_keeper.statement_readers.api import build_default_service

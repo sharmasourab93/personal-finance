@@ -17,6 +17,7 @@ SCRIPT = runpy.run_path(
 )
 CONFIG = SCRIPT["load"]()
 EVENTS = CONFIG["events"]
+LEDGER_EVENTS = CONFIG["ledger_events"]
 
 
 def rendered():
@@ -30,7 +31,7 @@ def rendered():
         for _, body in found
     }
     # Each resource needs its own logical ID.
-    assert len({logical_id for logical_id, _ in found}) == len(EVENTS)
+    assert len({logical_id for logical_id, _ in found}) == len(schedules)
     return schedules
 
 
@@ -50,7 +51,7 @@ def test_only_the_two_monthly_scans_are_enabled():
 
 def test_each_event_becomes_one_schedule():
     schedules = rendered()
-    assert list(schedules) == list(EVENTS)
+    assert list(schedules) == [*EVENTS, *LEDGER_EVENTS]
     for name, event in EVENTS.items():
         properties = schedules[name]["Properties"]
         assert properties["State"] == event["state"]
@@ -65,6 +66,21 @@ def test_each_event_becomes_one_schedule():
         assert json.loads(properties["Target"]["Input"]) == expected
 
 
+def test_each_ledger_event_becomes_one_schedule():
+    schedules = rendered()
+    for name, event in LEDGER_EVENTS.items():
+        properties = schedules[name]["Properties"]
+        assert properties["State"] == event["state"]
+        assert properties["ScheduleExpression"] == event["schedule"]
+        target = properties["Target"]
+        # The rule of the ledger listens to this type.
+        assert target["EventBridgeParameters"]["DetailType"] == "LEDGER_JOB"
+        assert json.loads(target["Input"]) == {
+            "action": event["action"],
+            "started_by": "schedule",
+        }
+
+
 def test_alert_events_use_labels_with_a_template():
     for name, event in EVENTS.items():
         if "label" in event and not event["has_attachment"]:
@@ -76,7 +92,7 @@ def test_pipeline_offers_every_event():
     options = re.findall(
         r"^          - (\w+)$", workflow.read_text("utf-8"), re.MULTILINE
     )
-    assert options == list(EVENTS)
+    assert sorted(options) == sorted([*EVENTS, *LEDGER_EVENTS])
 
 
 @pytest.mark.parametrize(
@@ -102,7 +118,39 @@ def test_invalid_settings_stop_the_deployment(tmp_path, change):
         del event["label"]
     path = tmp_path / "schedules.json"
     events = {"ALL": base, "ONE": event}
-    path.write_text(json.dumps({"timezone": "UTC", "events": events}))
+    path.write_text(
+        json.dumps({"timezone": "UTC", "events": events, "ledger_events": {}})
+    )
+    with pytest.raises(ValueError):
+        SCRIPT["load"](path)
+
+
+@pytest.mark.parametrize(
+    "ledger_events",
+    [
+        {"LEDGER": {"action": "delete"}},
+        {"LEDGER": {"state": "on"}},
+        {"LEDGER": {"schedule": "monthly"}},
+        {"LEDGER": {"extra": 1}},
+        # Only a run may start by itself.
+        {"LEDGER": {"action": "abandon", "state": "ENABLED"}},
+        {"LEDGER": {}, "AGAIN": {}},
+        # The name of an email event.
+        {"ALL": {}},
+    ],
+)
+def test_invalid_ledger_events_stop_the_deployment(tmp_path, ledger_events):
+    base = {"schedule": "rate(1 day)", "state": "DISABLED"}
+    config = {
+        "timezone": "UTC",
+        "events": {"ALL": {**base, "has_attachment": True}},
+        "ledger_events": {
+            name: {**base, "action": "run", **change}
+            for name, change in ledger_events.items()
+        },
+    }
+    path = tmp_path / "schedules.json"
+    path.write_text(json.dumps(config))
     with pytest.raises(ValueError):
         SCRIPT["load"](path)
 

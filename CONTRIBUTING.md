@@ -80,6 +80,15 @@ It uses a private Unix socket and accepts no connection string. It stops
 the server on exit. This tests PostgreSQL behaviour only. The Aurora Data
 API and deployment permissions still need separate verification.
 
+### Offline ledger check
+
+The ledger job has a check of the same kind, with the same requirements. It applies every migration and runs the
+job on invented rows as the `ledger_writer` login.
+
+```shell
+python tests/ledger/postgres_ledger.py
+```
+
 ### On GitHub
 
 The [test workflow](.github/workflows/personal-finance-unittests.yml) uses no AWS

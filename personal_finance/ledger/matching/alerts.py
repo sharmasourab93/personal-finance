@@ -1,13 +1,18 @@
 """Find the statement row that an alert describes."""
 
+import logging
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 
+from ledger.logs import log_event
 from ledger.matching.pairs import unique_pairs
 from ledger.models import Evidence
 
+logger = logging.getLogger(__name__)
+
 DAYS = 3
+_EVIDENCE = ("same_reference", "same_day", "close_day")
 
 
 def match_alerts(
@@ -37,7 +42,20 @@ def match_alerts(
                 rank = 2 if days else 1
             found.append((row.key, rank))
         candidates[alert.key] = found
-    return {alert: row for alert, (row, _) in unique_pairs(candidates).items()}
+    pairs = unique_pairs(candidates)
+    log_event(
+        logger,
+        "alerts_compared",
+        alerts=len(candidates),
+        paired=len(pairs),
+        evidence=Counter(_EVIDENCE[rank] for _, rank in pairs.values()),
+        without_candidate=sum(not found for found in candidates.values()),
+        more_than_one_candidate=sum(
+            bool(found) and alert not in pairs
+            for alert, found in candidates.items()
+        ),
+    )
+    return {alert: row for alert, (row, _) in pairs.items()}
 
 
 def _value(record: Evidence) -> tuple[object, ...]:

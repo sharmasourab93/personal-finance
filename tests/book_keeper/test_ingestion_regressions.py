@@ -11,7 +11,7 @@ from book_keeper.book_keeper import (
     MessageProcessingError,
     failure_code,
 )
-from book_keeper.database_writer import AuroraWriter
+from book_keeper.database_writer.aurora_writer import AuroraWriter
 from book_keeper.database_writer.serialization import encode_source_row
 from book_keeper.ingestion_models import MessageReceipt, StatementClaim
 from book_keeper.statement_readers.api import build_default_service

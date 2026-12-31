@@ -1,11 +1,19 @@
 """Send statements to Aurora. Rows go in and out as JSON."""
 
 import json
+import logging
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from decimal import Decimal
 from itertools import batched
+from time import monotonic
 from typing import Any, Protocol
+
+from ledger.errors import describe
+from ledger.logs import log_event
+
+logger = logging.getLogger(__name__)
 
 # One answer of the Data API is limited to 1 MiB.
 ROWS_PER_PAGE = 1000
@@ -51,7 +59,7 @@ class Database:
                 yield
                 raise _Undo
         except _Undo:
-            pass
+            log_event(logger, "rehearsal_undone")
 
     def rows(self, sql: str, **values: object) -> list[dict[str, Any]]:
         """Return the rows of a query, or of a change that returns some."""
@@ -98,6 +106,33 @@ class Database:
     def _execute(
         self, sql: str, values: Mapping[str, object]
     ) -> dict[str, Any]:
+        began = monotonic()
+        try:
+            answer = self._send(sql, values)
+        except Exception as error:
+            # The location of the error is always this file, so name the
+            # statement here.
+            log_event(
+                logger,
+                "statement_failed",
+                level=logging.WARNING,
+                statement=_name(sql),
+                reason_code=describe(error).code,
+                milliseconds=round(1000 * (monotonic() - began)),
+            )
+            raise
+        log_event(
+            logger,
+            "statement_done",
+            level=logging.DEBUG,
+            statement=_name(sql),
+            rows=len(answer.get("records", []))
+            or answer.get("numberOfRecordsUpdated", 0),
+            milliseconds=round(1000 * (monotonic() - began)),
+        )
+        return answer
+
+    def _send(self, sql: str, values: Mapping[str, object]) -> dict[str, Any]:
         return self._client.execute_statement(
             sql,
             parameters=[
@@ -117,6 +152,17 @@ class Database:
 
 class _Undo(Exception):
     pass
+
+
+def _name(sql: str) -> str:
+    """The first table of a statement. The values are never part of the SQL."""
+    found = re.search(
+        r"\b(INSERT INTO|UPDATE|FROM)\s+((?:ledger|source)\.\w+)", sql
+    )
+    if found is None:
+        return "other"
+    verb = {"INSERT INTO": "insert", "UPDATE": "update", "FROM": "read"}
+    return f"{verb[found[1]]} {found[2]}"
 
 
 def to_json(items: Iterable[Mapping[str, object]]) -> str:

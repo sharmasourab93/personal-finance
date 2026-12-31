@@ -1,4 +1,4 @@
-"""Print the EventBridge template with one schedule for each discovery event.
+"""Print the EventBridge template with one schedule for each event.
 
 CloudFormation cannot read a list of schedules from a parameter file, so the
 deployment renders them. JSON is valid YAML, so each schedule is one line.
@@ -16,6 +16,7 @@ SCHEDULES = ROOT / "infra/params/email-discovery-schedules.json"
 MARKER = "  # DISCOVERY_SCHEDULES\n"
 
 _REQUIRED = {"has_attachment", "schedule", "state"}
+_LEDGER_ACTIONS = ("run", "check", "open records", "abandon")
 
 
 def _reject_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -31,12 +32,13 @@ def load(path: Path = SCHEDULES) -> dict[str, Any]:
     config = json.loads(
         path.read_text("utf-8"), object_pairs_hook=_reject_repeats
     )
-    if set(config) != {"timezone", "events"} or not config["events"]:
-        raise ValueError("Expected a timezone and at least one event")
+    if (
+        set(config) != {"timezone", "events", "ledger_events"}
+        or not config["events"]
+    ):
+        raise ValueError("Expected a timezone, events and ledger events")
     seen: dict[tuple[str | None, bool], str] = {}
     for name, event in config["events"].items():
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", name):
-            raise ValueError(f"Invalid event name: {name}")
         if not _REQUIRED <= set(event) <= _REQUIRED | {"label"}:
             raise ValueError(f"{name}: unexpected or missing settings")
         label = event.get("label")
@@ -46,17 +48,41 @@ def load(path: Path = SCHEDULES) -> dict[str, Any]:
             raise ValueError(f"{name}: invalid label")
         if not isinstance(event["has_attachment"], bool):
             raise ValueError(f"{name}: has_attachment must be true or false")
-        if event["state"] not in ("ENABLED", "DISABLED"):
-            raise ValueError(f"{name}: state must be ENABLED or DISABLED")
-        if not re.fullmatch(r"(cron|rate)\([^()]+\)", str(event["schedule"])):
-            raise ValueError(
-                f"{name}: schedule must be cron(...) or rate(...)"
-            )
+        _check_schedule(name, event)
         selection = (label, event["has_attachment"])
         if selection in seen:
             raise ValueError(f"{name} repeats {seen[selection]}")
         seen[selection] = name
+    _check_ledger_events(config)
     return config
+
+
+def _check_schedule(name: str, event: dict[str, Any]) -> None:
+    """Check what every kind of event has."""
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", name):
+        raise ValueError(f"Invalid event name: {name}")
+    if event["state"] not in ("ENABLED", "DISABLED"):
+        raise ValueError(f"{name}: state must be ENABLED or DISABLED")
+    if not re.fullmatch(r"(cron|rate)\([^()]+\)", str(event["schedule"])):
+        raise ValueError(f"{name}: schedule must be cron(...) or rate(...)")
+
+
+def _check_ledger_events(config: dict[str, Any]) -> None:
+    actions = []
+    for name, event in config["ledger_events"].items():
+        if name in config["events"]:
+            raise ValueError(f"{name} is used twice")
+        if set(event) != {"action", "schedule", "state"}:
+            raise ValueError(f"{name}: unexpected or missing settings")
+        _check_schedule(name, event)
+        if event["action"] not in _LEDGER_ACTIONS:
+            raise ValueError(f"{name}: unknown ledger action")
+        # The others exist so that a person can start them by hand.
+        if event["action"] != "run" and event["state"] == "ENABLED":
+            raise ValueError(f"{name}: only a run can have a schedule")
+        actions.append(event["action"])
+    if len(set(actions)) != len(actions):
+        raise ValueError("A ledger action appears twice")
 
 
 def discovery_event(event: dict[str, Any]) -> dict[str, Any]:
@@ -69,7 +95,18 @@ def discovery_event(event: dict[str, Any]) -> dict[str, Any]:
     return detail
 
 
-def _schedule(name: str, event: dict[str, Any], timezone: str) -> dict:
+def ledger_event(event: dict[str, Any]) -> dict[str, Any]:
+    """Build the event the ledger job receives."""
+    return {"action": event["action"], "started_by": "schedule"}
+
+
+def _schedule(
+    name: str,
+    event: dict[str, Any],
+    timezone: str,
+    detail_type: str,
+    detail: dict[str, Any],
+) -> dict:
     """Build one schedule that publishes its event to the bus."""
     return {
         "Type": "AWS::Scheduler::Schedule",
@@ -87,9 +124,9 @@ def _schedule(name: str, event: dict[str, Any], timezone: str) -> dict:
                     "Source": {
                         "Fn::Sub": "${ProjectName}.${EnvironmentName}.scheduler"
                     },
-                    "DetailType": "EMAIL_DISCOVERY",
+                    "DetailType": detail_type,
                 },
-                "Input": json.dumps(discovery_event(event)),
+                "Input": json.dumps(detail),
             },
         },
     }
@@ -99,11 +136,21 @@ def render(template: str, config: dict[str, Any]) -> str:
     """Replace the marker with the configured schedules."""
     if template.count(MARKER) != 1:
         raise ValueError("The template needs exactly one schedule marker")
-    lines = [
-        f"  {name.title().replace('_', '')}Schedule: "
-        + json.dumps(_schedule(name, event, config["timezone"]))
-        + "\n"
+    timezone = config["timezone"]
+    schedules = {
+        name: _schedule(
+            name, event, timezone, "EMAIL_DISCOVERY", discovery_event(event)
+        )
         for name, event in config["events"].items()
+    } | {
+        name: _schedule(
+            name, event, timezone, "LEDGER_JOB", ledger_event(event)
+        )
+        for name, event in config["ledger_events"].items()
+    }
+    lines = [
+        f"  {name.title().replace('_', '')}Schedule: {json.dumps(body)}\n"
+        for name, body in schedules.items()
     ]
     return template.replace(MARKER, "".join(lines))
 

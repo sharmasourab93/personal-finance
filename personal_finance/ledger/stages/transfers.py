@@ -1,9 +1,11 @@
 """Pair card bills and own transfers with their other side."""
 
+import logging
 from collections.abc import Iterable
 
 from ledger.categories.book import CategoryBook
 from ledger.categories.rules import Rulebook
+from ledger.logs import log_event
 from ledger.matching.transfers import match_transfers
 from ledger.models import (
     Decision,
@@ -15,6 +17,8 @@ from ledger.models import (
 from ledger.storage.categories import CategoryStore
 from ledger.storage.links import LinkStore
 from ledger.storage.transactions import TransactionStore
+
+logger = logging.getLogger(__name__)
 
 _TYPE = "self transfer"
 
@@ -66,6 +70,16 @@ class MatchTransfers:
         added = self._links.suggest_transfers(found)
         # Read again, so that the category always follows the stored links.
         decisions = _decisions(rows, self._links.all(), book)
+        log_event(
+            logger,
+            "transfers_matched",
+            rows=len(rows),
+            already_linked=len(used - {None}),
+            compared=len(free),
+            links_added=added,
+            decided=sum(item is not None for item in decisions.values()),
+            cleared=sum(item is None for item in decisions.values()),
+        )
         return StageResult(
             records_read=len(rows),
             added=added,

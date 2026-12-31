@@ -1,7 +1,7 @@
 """CloudWatch metrics, sent through the log.
 
-CloudWatch reads a JSON line in the embedded metric format as metrics. The
-Lambda has no route to the internet, so it cannot call CloudWatch itself.
+CloudWatch reads a JSON line in the embedded metric format as metrics, so the
+job needs no permission for CloudWatch and makes no extra calls.
 """
 
 import json
