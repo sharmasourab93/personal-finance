@@ -38,6 +38,7 @@ by merged pull request, newest first. Dates are merge dates.
 - Every part of the job logs what it did, with counts and reasons but no private values.
 - Equal payments on one day are now joined with their alerts, first by name. An alert that is left over is
   marked as a suspected duplicate for a person to check, and nothing is removed.
+- A second alert for one payment is no longer joined to another equal payment by a later run.
 - The job waits up to 5 minutes for a paused database.
 - Pull requests now build the ledger package and run the job on a real PostgreSQL 16.
 

@@ -30,6 +30,8 @@ class Evidence:
     is_used: bool = False
     # The cash or the deposits already count it.
     is_counted: bool = False
+    # Another alert for the same payment already has its statement row.
+    is_repeat: bool = False
 
 
 @dataclass(frozen=True, slots=True)

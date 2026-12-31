@@ -644,7 +644,8 @@ updated from the statement. **The category stays,** also when a person chose it.
 5. Equal payments on one day can still be in doubt, such as two train fares. Each alert then takes any row of that
    day. All rows of the statement stay, so the totals are right either way.
 
-One statement row takes only one alert. In a read-only test on alerts since 1 April 2025, this paired about 94%.
+One statement row takes only one alert, and a second alert for the same payment never takes the row of another
+payment. In a read-only test on alerts since 1 April 2025, this paired about 94%.
 
 **Suspected duplicates.** Some banks send two alerts for one payment. An alert gets an open record with the reason
 `suspected_duplicate` when:
