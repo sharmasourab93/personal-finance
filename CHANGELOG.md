@@ -8,6 +8,13 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### BookKeeper logs
+
+- BookKeeper logs successful runs. Lambda hid everything below a warning, so a saved statement
+  looked as if nothing had happened.
+- Each statement is logged by file name when it is received, extracted, and saved, skipped or
+  failed. A repeated message is logged too.
+
 ### Ledger fixes
 
 - An alert and its statement row that were saved apart can be joined later. One row replaces

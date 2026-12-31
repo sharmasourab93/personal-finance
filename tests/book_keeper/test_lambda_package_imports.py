@@ -32,6 +32,7 @@ class LambdaPackageImportTests(TestCase):
         script = """
 import importlib
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -54,6 +55,11 @@ with patch('boto3.client', side_effect=[ssm,api,probe]) as clients:
     assert root in Path(importlib.import_module('book_keeper').__file__).parents
     assert isinstance(entry.BOOK_KEEPER.statement_reader, StatementExtractionService)
     assert entry.BOOK_KEEPER.database_writer.client is entry.AURORA_CLIENT
+    # Lambda leaves the root at WARNING, which hid every successful run.
+    for name in (entry.__name__, 'book_keeper.book_keeper'):
+        assert logging.getLogger(name).isEnabledFor(logging.DEBUG), name
+    for name in ('botocore', 'boto3', 'urllib3', 'pdfminer', 'pdfplumber'):
+        assert not logging.getLogger(name).isEnabledFor(logging.INFO), name
     probe.execute_statement.assert_called_once()
     assert probe.execute_statement.call_args.kwargs['sql'] == 'SELECT 1'
     probe.close.assert_not_called()

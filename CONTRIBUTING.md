@@ -100,7 +100,8 @@ It also builds the BookKeeper and Email Reader Lambda packages after their tests
 - Use `Decimal` for money, never `float`. Parse statement amounts with
   [`parse_money`](personal_finance/book_keeper/statement_readers/utils/money.py).
 - Raise an error when a document is unclear. Do not guess or skip a row.
-- Log fixed reason codes, not document content or exception messages.
+- Log fixed reason codes, not document content or exception messages. The one exception is
+  the file name of a statement in BookKeeper, without its bucket or folder.
 - Format Python with isort and then Black. Both are configured in
   [`pyproject.toml`](pyproject.toml), and pull requests must pass both checks.
 

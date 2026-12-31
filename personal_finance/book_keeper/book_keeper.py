@@ -102,6 +102,7 @@ class BookKeeper:
         """Track the delivery, process its documents and count saved statements."""
         token = self.database_writer.receive_message(receipt, body)
         if token is None:
+            logger.info('{"event":"message_already_completed"}')
             return 0
 
         try:
@@ -183,6 +184,11 @@ class BookKeeper:
                             "status": status,
                             "reason": code,
                         }
+                        | (
+                            {"file": _file_name(revision)}
+                            if is_statement
+                            else {}
+                        )
                     )
                 )
                 if failure is None or (
@@ -207,15 +213,19 @@ class BookKeeper:
         self, revision: StatementRevision
     ) -> StatementResult | None:
         """Extract and commit a claimed revision, then return its typed PDF rows."""
+        _log_statement("statement_received", revision)
         claim = self.database_writer.claim_statement(revision)
         if claim is None:
+            _log_statement("statement_already_processed", revision)
             return None
 
         try:
             result = self.statement_reader.extract_statement(
                 revision.location, version_id=revision.version_id
             )
+            _log_statement("statement_extracted", revision, logging.DEBUG)
             if self.database_writer.save_statement(claim, result) is False:
+                _log_statement("statement_duplicate", revision)
                 return None
         except Exception as error:
             try:
@@ -225,6 +235,7 @@ class BookKeeper:
             except Exception:
                 logger.warning('{"event":"statement_failure_write_failed"}')
             raise
+        _log_statement("statement_saved", revision)
         return result
 
     def process_coin(self, revision: StatementRevision) -> bool:
@@ -278,6 +289,19 @@ class BookKeeper:
             except Exception:
                 logger.warning('{"event":"notification_failure_write_failed"}')
             raise
+
+
+def _file_name(revision: StatementRevision) -> str:
+    """Name a statement in the logs, without its bucket or folder."""
+    return revision.key.rsplit("/", 1)[-1]
+
+
+def _log_statement(
+    event: str, revision: StatementRevision, level: int = logging.INFO
+) -> None:
+    logger.log(
+        level, json.dumps({"event": event, "file": _file_name(revision)})
+    )
 
 
 def _failure_status(error: Exception) -> str:
