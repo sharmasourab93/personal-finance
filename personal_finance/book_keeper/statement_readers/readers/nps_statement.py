@@ -30,6 +30,10 @@ from book_keeper.statement_readers.readers.nps_portal import read_portal
 from book_keeper.statement_readers.readers.nps_portal_tier_two import (
     read_tier_two,
 )
+from book_keeper.statement_readers.readers.nps_portal_year import (
+    covers_a_year,
+    read_portal_year,
+)
 from book_keeper.statement_readers.readers.nps_statement_2026 import (
     is_holdings,
     is_scheme_table,
@@ -495,6 +499,13 @@ class NpsStatementReader:
             r"April 01, \d{4} to [A-Za-z]+ \d{2}, \d{4}",
             pages[0].extract_text(),
         ):
+            if covers_a_year(pages):
+                account, start, end, entries, details = read_portal_year(
+                    pages, _receipts
+                )
+                return self._result(
+                    context, account, start, end, "annual", entries, [details]
+                )
             if "NPS Transaction Statement for Tier II Account" in clean(
                 pages[0].extract_text()
             ):

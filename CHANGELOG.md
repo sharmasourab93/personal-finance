@@ -8,6 +8,12 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Yearly NPS exports
+
+- BookKeeper reads the portal export of a completed financial year for Tier I. Its tables can continue on the next
+  page. A scheme that is merged into another one is stored as `switch_out` and `switch_in`, and must end with zero
+  units.
+
 ### Monthly views and repeated alerts
 
 - A payment that the bank announces twice counts once until its statement arrives. Migration `0060` leaves an

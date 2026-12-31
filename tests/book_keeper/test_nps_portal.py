@@ -194,3 +194,141 @@ def test_reject_invalid_tier_two(change):
         pages[1][0] = pages[1][0].replace(" POP", " DIRECT")
     with pytest.raises(StatementValidationError):
         read(pages)
+
+
+def year_pages():
+    """A year in which scheme A is merged into scheme C in January."""
+    names = [scheme(letter, "I").replace("\n", " ") for letter in "ECA"]
+    pages = portal_pages()
+    pages[0][0] = (
+        pages[0][0]
+        .replace("June 30, 2026", "March 31, 2027")
+        .replace("₹ 60 1 ₹ 30 ₹ 0 ₹ 30 ₹ 0", "₹ 80 2 ₹ 50 ₹ 0 ₹ 30 ₹ 0")
+    )
+    pages[0][2] = [["Scheme", name, ""] for name in names[:2]]
+    pages[0][4] = [
+        [*pages[0][4][0][:3], "NAV as on 31-Mar-2027 ( N )"],
+        [names[0], "30", "3", "10"],
+        [names[1], "50", "5", "10"],
+    ]
+    pages[1][0] = pages[1][0].replace(
+        "No change affected in this period",
+        "Date Tier Type Transaction Type\nSUBSCRIBER SHIFT\n"
+        "06-Apr-2026 Tier-1 Subscriber Shifting From ::UOS To :=>Corporate.",
+    )
+    pages[1][1].append(
+        ["01-Feb-\n2027", "For January, 2027", "Sample", "0", "20", "20"]
+    )
+    header = ["Date", "Description", "Amount (in ₹)", "NAV", "Units"]
+    opening = ["01-Apr-2026", "Opening balance", "", "", "1"]
+    paid = ["01-May-2026", "By Contribution for April, 2026", "10", "10", "1"]
+    later = ["01-Feb-2027", "By Contribution for January, 2027"]
+    out = "Transfer of units due to merger of Scheme A with Scheme C"
+    into = "Units credited due to merger of Scheme A with Scheme C"
+    third = [
+        "Transaction Details\n" + "\n".join(names),
+        [
+            header,
+            opening,
+            paid,
+            [*later, "10", "10", "1"],
+            ["31-Mar-2027", "Closing Balance", "", "", "3"],
+        ],
+        # This table continues on the next page.
+        [header, opening, paid, ["", None, None, None, None]],
+    ]
+    fourth = [
+        "",
+        [
+            ["17-Jan-2027", into, "20", "10", "2"],
+            [*later, "10", "10", "1"],
+            ["31-Mar-2027", "Closing Balance", "", "", "5"],
+        ],
+        [
+            header,
+            opening,
+            paid,
+            ["16-Jan-2027", out, "(20)", "10", "(2)"],
+            ["31-Mar-2027", "Closing Balance", "", "", "0"],
+        ],
+        pages[3][1],
+    ]
+    return [pages[0], pages[1], third, fourth]
+
+
+def test_year_with_a_merged_scheme():
+    result = read(year_pages())
+    assert result.metadata["statement_period"] == ["2026-04-01", "2027-03-31"]
+    assert result.metadata["frequency"] == "annual"
+    assert {(e.frequency, e.tier) for e in result.pensions} == {("annual", 1)}
+    moved = [e for e in result.pensions if e.kind.startswith("switch")]
+    assert [(e.kind, e.scheme, int(e.units)) for e in moved] == [
+        ("switch_out", "A", -2),
+        ("switch_in", "C", 2),
+    ]
+    assert [e.scheme for e in result.pensions if e.kind == "holding"] == [
+        "E",
+        "C",
+    ]
+    assert result.metadata["tiers"][0]["changes"] == [
+        ["06-Apr-2026", "Tier-1", "Subscriber Shifting"]
+    ]
+    # The emailed statement of the same year has the same identity.
+    from book_keeper.statement_readers.utils.document_identity import (
+        document_key,
+    )
+
+    assert result.document_key == document_key(
+        result.reader_key, ACCOUNT, "2026-04-01", "2027-03-31", "annual"
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "one leg",
+        "amounts",
+        "names",
+        "dates",
+        "units left",
+        "missing row",
+        "row after",
+        "other change",
+        "unfinished",
+        "total",
+        "tier",
+    ],
+)
+def test_year_refuses_inconsistent_evidence(change):
+    pages = year_pages()
+    equity, (*_, into), merged = pages[2][1], pages[3][1][:1], pages[3][2]
+    if change == "one leg":
+        del pages[3][1][0]
+    elif change == "amounts":
+        into[2:4] = ["22", "11"]
+    elif change == "names":
+        into[1] = into[1].replace("Scheme A", "Scheme G")
+    elif change == "dates":
+        into[0] = "27-Jan-2027"
+    elif change == "units left":
+        merged[1][-1] = "2"
+        merged[-1][-1] = "1"
+    elif change == "missing row":
+        del equity[3]
+        equity[-1][-1] = "2"
+    elif change == "row after":
+        # The merged scheme cannot have missed a row from before its merger.
+        del merged[2]
+        merged[1][-1] = "2"
+    elif change == "other change":
+        pages[1][0] = pages[1][0].replace(
+            "Subscriber Shifting", "Scheme Change"
+        )
+    elif change == "unfinished":
+        pages[2][2].append(["31-Mar-2027", "Closing Balance", "", "", "2"])
+    elif change == "total":
+        pages[0][0] = pages[0][0].replace("₹ 80", "₹ 82")
+    else:
+        pages[0][0] += "\nTier II"
+    with pytest.raises(StatementValidationError):
+        read(pages)
