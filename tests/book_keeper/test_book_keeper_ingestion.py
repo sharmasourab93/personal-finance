@@ -405,7 +405,7 @@ class IngestionTests(TestCase):
                 with self.assertRaisesRegex(
                     entry.StatementIngestionError, reason
                 ) as caught:
-                    entry.handler(event([document("private.pdf")]), None)
+                    entry.handler(event([document("sample.pdf")]), None)
                 diagnostic = "".join(
                     traceback.format_exception(caught.exception)
                 ) + "".join(logs.output)

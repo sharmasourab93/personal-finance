@@ -362,7 +362,7 @@ class DocumentClassificationTests(TestCase):
                         "s3": {
                             "bucket": {"name": "test-bucket"},
                             "object": {
-                                "key": "private.pdf",
+                                "key": "private/sample.pdf",
                                 "versionId": "one",
                             },
                         },
@@ -381,7 +381,7 @@ class DocumentClassificationTests(TestCase):
                 writer.receive_message.return_value = "owner"
                 writer.claim_statement.return_value = claim
                 reader = Mock(spec=StatementExtractionService)
-                reader.extract_statement.side_effect = error("private.pdf")
+                reader.extract_statement.side_effect = error("private")
                 with self.assertLogs(
                     "book_keeper.book_keeper", "WARNING"
                 ) as logs:
@@ -391,7 +391,8 @@ class DocumentClassificationTests(TestCase):
                         )
                 self.assertEqual(str(failure.exception), code)
                 self.assertIn(code, str(logs.output))
-                self.assertNotIn("private.pdf", str(logs.output))
+                self.assertIn("sample.pdf", str(logs.output))
+                self.assertNotIn("private", str(logs.output))
                 writer.fail_statement.assert_called_once_with(
                     claim, status, code
                 )

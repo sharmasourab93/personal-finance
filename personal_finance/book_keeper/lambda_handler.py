@@ -36,6 +36,13 @@ from book_keeper.notification_readers import NotificationReader
 from book_keeper.notifications import message_receipt
 from book_keeper.statement_readers.api import build_default_service
 
+logger = logging.getLogger(__name__)
+# Lambda shows only warnings by default. Lower the level for BookKeeper alone:
+# SDK and PDF debug output can hold credentials and statement text. The flattened
+# ZIP loads this module outside the package, so set its logger too.
+for _name in ("book_keeper", __name__):
+    logging.getLogger(_name).setLevel(logging.DEBUG)
+
 try:
     AURORA_CLIENT = (
         AuroraClient() if os.environ.get("AURORA_CONNECTION") else None
@@ -72,8 +79,6 @@ BOOK_KEEPER = (
     else None
 )
 
-
-logger = logging.getLogger(__name__)
 
 _MAX_READINESS_SECONDS = 90
 _PROCESSING_RESERVE_SECONDS = 30

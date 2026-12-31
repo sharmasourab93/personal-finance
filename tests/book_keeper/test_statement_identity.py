@@ -60,6 +60,49 @@ class StatementIdentityTests(TestCase):
             **{"transactions": rows, "pdf_sha256": "b" * 64} | changes,
         )
 
+    def test_logs_name_each_statement_and_its_outcome(self):
+        def logged(*documents, message_id):
+            with self.assertLogs("book_keeper", level="DEBUG") as logs:
+                self.deliver(*documents, message_id=message_id)
+            self.assertNotIn("private", str(logs.output))
+            self.assertNotIn("synthetic-bucket", str(logs.output))
+            entries = [json.loads(r.getMessage()) for r in logs.records]
+            return [
+                (entry["event"], entry.get("file"))
+                for entry in entries
+                if entry["event"] != "documents_processed"
+            ]
+
+        first = document("private/File+Name.pdf")
+        name = "File Name.pdf"
+        self.assertEqual(
+            logged(first, message_id="one"),
+            [
+                ("statement_received", name),
+                ("statement_extracted", name),
+                ("statement_saved", name),
+            ],
+        )
+        self.assertEqual(
+            logged(first, message_id="two"),
+            [
+                ("statement_received", name),
+                ("statement_already_processed", name),
+            ],
+        )
+        self.assertEqual(
+            logged(document("private/copy.pdf"), message_id="three"),
+            [
+                ("statement_received", "copy.pdf"),
+                ("statement_extracted", "copy.pdf"),
+                ("statement_duplicate", "copy.pdf"),
+            ],
+        )
+        self.assertEqual(
+            logged(first, message_id="one"),
+            [("message_already_completed", None)],
+        )
+
     def test_copy_in_one_message_is_linked_and_saves_no_rows(self):
         documents = [
             document("one/File+Name.pdf"),
