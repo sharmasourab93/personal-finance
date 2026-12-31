@@ -25,13 +25,27 @@ class AuroraRunLog:
     ) -> Run | None:
         """Continue the unfinished run or begin a new one. None means busy."""
         with self._db.transaction():
-            unfinished = self._db.rows("""SELECT run_id, state = 'running'
+            unfinished = self._db.rows(
+                """SELECT run_id, kind, state = 'running'
                           AND running_until > clock_timestamp() AS is_busy
                    FROM ledger.runs
-                   WHERE state IN ('running', 'failed') FOR UPDATE""")
+                   WHERE state IN ('running', 'failed') FOR UPDATE"""
+            )
             if unfinished and unfinished[0]["is_busy"]:
                 return None
-            if unfinished:
+            if unfinished and (kind, unfinished[0]["kind"]) == (
+                "full",
+                "open records",
+            ):
+                # A full run does all of its work, and adds the new rows.
+                self._db.change(
+                    """UPDATE ledger.runs
+                       SET state = 'abandoned', running_until = NULL,
+                           finished_at = clock_timestamp()
+                       WHERE run_id = CAST(:run_id AS bigint)""",
+                    run_id=unfinished[0]["run_id"],
+                )
+            elif unfinished:
                 run_id = unfinished[0]["run_id"]
                 self._db.change(
                     f"""UPDATE ledger.runs
@@ -76,7 +90,9 @@ class AuroraRunLog:
 
     def _read(self, run_id: int) -> Run:
         (run,) = self._db.rows(
-            """SELECT run_id, kind, cutoff, attempts FROM ledger.runs
+            """SELECT run_id, kind, cutoff, attempts,
+                      coalesce(summary, '{}') AS summary
+               FROM ledger.runs
                WHERE run_id = CAST(:run_id AS bigint)""",
             run_id=run_id,
         )
@@ -134,10 +150,28 @@ class AuroraRunLog:
             stage=stage,
             **counts,
         )
+        if result.summary:
+            # The run can still stop before it is finished.
+            self._db.change(
+                """UPDATE ledger.runs SET summary = CAST(:summary AS jsonb)
+                   WHERE run_id = CAST(:run_id AS bigint)""",
+                run_id=run.run_id,
+                summary=json.dumps(dict(result.summary)),
+            )
 
-    def fail_stage(self, run: Run, stage: str, reason_code: str) -> None:
+    def fail_stage(
+        self, run: Run, stage: str, reason_code: str, *, start_over: bool
+    ) -> None:
         with self._db.transaction():
             self._hold(run)
+            if start_over:
+                self._db.change(
+                    """UPDATE ledger.run_stages
+                       SET state = 'pending', finished_at = NULL
+                       WHERE run_id = CAST(:run_id AS bigint)
+                         AND state = 'done'""",
+                    run_id=run.run_id,
+                )
             # The start and the finish of a run are not stages.
             self._db.change(
                 """UPDATE ledger.run_stages

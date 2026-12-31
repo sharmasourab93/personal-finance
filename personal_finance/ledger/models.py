@@ -26,8 +26,10 @@ class Evidence:
     reference: str = ""
     # The ledger row that already uses it, if there is one.
     transaction_id: int | None = None
-    # A person decided that row, or a link uses it.
+    # A person decided or split that row, or a link uses it.
     is_used: bool = False
+    # The cash or the deposits already count it.
+    is_counted: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,14 +53,24 @@ class Transaction:
     source_record_id: int | None = None
     notification_id: str | None = None
     cash_id: int | None = None
+    # Only a part of the source amount, because a person split it.
+    is_part: bool = False
 
     @property
     def source(self) -> SourceKey:
+        """The final source. A problem of this row is stored under it."""
         if self.source_record_id is not None:
             return "source_tracker", str(self.source_record_id)
         if self.notification_id is not None:
             return "transaction_notifications", self.notification_id
         return "cash_transactions", str(self.cash_id)
+
+    @property
+    def sources(self) -> tuple[SourceKey, ...]:
+        """Its alert too, because a problem can be older than the statement."""
+        if self.notification_id is None:
+            return (self.source,)
+        return self.source, ("transaction_notifications", self.notification_id)
 
     @property
     def is_open(self) -> bool:
@@ -167,6 +179,8 @@ class Run:
     attempts: int
     # Each stage and its state, in order.
     stages: tuple[tuple[str, str], ...]
+    # What the last check counted, when a resumed run is past it.
+    summary: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,5 +191,5 @@ class RunContext:
     # None means every record. Otherwise only these are tried.
     only: frozenset[SourceKey] | None = None
 
-    def includes(self, source: SourceKey) -> bool:
-        return self.only is None or source in self.only
+    def includes(self, *sources: SourceKey) -> bool:
+        return self.only is None or not self.only.isdisjoint(sources)

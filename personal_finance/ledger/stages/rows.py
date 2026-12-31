@@ -49,6 +49,11 @@ class AddRows:
                 confirmed.append((alert, row))
             elif alert.transaction_id is None:
                 late.append((alert, row))
+            elif alert.is_counted and row.is_counted:
+                # Nothing is deleted, so a person removes one of the two.
+                unclear.append(
+                    OpenRecord((_ALERT, alert.key), "counted_twice")
+                )
             elif not alert.is_used:
                 separate.append((alert, row))
             else:

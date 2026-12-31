@@ -45,7 +45,7 @@ class UseDueLinks:
         rows = [
             row
             for row in self._transactions.all()
-            if row.decided_by != "person" and context.includes(row.source)
+            if row.decided_by != "person" and context.includes(*row.sources)
         ]
         for row in rows:
             found = linked[row.transaction_id]

@@ -1,6 +1,6 @@
 """Count what is missing, unclear or different."""
 
-from ledger.models import FIRST_DAY
+from ledger.models import FIRST_DAY, SourceKey
 from ledger.storage.database import Database
 
 
@@ -45,6 +45,32 @@ class CheckStore:
             first_day=FIRST_DAY,
         )
         return row["missing"]
+
+    def wrong_parts(self) -> list[SourceKey]:
+        """Sources whose parts do not add up to their amount."""
+        return [
+            (row["source_table"], row["source_key"])
+            for row in self._db.rows("""SELECT CASE
+                           WHEN t.source_record_id IS NOT NULL
+                               THEN 'source_tracker'
+                           WHEN t.cash_id IS NOT NULL
+                               THEN 'cash_transactions'
+                           ELSE 'transaction_notifications'
+                       END AS source_table,
+                       coalesce(
+                           t.source_record_id::text, t.cash_id::text,
+                           t.notification_id::text
+                       ) AS source_key
+                FROM ledger.transactions AS t
+                LEFT JOIN source.source_tracker AS s USING (source_record_id)
+                LEFT JOIN ledger.cash_transactions AS c USING (cash_id)
+                LEFT JOIN source.transaction_notifications AS n
+                       ON n.notification_id = t.notification_id
+                WHERE t.replaced_by IS NULL
+                GROUP BY 1, 2, coalesce(s.amount, c.amount, n.amount)
+                HAVING sum(t.amount)
+                       <> coalesce(s.amount, c.amount, n.amount)""")
+        ]
 
     def summary(self) -> dict[str, int]:
         """What a person can look at after the run."""

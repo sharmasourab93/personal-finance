@@ -61,8 +61,7 @@ class MatchTransfers:
                 ),
                 _text_says(free, rules, book),
             )
-            if context.includes(pair.paid.source)
-            or context.includes(pair.received.source)
+            if context.includes(*pair.paid.sources, *pair.received.sources)
         ]
         added = self._links.suggest_transfers(found)
         # Read again, so that the category always follows the stored links.

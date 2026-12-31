@@ -34,6 +34,10 @@ class RunLost(LedgerError):
     """A newer start has taken over this run."""
 
 
+class StartOver(LedgerError):
+    """An earlier stage missed something, so the resumed run repeats all."""
+
+
 @dataclass(frozen=True, slots=True)
 class Failure:
     code: str

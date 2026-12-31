@@ -8,7 +8,14 @@ from dataclasses import dataclass, field
 from time import monotonic, sleep
 from typing import Protocol
 
-from ledger.errors import Failure, LedgerError, RunLost, describe, location
+from ledger.errors import (
+    Failure,
+    LedgerError,
+    RunLost,
+    StartOver,
+    describe,
+    location,
+)
 from ledger.metrics import Metrics
 from ledger.models import Run, RunContext, SourceKey, StageResult
 
@@ -43,7 +50,9 @@ class RunLog(Protocol):
     def finish_stage(
         self, run: Run, stage: str, result: StageResult
     ) -> None: ...
-    def fail_stage(self, run: Run, stage: str, reason_code: str) -> None: ...
+    def fail_stage(
+        self, run: Run, stage: str, reason_code: str, *, start_over: bool
+    ) -> None: ...
     def finish_run(self, run: Run, summary: dict[str, int]) -> None: ...
     def open_keys(self, run: Run) -> frozenset[SourceKey]: ...
 
@@ -97,7 +106,7 @@ class Runner:
             return RunReport("busy")
 
         results: dict[str, StageResult] = {}
-        summary: dict[str, int] = {}
+        summary = dict(run.summary)
         stage = "start"
         try:
             context = self._context(run)
@@ -181,7 +190,12 @@ class Runner:
             # The database can be the problem. The run then stays marked as
             # running until its time ends, and can be resumed after that.
             with suppress(Exception):
-                self._log.fail_stage(run, stage, failure.code)
+                self._log.fail_stage(
+                    run,
+                    stage,
+                    failure.code,
+                    start_over=isinstance(error, StartOver),
+                )
         return StageFailed(stage, failure.code)
 
     @staticmethod

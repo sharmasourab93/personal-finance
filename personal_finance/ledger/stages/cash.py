@@ -4,6 +4,7 @@ from ledger.models import (
     Category,
     OpenRecord,
     RunContext,
+    SourceKey,
     StageResult,
     Transaction,
 )
@@ -33,12 +34,13 @@ class FillCashAndDeposits:
         book = self._categories.book()
         cash: list[BankEntry] = []
         deposits: list[BankEntry] = []
-        problems: list[OpenRecord] = []
+        # The parts of a split share one source, so it is reported once.
+        problems: dict[SourceKey, str] = {}
         # Rows without a category count too, because they had one before.
         rows = [
             row
             for row in self._transactions.all()
-            if row.cash_id is None and context.includes(row.source)
+            if row.cash_id is None and context.includes(*row.sources)
         ]
         stored_cash = self._cash.bank_rows("cash_transactions")
         stored_deposits = self._cash.bank_rows("fixed_deposits")
@@ -60,11 +62,14 @@ class FillCashAndDeposits:
                 for key in keys
             ):
                 # Nothing is deleted, so a person corrects the other table.
-                problems.append(OpenRecord(row.source, "category_changed"))
+                problems.setdefault(row.source, "category_changed")
             elif not (cash_kind or deposit_kind):
                 continue
             elif row.currency != "INR" or not row.amount:
-                problems.append(OpenRecord(row.source, "amount_not_usable"))
+                problems.setdefault(row.source, "amount_not_usable")
+            elif row.is_part:
+                # Both tables hold the whole amount of a bank row.
+                problems.setdefault(row.source, "split_not_supported")
             elif cash_kind:
                 cash.append(BankEntry(row, cash_kind))
             else:
@@ -83,7 +88,10 @@ class FillCashAndDeposits:
             records_read=len(rows),
             added=sum(added for added, _ in results),
             changed=sum(completed for _, completed in results),
-            open_records=tuple(problems),
+            open_records=tuple(
+                OpenRecord(source, reason)
+                for source, reason in problems.items()
+            ),
         )
 
 

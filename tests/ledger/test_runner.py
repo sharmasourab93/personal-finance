@@ -7,7 +7,7 @@ from unittest import TestCase
 
 from botocore.exceptions import ClientError, ReadTimeoutError
 
-from ledger.errors import LedgerError, RunLost
+from ledger.errors import LedgerError, RunLost, StartOver
 from ledger.metrics import Metrics
 from ledger.models import OpenRecord, Run, StageResult
 from ledger.runner import Runner, StageFailed
@@ -22,6 +22,8 @@ class FakeLog:
         self.state = None
         self.attempts = 0
         self.lose_answer = False
+        self.summary = {}
+        self.finish_errors = []
 
     @contextmanager
     def transaction(self):
@@ -43,7 +45,14 @@ class FakeLog:
             self.attempts = 0
         self.state = "running"
         self.attempts += 1
-        return Run(1, kind, "cutoff", self.attempts, (*self.stages.items(),))
+        return Run(
+            1,
+            kind,
+            "cutoff",
+            self.attempts,
+            (*self.stages.items(),),
+            self.summary,
+        )
 
     def begin_stage(self, run, stage):
         if self.stages[stage] != "done":
@@ -54,13 +63,18 @@ class FakeLog:
 
     def finish_stage(self, run, stage, result):
         self.stages[stage] = "done"
+        self.summary = dict(result.summary)
 
-    def fail_stage(self, run, stage, reason_code):
+    def fail_stage(self, run, stage, reason_code, *, start_over):
         self.state = "failed"
+        if start_over:
+            self.stages = dict.fromkeys(self.stages, "pending")
         if stage in self.stages:
             self.stages[stage] = reason_code
 
     def finish_run(self, run, summary):
+        if self.finish_errors:
+            raise self.finish_errors.pop()
         self.state = "completed"
 
     def open_keys(self, run):
@@ -145,6 +159,26 @@ class RunnerTests(TestCase):
         report = self.runner(a, b, c).run()
         self.assertTrue(report.resumed)
         self.assertEqual(self.log.saved, ["a", "b", "c"])
+
+    def test_a_run_that_starts_over_repeats_every_stage(self):
+        a, b = self.stage("a"), self.stage("b", StartOver("example"))
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaisesRegex(StageFailed, "b: example"),
+        ):
+            self.runner(a, b).run()
+        self.assertTrue(self.runner(a, b).run().resumed)
+        self.assertEqual(self.log.saved, ["a", "a", "b"])
+
+    def test_the_summary_survives_a_failed_finish(self):
+        self.log.finish_errors = [ValueError()]
+        stage = self.stage("a", result=StageResult(summary={"rows": 3}))
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaisesRegex(StageFailed, "finish: unexpected_error"),
+        ):
+            self.runner(stage).run()
+        self.assertEqual(self.runner(stage).run().summary, {"rows": 3})
 
     def test_only_a_temporary_problem_is_tried_again(self):
         with self.assertLogs("ledger.runner", "ERROR"):

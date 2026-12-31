@@ -564,6 +564,200 @@ class LedgerJobTests(unittest.TestCase):
         self.run_job("open records")
         self.assertEqual(self.one(found)[0], "solved")
 
+    def open_records(self):
+        return self.admin.execute("""SELECT source_table, state, reason_code
+               FROM ledger.open_records ORDER BY 1, 2""").fetchall()
+
+    def choose(self, category_id, condition):
+        """A person chooses the category."""
+        self.admin.execute(
+            f"""UPDATE ledger.transactions
+                SET category_id = %s, status = 'confirmed', reason = 'I know',
+                    decided_by = 'person', rule_id = NULL
+                WHERE {condition}""",
+            (category_id,),
+        )
+
+    def split(self, condition, second, category_id):
+        """A person makes a second part of a row."""
+        self.admin.execute(
+            f"""INSERT INTO ledger.transactions
+                    (source_record_id, notification_id, part_no,
+                     transaction_date, direction, amount, currency,
+                     description, category_id, status, decided_by, reason)
+                SELECT source_record_id, notification_id, 2, transaction_date,
+                       direction, %s, currency, description, %s, 'confirmed',
+                       'person', 'Split'
+                FROM ledger.transactions WHERE {condition}""",
+            (second, category_id),
+        )
+        self.admin.execute(
+            f"""UPDATE ledger.transactions SET amount = amount - %s
+                WHERE part_no = 1 AND {condition}""",
+            (second,),
+        )
+
+    def test_a_withdrawal_that_was_counted_twice(self):
+        """Two equal withdrawals are clear only when the next month arrives."""
+        self.rule("ATM", self.category("withdrawal", "ATM"))
+        first = self.alert("bank_a", 5000, "ATM 1", day=date(2025, 6, 29))
+        self.alert("bank_a", 5000, "ATM 2", day=date(2025, 7, 1))
+        self.row("bank_a", 5000, "ATM", day=date(2025, 6, 30))
+        self.run_job()
+        self.statements.clear()
+        self.row("bank_a", 5000, "ATM", day=date(2025, 7, 1))
+        self.run_job()
+        self.assertIn(
+            ("transaction_notifications", "failed", "counted_twice"),
+            self.open_records(),
+        )
+        # A person removes one of the two, and the next run joins the rows.
+        self.admin.execute(
+            """DELETE FROM ledger.cash_transactions
+               WHERE notification_id = %s AND source_record_id IS NULL""",
+            (first,),
+        )
+        self.run_job()
+        self.assertEqual(self.total("cash_transactions"), 2)
+        self.assertEqual(self.total("v_transactions"), 2)
+        self.assertEqual(
+            {state for _, state, _ in self.open_records()}, {"solved"}
+        )
+
+    def test_a_split_withdrawal_does_not_stop_the_run(self):
+        atm = self.category("withdrawal", "ATM")
+        self.rule("ATM", atm)
+        self.row("bank_a", 5000, "ATM")
+        self.row("bank_a", 900, "SHOP WITH CASH")
+        self.run_job()
+        tips = self.category("expense", "Tips")
+        self.split("amount = 5000", 2000, tips)
+        self.choose(tips, "amount = 3000")
+        self.split("amount = 900", 200, atm)
+        report = self.run_job()
+        self.assertEqual(report.state, "completed")
+        self.assertEqual(
+            self.open_records(),
+            [
+                ("source_tracker", "failed", "category_changed"),
+                ("source_tracker", "failed", "split_not_supported"),
+            ],
+        )
+        self.assertEqual(report.summary["splits_that_differ"], 0)
+
+    def test_a_statement_completes_every_part_of_its_alert(self):
+        alert = self.alert("bank_a", 900, "BILL")
+        self.run_job()
+        tips = self.category("expense", "Tips")
+        self.split("amount = 900", 400, tips)
+        self.row("bank_a", 900, "BILL ROW")
+        self.run_job()
+        self.assertEqual(
+            self.total(
+                "v_transactions",
+                f"match_state = 'matched' AND notification_id = '{alert}'",
+            ),
+            2,
+        )
+        # The other way around: the statement was split before its alert.
+        self.row("bank_a", 700, "SECOND")
+        self.run_job()
+        self.split("amount = 700", 300, tips)
+        self.alert("bank_a", 700, "LATE")
+        self.run_job()
+        self.assertEqual(
+            self.total("v_transactions", "match_state = 'matched'"), 4
+        )
+
+    def test_parts_that_do_not_add_up_are_reported(self):
+        self.row("bank_a", 900, "BILL")
+        self.run_job()
+        self.admin.execute("UPDATE ledger.transactions SET amount = 1")
+        report = self.run_job()
+        self.assertEqual(report.summary["splits_that_differ"], 1)
+        self.assertEqual(
+            self.open_records(),
+            [("source_tracker", "failed", "parts_do_not_add_up")],
+        )
+        self.admin.execute("UPDATE ledger.transactions SET amount = 900")
+        self.run_job()
+        self.assertEqual(self.open_records()[0][1], "solved")
+
+    def test_a_statement_that_was_saved_during_the_run(self):
+        self.example()
+        self.run_job()
+        stages = build_stages(self.database)
+        run_second = stages[1].run
+
+        def save_late(context):
+            self.row("bank_a", 77, "LATE")
+            return run_second(context)
+
+        stages[1].run = save_late
+        runner = Runner(
+            stages,
+            AuroraRunLog(self.database),
+            Metrics("test", lambda line: None),
+            version="test",
+        )
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaisesRegex(StageFailed, "check: source_rows_missing"),
+        ):
+            runner.run()
+        report = self.run_job()
+        self.assertTrue(report.resumed)
+        self.assertEqual(report.stages["add_rows"].added, 1)
+
+    def test_a_full_run_replaces_a_small_one(self):
+        self.example()
+        self.run_job()
+        self.aurora.fail_on = "ledger.v_account_balances"
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaises(StageFailed),
+        ):
+            self.run_job("open records")
+        self.row("bank_a", 33, "NEW")
+        report = self.run_job()
+        self.assertEqual((report.run_id, report.resumed), (3, False))
+        self.assertEqual(report.stages["add_rows"].added, 1)
+        self.assertEqual(
+            self.one("SELECT state FROM ledger.runs WHERE run_id = 2"),
+            ("abandoned",),
+        )
+
+    def test_the_summary_survives_a_failed_finish(self):
+        self.example()
+        self.aurora.fail_on = "SET state = 'completed'"
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaisesRegex(StageFailed, "finish"),
+        ):
+            self.run_job()
+        report = self.run_job()
+        self.assertEqual(report.summary["transactions"], 10)
+        self.assertEqual(
+            self.one("SELECT summary FROM ledger.runs")[0], report.summary
+        )
+
+    def test_an_open_alert_that_gets_its_statement(self):
+        """Its problem stays open under the statement row."""
+        self.rule("ATM", self.category("withdrawal", "ATM"))
+        self.alert("bank_a", 5000, "ATM")
+        self.run_job()
+        self.choose(self.category("expense", "Tips"), "true")
+        self.run_job()
+        self.row("bank_a", 5000, "ATM ROW")
+        self.run_job("open records")
+        self.assertEqual(
+            self.open_records(),
+            [
+                ("source_tracker", "failed", "category_changed"),
+                ("transaction_notifications", "solved", "category_changed"),
+            ],
+        )
+
     def test_a_row_that_the_ledger_cannot_hold(self):
         self.row("bank_a", 10, "GOOD")
         self.row("bank_a", 10, "ODD", direction="unknown")

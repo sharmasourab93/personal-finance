@@ -24,6 +24,10 @@ by merged pull request, newest first. Dates are merge dates.
   stopped. Only one run works at a time.
 - Failures are sent to CloudWatch with the name of the stage and a fixed reason.
 - Migrations `0052` and `0053` add the log of the job and its own login.
+- One unusual record no longer stops every later run. Split withdrawals, splits that do not add up
+  and withdrawals that were counted twice are reported as open records.
+- A run that missed a statement repeats all its stages, and a full run replaces an unfinished run of
+  the open records.
 
 ### Ledger fixes
 

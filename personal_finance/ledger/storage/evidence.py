@@ -8,13 +8,34 @@ from typing import Any
 from ledger.models import FIRST_DAY, Evidence
 from ledger.storage.database import Database
 
-# A person decided the ledger row, or a link uses it.
-_IS_USED = """coalesce(t.decided_by = 'person', false) OR EXISTS (
-                  SELECT 1 FROM ledger.links AS l
-                  WHERE t.transaction_id
-                        IN (l.transaction_id, l.other_transaction_id)
-                    AND l.status <> 'rejected'
-              ) AS is_used"""
+
+def _ledger_row(column: str, source: str) -> str:
+    """Join the ledger row of a source as t. All parts of a split are one."""
+    counted = " OR ".join(
+        f"EXISTS (SELECT 1 FROM ledger.{table} AS c"
+        f" WHERE c.{column} = {source}.{column})"
+        for table in ("cash_transactions", "fixed_deposits")
+    )
+    return f"""LEFT JOIN LATERAL (
+                   SELECT min(p.transaction_id) AS transaction_id,
+                          max(p.source_record_id) AS source_record_id,
+                          max(p.notification_id::text) AS notification_id,
+                          -- A person decided or split it, or a link uses it.
+                          count(*) > 1 OR coalesce(bool_or(
+                              p.decided_by = 'person' OR EXISTS (
+                                  SELECT 1 FROM ledger.links AS l
+                                  WHERE p.transaction_id IN (
+                                            l.transaction_id,
+                                            l.other_transaction_id
+                                        )
+                                    AND l.status <> 'rejected'
+                              )
+                          ), false) AS is_used,
+                          {counted} AS is_counted
+                   FROM ledger.transactions AS p
+                   WHERE p.{column} = {source}.{column}
+                     AND p.replaced_by IS NULL
+               ) AS t ON true"""
 
 
 class EvidenceStore:
@@ -30,11 +51,9 @@ class EvidenceStore:
                            n.amount::text AS amount, n.currency,
                            n.description,
                            coalesce(n.reference_number, '') AS reference,
-                           t.transaction_id, {_IS_USED}
+                           t.transaction_id, t.is_used, t.is_counted
                     FROM source.transaction_notifications AS n
-                    LEFT JOIN ledger.transactions AS t
-                           ON t.notification_id = n.notification_id
-                          AND t.replaced_by IS NULL
+                    {_ledger_row("notification_id", "n")}
                     WHERE n.transaction_date >= CAST(:first_day AS date)
                       AND n.ingested_at < CAST(:cutoff AS timestamptz)
                       AND t.source_record_id IS NULL""",
@@ -53,12 +72,10 @@ class EvidenceStore:
                            s.amount::text AS amount, s.currency,
                            s.description,
                            coalesce(s.reference_number, '') AS reference,
-                           t.transaction_id, {_IS_USED}
+                           t.transaction_id, t.is_used, t.is_counted
                     FROM source.source_tracker AS s
                     JOIN source.bookkeeper_tracker AS b USING (statement_uuid)
-                    LEFT JOIN ledger.transactions AS t
-                           ON t.source_record_id = s.source_record_id
-                          AND t.replaced_by IS NULL
+                    {_ledger_row("source_record_id", "s")}
                     WHERE b.status = 'COMPLETED'
                       AND b.completed_at < CAST(:cutoff AS timestamptz)
                       AND s.statement_type IN ('bank_account', 'credit_card')

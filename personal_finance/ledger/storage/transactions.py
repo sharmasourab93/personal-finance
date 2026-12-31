@@ -30,9 +30,16 @@ class TransactionStore:
                           v.amount::text AS amount, v.currency, v.description,
                           v.match_state, v.status, t.category_id,
                           v.decided_by, v.rule_id, v.reason,
-                          v.source_record_id, v.notification_id, v.cash_id
+                          v.source_record_id, v.notification_id, v.cash_id,
+                          v.part_no > 1 OR v.amount <> coalesce(
+                              s.amount, n.amount, v.amount
+                          ) AS is_part
                    FROM ledger.v_transactions AS v
-                   JOIN ledger.transactions AS t USING (transaction_id)""",
+                   JOIN ledger.transactions AS t USING (transaction_id)
+                   LEFT JOIN source.source_tracker AS s
+                          ON s.source_record_id = v.source_record_id
+                   LEFT JOIN source.transaction_notifications AS n
+                          ON n.notification_id = v.notification_id""",
                 "transaction_id",
             )
         ]
@@ -88,19 +95,20 @@ class TransactionStore:
     def confirm_alerts(
         self, pairs: Iterable[tuple[Evidence, Evidence]]
     ) -> int:
-        """Give the row of an alert its statement. Its category stays."""
+        """Give an alert, with all its parts, its statement row."""
         return self._db.change_many(
             """UPDATE ledger.transactions AS t
                SET source_record_id = r.source_record_id,
                    transaction_date = r.transaction_date,
                    description = r.description
                FROM jsonb_to_recordset(CAST(:items AS jsonb))
-                   AS r(transaction_id bigint, source_record_id bigint,
+                   AS r(notification_id uuid, source_record_id bigint,
                         transaction_date date, description text)
-               WHERE t.transaction_id = r.transaction_id""",
+               WHERE t.notification_id = r.notification_id
+                 AND t.replaced_by IS NULL""",
             [
                 {
-                    "transaction_id": alert.transaction_id,
+                    "notification_id": alert.key,
                     "source_record_id": row.key,
                     "transaction_date": row.transaction_date,
                     "description": row.description,
@@ -110,16 +118,17 @@ class TransactionStore:
         )
 
     def add_alerts(self, pairs: Iterable[tuple[Evidence, Evidence]]) -> int:
-        """Give the row of a statement its alert."""
+        """Give a statement row, with all its parts, its alert."""
         return self._db.change_many(
             """UPDATE ledger.transactions AS t
                SET notification_id = r.notification_id
                FROM jsonb_to_recordset(CAST(:items AS jsonb))
-                   AS r(transaction_id bigint, notification_id uuid)
-               WHERE t.transaction_id = r.transaction_id""",
+                   AS r(source_record_id bigint, notification_id uuid)
+               WHERE t.source_record_id = r.source_record_id
+                 AND t.replaced_by IS NULL""",
             [
                 {
-                    "transaction_id": row.transaction_id,
+                    "source_record_id": row.key,
                     "notification_id": alert.key,
                 }
                 for alert, row in pairs

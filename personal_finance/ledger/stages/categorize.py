@@ -22,7 +22,7 @@ class _Categorize:
         return [
             row
             for row in self._transactions.all()
-            if row.is_open and context.includes(row.source)
+            if row.is_open and context.includes(*row.sources)
         ]
 
     def _save(

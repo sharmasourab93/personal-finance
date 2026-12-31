@@ -128,6 +128,8 @@ A resumed run and a new run must never be confused, so the difference is stored,
 |---|---|
 | Completed | A new full run, with a new number and a new cutoff |
 | Failed or crashed | The **same run number** continues at the first stage that is not done |
+| Only open records, failed or crashed, and a full run is asked for | It is abandoned, and a new full run does its work too |
+| Failed because source rows were missing | The same run number repeats every stage, so that `add_rows` can add them |
 | Still running | Nothing. The second start stops. |
 | Abandoned by a person | A new full run |
 
@@ -443,7 +445,12 @@ prices, so it is calculated in the analytics layer.
 - An amount cannot be lower than the confirmed links that use it. When a statement corrects an amount, the
   job must report this and not skip it.
 - The type of a category cannot change once it is used.
-- The database does not check that the parts of a split add up. The monthly job must.
+- The database does not check that the parts of a split add up. The `check` stage reports them as
+  `parts_do_not_add_up`.
+- **A withdrawal or deposit cannot be a part of a split yet,** because the cash and deposit lists hold the whole
+  bank amount. It is reported as `split_not_supported`.
+- **Cash can be counted twice** when an alert and its statement row were saved apart. The job reports
+  `counted_twice` and does not join them. Delete the cash or deposit row of the alert, and the next run joins them.
 
 ### Fields of accounts, deposits, assets, dues and links
 
