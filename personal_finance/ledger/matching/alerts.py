@@ -60,12 +60,17 @@ def match_alerts(
 
 
 def _without_repeats(alerts: list[Evidence]) -> list[Evidence]:
-    """Keep one alert when a bank sends several for the same payment."""
+    """Keep one alert when a bank sends several for the same payment.
+
+    None is kept when an earlier run has already joined one of them.
+    """
     first = {}
     # An alert that the ledger already has comes first.
     for alert in sorted(
         alerts, key=lambda item: (item.transaction_id is None, item.key)
     ):
+        if alert.is_repeat:
+            continue
         reference = _plain(alert.reference)
         payment = (*_value(alert), alert.transaction_date, reference)
         first.setdefault(payment if reference else alert.key, alert)

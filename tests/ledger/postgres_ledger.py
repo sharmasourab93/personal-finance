@@ -514,6 +514,26 @@ class LedgerJobTests(unittest.TestCase):
             found = self.admin.execute(marked, (state,)).fetchall()
             self.assertEqual(found, [(key,)])
 
+    def test_a_repeated_alert_never_takes_another_payment(self):
+        """The first run joins one alert, and later runs see only the other."""
+        bank = self.row("bank_a", 5000, "TRANSFER")
+        broker = self.row("bank_a", 5000, "BROKER")
+        for text, reference in (("SENT", "AB-07"), ("ARRIVED", "AB07")):
+            self.alert("bank_a", 5000, text, reference=reference)
+        self.run_job()
+        before = self.contents()
+        for _ in range(2):
+            report = self.run_job().stages["add_rows"]
+            self.assertEqual((report.added, report.changed), (0, 0))
+            self.assertEqual(report.count("waiting"), 1)
+            self.assertEqual(self.contents(), before)
+        self.assertEqual(
+            sorted(
+                self.view(source_record_id=row)[4] for row in (bank, broker)
+            ),
+            ["matched", "statement only"],
+        )
+
     def test_money_that_was_lent(self):
         lent = self.row("bank_a", 60, "FRIEND")
         shared = self.row("bank_a", 90, "DINNER")

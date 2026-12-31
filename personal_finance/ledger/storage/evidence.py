@@ -9,6 +9,25 @@ from ledger.models import FIRST_DAY, Evidence
 from ledger.storage.database import Database
 
 
+def same_payment(alert: str, other: str) -> str:
+    """Whether two alerts have the same reference, amount and day."""
+    plain = "upper(ltrim(regexp_replace({}.reference_number, '\\W', '', 'g'), '0'))"
+    equal = " AND ".join(
+        f"{other}.{column} = {alert}.{column}"
+        for column in (
+            "institution_code",
+            "direction",
+            "amount",
+            "currency",
+            "transaction_date",
+        )
+    )
+    return f"""({equal}
+        AND {other}.notification_id <> {alert}.notification_id
+        AND {plain.format(alert)} <> ''
+        AND {plain.format(other)} = {plain.format(alert)})"""
+
+
 def _ledger_row(column: str, source: str) -> str:
     """Join the ledger row of a source as t. All parts of a split are one."""
     counted = " OR ".join(
@@ -51,7 +70,15 @@ class EvidenceStore:
                            n.amount::text AS amount, n.currency,
                            n.description,
                            coalesce(n.reference_number, '') AS reference,
-                           t.transaction_id, t.is_used, t.is_counted
+                           t.transaction_id, t.is_used, t.is_counted,
+                           EXISTS (
+                               SELECT 1 FROM ledger.transactions AS o
+                               JOIN source.transaction_notifications AS m
+                                    USING (notification_id)
+                               WHERE o.replaced_by IS NULL
+                                 AND o.source_record_id IS NOT NULL
+                                 AND {same_payment("n", "m")}
+                           ) AS is_repeat
                     FROM source.transaction_notifications AS n
                     {_ledger_row("notification_id", "n")}
                     WHERE n.transaction_date >= CAST(:first_day AS date)

@@ -121,6 +121,9 @@ class AlertTests(TestCase):
         # The one that the ledger already has stays the first.
         alerts[1] = evidence("b", reference="7", transaction_id=5)
         self.assertEqual(match_alerts(alerts, rows), {"b": "r"})
+        # An earlier run has joined the first one.
+        alone = evidence("b", reference="7", is_repeat=True)
+        self.assertEqual(match_alerts([alone], rows), {})
 
 
 class TransferTests(TestCase):

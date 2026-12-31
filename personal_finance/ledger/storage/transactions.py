@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from ledger.models import FIRST_DAY, Decision, Evidence, Transaction
 from ledger.storage.database import Database
+from ledger.storage.evidence import same_payment
 
 
 class TransactionStore:
@@ -158,7 +159,7 @@ class TransactionStore:
         return [
             row["notification_id"]
             for row in self._db.pages(
-                """SELECT DISTINCT v.notification_id::text AS notification_id
+                f"""SELECT DISTINCT v.notification_id::text AS notification_id
                    FROM ledger.v_transactions AS v
                    JOIN source.transaction_notifications AS n
                         USING (notification_id)
@@ -182,16 +183,9 @@ class TransactionStore:
                              JOIN source.transaction_notifications AS m
                                   USING (notification_id)
                              WHERE o.replaced_by IS NULL
-                               AND m.institution_code = n.institution_code
-                               AND m.direction = n.direction
-                               AND m.amount = n.amount
-                               AND m.currency = n.currency
-                               AND m.transaction_date = n.transaction_date
-                               AND btrim(m.reference_number) <> ''
-                               AND m.reference_number = n.reference_number
+                               AND {same_payment("n", "m")}
                                AND (o.source_record_id IS NOT NULL
                                     OR m.notification_id < n.notification_id)
-                               AND m.notification_id <> n.notification_id
                          )
                      )""",
                 "notification_id",
