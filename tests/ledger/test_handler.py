@@ -10,11 +10,11 @@ from unittest.mock import Mock, patch
 
 from botocore.exceptions import ClientError
 
-from book_keeper.database_writer import aurora_client
-from book_keeper.database_writer.aurora_client import AuroraStartupError
 from ledger import lambda_handler
 from ledger.models import StageResult
 from ledger.runner import RunReport, StageFailed
+from ledger.storage import aurora as aurora_client
+from ledger.storage.aurora import AuroraStartupError
 
 _CONTEXT = SimpleNamespace(get_remaining_time_in_millis=lambda: 900_000)
 
@@ -130,7 +130,7 @@ class WakeUpTests(TestCase):
             patch.object(aurora_client, "sleep", aurora.sleep),
             patch.object(lambda_handler, "_start") as start,
             redirect_stdout(StringIO()),
-            self.assertLogs(level="WARNING"),
+            self.assertLogs("ledger", "DEBUG"),
         ):
             try:
                 lambda_handler.handler({}, _CONTEXT)

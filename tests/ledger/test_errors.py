@@ -7,8 +7,8 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 
-from book_keeper.database_writer.aurora_client import AuroraStartupError
 from ledger.errors import LedgerError, describe
+from ledger.storage.aurora import AuroraStartupError
 
 
 def aws(code, message="private-marker"):
@@ -53,6 +53,7 @@ class ErrorTests(TestCase):
             ),
             (database("40P01"), "database_busy", True),
             (database("42501"), "access_denied", False),
+            (database("28P01"), "login_failed", False),
             (database("23514"), "database_rule_broken", False),
             (database("42P01"), "database_error_42p01", False),
             (MemoryError(), "out_of_memory", False),

@@ -7,10 +7,7 @@ from traceback import extract_tb
 
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
-from book_keeper.database_writer.aurora_client import (
-    AuroraStartupError,
-    _transient_reason,
-)
+from ledger.storage.aurora import AuroraStartupError, transient_reason
 
 _ACCESS = {
     "AccessDenied",
@@ -64,7 +61,7 @@ def describe(error: BaseException) -> Failure:
         if state:
             return _database_failure(state[1])
     if isinstance(error, (ClientError, BotoCoreError)):
-        reason = _transient_reason(error)
+        reason = transient_reason(error)
         if reason is None:
             return Failure("database_request_failed")
         if "Timeout" in reason:
@@ -78,7 +75,10 @@ def describe(error: BaseException) -> Failure:
 def _database_failure(state: str) -> Failure:
     if state in _BUSY_STATES:
         return Failure("database_busy", can_retry=True)
-    if state in ("28000", "28P01", "42501"):
+    if state in ("28000", "28P01"):
+        # The database refused the user name or the password.
+        return Failure("login_failed")
+    if state == "42501":
         return Failure("access_denied")
     if state.startswith("23"):
         return Failure("database_rule_broken")

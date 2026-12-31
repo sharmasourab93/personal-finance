@@ -6,12 +6,12 @@ from contextlib import AbstractContextManager, nullcontext
 from time import monotonic
 from typing import Any
 
-from book_keeper.database_writer.aurora_client import AuroraClient
 from ledger.errors import LedgerError, describe, location
 from ledger.logs import log_event
 from ledger.metrics import Metrics
 from ledger.runner import Runner, RunReport, StageFailed
 from ledger.stages import build_stages
+from ledger.storage.aurora import AuroraClient
 from ledger.storage.database import Database
 from ledger.storage.run_log import AuroraRunLog
 
