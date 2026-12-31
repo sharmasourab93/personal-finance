@@ -34,7 +34,26 @@ class CheckLedger:
             OpenRecord(source, "parts_do_not_add_up")
             for source in self._checks.wrong_parts()
         )
-        summary = self._checks.summary() | {"splits_that_differ": len(wrong)}
+        found: dict[str, dict[str, int]] = {"LOOK": {}, "NOT CHECKED": {}}
+        for name, result, number in self._checks.results():
+            if result in found:
+                found[result][name.replace(" ", "_")] = number
+        log_event(
+            logger,
+            "checks_compared",
+            look=found["LOOK"],
+            not_checked=found["NOT CHECKED"],
+        )
+        summary = self._checks.summary() | {
+            "splits_that_differ": len(wrong),
+            "balances_that_differ": found["LOOK"].get("account_balance", 0),
+            # Without these, zero differences could mean that nothing was
+            # compared.
+            "balances_not_checked": found["NOT CHECKED"].get(
+                "account_balance", 0
+            ),
+            "checks_to_look_at": sum(found["LOOK"].values()),
+        }
         log_event(logger, "ledger_checked", **summary)
         return StageResult(
             records_read=summary["transactions"],

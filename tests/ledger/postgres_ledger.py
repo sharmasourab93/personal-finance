@@ -368,7 +368,7 @@ class LedgerJobTests(unittest.TestCase):
             {(item.added, item.changed) for item in again.stages.values()},
             {(0, 0)},
         )
-        self.assertEqual(self.total("run_stages", "state = 'done'"), 16)
+        self.assertEqual(self.total("run_stages", "state = 'done'"), 20)
 
     def test_a_person_always_wins(self):
         ids = self.example()
@@ -659,7 +659,7 @@ class LedgerJobTests(unittest.TestCase):
         ).fetchall()
         self.assertEqual(
             [state for (state,) in states],
-            ["done", "done", "failed", *["pending"] * 5],
+            ["done", "done", "failed", *["pending"] * 7],
         )
         self.assertEqual(
             self.one("SELECT state FROM ledger.runs"), ("failed",)
@@ -736,6 +736,263 @@ class LedgerJobTests(unittest.TestCase):
         )
         self.run_job("open records")
         self.assertEqual(self.one(found)[0], "solved")
+
+    def payslip(self, month, net_pay):
+        """A finished salary slip with only its net pay."""
+        self.number += 1
+        return self.one(
+            """INSERT INTO source.bookkeeper_tracker
+                   (s3_bucket, s3_key, s3_version_id, status, attempt_count,
+                    statement_type, completed_at, statement_period_start,
+                    statement_metadata)
+               VALUES ('fixture', %s, '1', 'COMPLETED', 1, 'salary_slip',
+                       now(), %s, jsonb_build_object(
+                           'employer_group', 'a', 'net_pay', %s::text))
+               RETURNING statement_uuid::text""",
+            f"{self.number}.pdf",
+            month,
+            net_pay,
+        )[0]
+
+    def instalment(self, number, month, balance, bank_row=None):
+        return self.one(
+            """INSERT INTO source.loan_payments
+                   (loan, instalment, payment_month, payment, principal,
+                    interest, balance, bank_record_id)
+               VALUES ('Example loan', %s, %s, 1000, 900, 100, %s, %s)
+               RETURNING payment_id::text""",
+            number,
+            month,
+            balance,
+            bank_row,
+        )[0]
+
+    def reasons(self):
+        return set(self.admin.execute("""SELECT source_key, reason_code
+                       FROM ledger.open_records WHERE state = 'waiting'"""))
+
+    def test_salaries_and_their_payslips(self):
+        self.rule("PAYROLL", self.category("income", "Net pay, to be split"))
+        credit = {"direction": "credit"}
+        june = self.row(
+            "bank_a", 50000, "NO TEXT", day=date(2025, 6, 28), **credit
+        )
+        bonus = self.row(
+            "bank_a", 700, "PAYROLL", day=date(2025, 7, 9), **credit
+        )
+        self.row("bank_a", 5, "LAST DAY", day=date(2025, 9, 1))
+        self.payslip(date(2025, 6, 1), 50000)
+        lost = self.payslip(date(2025, 7, 1), 61000)
+        # Its month is not covered by the bank yet.
+        self.payslip(date(2025, 8, 1), 62000)
+        self.run_job()
+        self.assertEqual(
+            self.view(source_record_id=june)[:4],
+            ("income", "Net pay, to be split", "suggested", "match"),
+        )
+        self.assertEqual(
+            self.reasons(),
+            {(lost, "salary_missing"), (str(bonus), "payslip_missing")},
+        )
+        before = self.contents()
+        self.run_job()
+        self.assertEqual(self.contents(), before)
+
+    def test_loan_instalments_are_split_once(self):
+        self.rule(
+            "HOMELOAN",
+            self.category("loan repayment", "Instalment, to be split"),
+        )
+        rows = {
+            month: self.row(
+                "bank_a", amount, "HOME LOAN", day=date(2025, month, 7)
+            )
+            for month, amount in ((4, 1002), (5, 1000), (6, 1500))
+        }
+        self.row("bank_a", 5, "LAST DAY", day=date(2025, 8, 1))
+        self.instalment(1, date(2025, 4, 1), 5000, rows[4])
+        self.instalment(2, date(2025, 5, 1), 4100)
+        self.instalment(3, date(2025, 6, 1), 3200, rows[6])
+        lost = self.instalment(4, date(2025, 7, 1), 9999)
+        report = self.run_job()
+
+        def parts(month):
+            return self.admin.execute(
+                """SELECT sub_category, amount, status, decided_by
+                   FROM ledger.v_transactions WHERE source_record_id = %s
+                   ORDER BY part_no""",
+                (rows[month],),
+            ).fetchall()
+
+        self.assertEqual(
+            parts(4),
+            [
+                ("Principal", 900, "confirmed", "match"),
+                ("Interest", 100, "confirmed", "match"),
+                ("Fee", 2, "confirmed", "match"),
+            ],
+        )
+        self.assertEqual(
+            parts(5),
+            [
+                ("Principal", 900, "suggested", "match"),
+                ("Interest", 100, "suggested", "match"),
+            ],
+        )
+        # The schedule does not explain 500 more, so a person must look.
+        self.assertEqual(
+            parts(6),
+            [("Instalment, to be split", 1500, "suggested", "rule")],
+        )
+        self.assertEqual(
+            self.reasons(),
+            {
+                (str(rows[6]), "instalment_differs"),
+                (lost, "instalment_missing"),
+            },
+        )
+        self.assertEqual(report.summary["splits_that_differ"], 0)
+        self.assertEqual(
+            self.admin.execute(
+                """SELECT item, result FROM ledger.v_checks
+                   WHERE check_name = 'loan schedule' ORDER BY item"""
+            ).fetchall(),
+            [
+                ("Example loan, instalment 1", "NOT CHECKED"),
+                ("Example loan, instalment 2", "OK"),
+                ("Example loan, instalment 3", "OK"),
+                ("Example loan, instalment 4", "LOOK"),
+            ],
+        )
+        before = self.contents()
+        self.run_job()
+        self.assertEqual(self.contents(), before)
+
+    def test_a_refund_lowers_the_category_of_its_purchase(self):
+        self.rule("EXAMPLESHOP", self.category("expense", "Ration"))
+        card = {"kind": "credit_card"}
+        self.row("card_a", 850, "Example Shop", **card)
+        self.row("card_a", 300, "Example Shop", **card)
+        refund = self.row(
+            "card_a",
+            300,
+            "EXAMPLE SHOP CITY",
+            direction="credit",
+            day=date(2025, 6, 20),
+            **card,
+        )
+        cashback = self.row(
+            "card_a", 850, "REWARD", direction="credit", **card
+        )
+        self.run_job()
+
+        def totals():
+            return dict(self.admin.execute("""SELECT category, amount
+                       FROM analytics.v_breakdown
+                       WHERE level = 'category' AND month IS NOT NULL"""))
+
+        self.assertEqual(
+            self.view(source_record_id=refund)[:4],
+            ("refund", "Purchase refund", "suggested", "match"),
+        )
+        self.assertEqual(self.view(source_record_id=cashback)[1], "Not sure")
+        self.assertEqual(totals(), {"Food: essential": 850, "Not sure": 850})
+        before = self.contents()
+        self.run_job()
+        self.assertEqual(self.contents(), before)
+
+        self.admin.execute("UPDATE ledger.links SET status = 'rejected'")
+        self.run_job()
+        self.assertEqual(self.view(source_record_id=refund)[1], "Not sure")
+        self.assertEqual(totals(), {"Food: essential": 1150, "Not sure": 1150})
+        self.assertEqual(self.total("links"), 1)
+
+    def test_checks_never_look_good_without_data(self):
+        self.row("bank_a", 100, "SHOP")
+        report = self.run_job()
+
+        def results():
+            return {
+                (name, item): result
+                for name, item, result in self.admin.execute(
+                    "SELECT check_name, item, result FROM ledger.v_checks"
+                )
+            }
+
+        self.assertEqual(
+            results(),
+            {
+                ("account balance", "bank_a"): "NOT CHECKED",
+                ("cash in hand", "cash"): "NOT CHECKED",
+            },
+        )
+        self.assertEqual(report.summary["balances_that_differ"], 0)
+        self.assertEqual(report.summary["balances_not_checked"], 1)
+        self.admin.execute(
+            """UPDATE source.bookkeeper_tracker
+               SET statement_metadata = '{"closing_balance": "900"}',
+                   statement_period_end = %s
+               WHERE statement_uuid = %s""",
+            (DAY, self.statements["bank_a"]),
+        )
+        self.admin.execute("""INSERT INTO ledger.accounts
+                   (name, kind, institution_code, opening_balance,
+                    opening_date)
+               VALUES ('Example', 'bank', 'bank_a', 1000, '2025-04-01');
+               INSERT INTO ledger.cash_transactions
+                   (transaction_date, kind, amount, description)
+               VALUES ('2025-04-01', 'counted', 50, 'Count'),
+                      ('2025-04-02', 'spent', 80, 'Shop');
+               INSERT INTO ledger.dues (name, kind, opening_balance,
+                                        opening_date, status)
+               VALUES ('Closed', 'lent', 10, '2025-04-01', 'closed'),
+                      ('Open', 'lent', 10, '2025-04-01', 'pending')""")
+        self.assertEqual(
+            results(),
+            {
+                ("account balance", "bank_a"): "OK",
+                ("cash in hand", "cash"): "LOOK",
+                ("money owed", "Closed"): "LOOK",
+                ("money owed", "Open"): "OK",
+            },
+        )
+        self.admin.execute("UPDATE ledger.accounts SET opening_balance = 999")
+        report = self.run_job()
+        self.assertEqual(report.summary["balances_that_differ"], 1)
+        self.assertEqual(report.summary["checks_to_look_at"], 3)
+
+    def test_interest_dated_after_its_statement(self):
+        """It is in the printed balance of the month before."""
+        self.row("bank_a", 5, "INTEREST", direction="credit", day=DAY)
+        self.admin.execute("""UPDATE source.bookkeeper_tracker
+               SET statement_period_end = '2025-06-09',
+                   statement_metadata = '{"closing_balance": "105"}';
+               INSERT INTO ledger.accounts
+                   (name, kind, institution_code, opening_balance,
+                    opening_date)
+               VALUES ('Example', 'bank', 'bank_a', 100, '2025-04-01')""")
+        self.run_job()
+        self.assertEqual(
+            self.one("SELECT difference FROM ledger.v_account_balances"), (0,)
+        )
+
+    def test_a_card_compares_what_is_owed(self):
+        self.row("card_a", 70, "SHOP", kind="credit_card")
+        self.admin.execute("""UPDATE source.bookkeeper_tracker
+               SET statement_period_end = '2025-06-30', statement_metadata =
+                   '{"summary": {"closing_balance": "100",
+                                 "due_rounding_adjustment": "0.25"}}'
+               WHERE statement_type = 'credit_card'""")
+        self.admin.execute("""INSERT INTO ledger.accounts
+                   (name, kind, institution_code, opening_balance,
+                    opening_date)
+               VALUES ('Card', 'card', 'card_a', 29.75, '2025-04-01')""")
+        self.run_job()
+        self.assertEqual(
+            self.one("""SELECT result, difference FROM ledger.v_checks
+                   WHERE check_name = 'account balance'"""),
+            ("OK", 0),
+        )
 
     def open_records(self):
         return self.admin.execute("""SELECT source_table, state, reason_code
@@ -885,7 +1142,7 @@ class LedgerJobTests(unittest.TestCase):
     def test_a_full_run_replaces_a_small_one(self):
         self.example()
         self.run_job()
-        self.aurora.fail_on = "ledger.v_account_balances"
+        self.aurora.fail_on = "ledger.v_checks"
         with (
             self.assertLogs("ledger.runner", "ERROR"),
             self.assertRaises(StageFailed),

@@ -120,7 +120,9 @@ everything on merges to `dev` and manual runs.
   `storage/`.
 - `runs` is the lock and the resume point. A stage and its `done` mark are saved in one transaction. This is
   why a stage can be tried again after a timeout.
-
+- `match_income_and_loan` splits a loan instalment into parts, once. The job cannot delete, so it must never split a
+  payment that already has parts.
+- A check without data must say `NOT CHECKED` in `ledger.v_checks`, never zero differences.
 - `ledger/assets/` holds pure readers without SQL. The job never creates an asset. A person adds it with the
   identifiers that the readers use, such as an ISIN, `metal:gold:22` or `bond:CODE`.
 - Do not change the source key of an asset entry. The job cannot delete, so a new key counts the asset twice.

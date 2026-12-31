@@ -1,8 +1,9 @@
 """Read and write ledger.links."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
 
+from ledger.matching.refunds import Refund
 from ledger.matching.transfers import Transfer
 from ledger.models import Link
 from ledger.storage.database import Database
@@ -36,6 +37,29 @@ class LinkStore:
         ]
 
     def suggest_transfers(self, transfers: Iterable[Transfer]) -> int:
+        return self._suggest(
+            {
+                "transaction_id": item.paid.transaction_id,
+                "other_transaction_id": item.received.transaction_id,
+                "amount": item.paid.amount,
+                "reason": item.reason,
+            }
+            for item in transfers
+        )
+
+    def suggest_refunds(self, refunds: Iterable[Refund]) -> int:
+        """A refund is linked from the credit to the purchase."""
+        return self._suggest(
+            {
+                "transaction_id": item.credit.transaction_id,
+                "other_transaction_id": item.purchase.transaction_id,
+                "amount": item.credit.amount,
+                "reason": item.reason,
+            }
+            for item in refunds
+        )
+
+    def _suggest(self, items: Iterable[Mapping[str, object]]) -> int:
         """A person confirms them until this kind of match is trusted."""
         return self._db.change_many(
             """INSERT INTO ledger.links
@@ -46,13 +70,5 @@ class LinkStore:
                FROM jsonb_to_recordset(CAST(:items AS jsonb))
                    AS r(transaction_id bigint, other_transaction_id bigint,
                         amount numeric, reason text)""",
-            [
-                {
-                    "transaction_id": item.paid.transaction_id,
-                    "other_transaction_id": item.received.transaction_id,
-                    "amount": item.paid.amount,
-                    "reason": f"Same amount, {item.days} days apart",
-                }
-                for item in transfers
-            ],
+            items,
         )

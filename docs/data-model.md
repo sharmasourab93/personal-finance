@@ -325,7 +325,8 @@ Migrations `ledger/0030` to `0050` create the tables, and `0052` adds the log of
 | `assets`, `asset_entries` | What is owned, and each time that it goes up or down. A person adds the assets, and the job adds the entries. |
 | `dues` | Each person or loan that owes money or is owed money |
 | `links` | Which payment belongs to which card bill, transfer, asset or due |
-| `v_bank_balances` | The last printed balance of each bank. It reads only `source`. |
+| `v_bank_balances` | The last printed balance of each bank and card. It reads only `source`. |
+| `v_checks` | What must always be true. `NOT CHECKED` means that nothing could be compared. |
 | `v_account_balances`, `v_fixed_deposits`, `v_dues`, `v_due_payments` | The balance of each account, the total in deposits, what is still owed and the payments behind it |
 | `v_transactions` | One readable line for each transaction. Start here. |
 | `v_cash` | The cash in hand after each row of `cash_transactions` |

@@ -72,6 +72,16 @@ class CheckStore:
                        <> coalesce(s.amount, c.amount, n.amount)""")
         ]
 
+    def results(self) -> list[tuple[str, str, int]]:
+        """Each check, its result and how often it occurs. Never the item."""
+        return [
+            (row["check_name"], row["result"], row["found"])
+            for row in self._db.rows(
+                """SELECT check_name, result, count(*) AS found
+                   FROM ledger.v_checks GROUP BY check_name, result"""
+            )
+        ]
+
     def summary(self) -> dict[str, int]:
         """What a person can look at after the run."""
         (row,) = self._db.rows("""SELECT
@@ -85,7 +95,5 @@ class CheckStore:
                    (SELECT count(*) FROM ledger.open_records
                     WHERE state = 'failed') AS failed_records,
                    (SELECT count(*) FROM ledger.open_records
-                    WHERE state = 'waiting') AS waiting_records,
-                   (SELECT count(*) FROM ledger.v_account_balances
-                    WHERE difference <> 0) AS balances_that_differ""")
+                    WHERE state = 'waiting') AS waiting_records""")
         return row
