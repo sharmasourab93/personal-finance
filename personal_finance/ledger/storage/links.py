@@ -20,13 +20,14 @@ class LinkStore:
                 amount=Decimal(row["amount"]),
                 status=row["status"],
                 other_transaction_id=row["other_transaction_id"],
+                entry_id=row["entry_id"],
                 due_id=row["due_id"],
                 due_kind=row["due_kind"],
                 reason=row["reason"],
             )
             for row in self._db.pages(
                 """SELECT l.link_id, l.transaction_id, l.amount::text AS amount,
-                          l.status, l.other_transaction_id, l.due_id,
+                          l.status, l.other_transaction_id, l.entry_id, l.due_id,
                           d.kind AS due_kind, l.reason
                    FROM ledger.links AS l
                    LEFT JOIN ledger.dues AS d USING (due_id)""",

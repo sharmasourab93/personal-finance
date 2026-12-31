@@ -15,6 +15,19 @@ by merged pull request, newest first. Dates are merge dates.
   and revised monthly AWS cost estimates.
   No audit or correction job has been enabled.
 
+### Assets in the ledger
+
+- The new stage `fill_assets` fills `ledger.asset_entries` for physical gold and silver, mutual funds, PPF, EPF,
+  NPS, bonds, the US account, employer shares, broker shares and broker cash. It runs before the rules.
+- Each purchase and sale is linked to its payment. A gold bill can have several payments, and one bank debit
+  can pay for several fund orders. Links are suggestions until a person confirms them.
+- A linked payment takes the category of what it paid for, so the money from a sold fund is a redemption and
+  not "Money in".
+- Units are compared with the CDSL and NPS statements. What does not agree is reported and never adjusted.
+- Migration `0056` lets the job write entries, and allows a change that moves only cost. `0057` counts that cost
+  in `v_holdings`.
+- The stage does nothing until a person adds rows to `ledger.assets`.
+
 ### Ledger job
 
 - `personal_finance/ledger/` fills the ledger from the bank, card and alert rows. It joins alerts
@@ -41,6 +54,8 @@ by merged pull request, newest first. Dates are merge dates.
 - A second alert for one payment is no longer joined to another equal payment by a later run.
 - The job waits up to 5 minutes for a paused database.
 - Pull requests now build the ledger package and run the job on a real PostgreSQL 16.
+- The job estimates the interest inside returned SBI sweep deposits, and the breakdown counts it as income.
+  An amount that a person types always wins. Migrations `0054` and `0055` add this.
 
 ### Ledger fixes
 

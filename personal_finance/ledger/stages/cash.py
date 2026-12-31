@@ -2,8 +2,13 @@
 
 import logging
 from collections import Counter
+from collections.abc import Iterable, Mapping
+from decimal import Decimal
 
+from ledger.categories.book import CategoryBook
+from ledger.categories.rules import letters
 from ledger.logs import log_event
+from ledger.matching.deposits import DepositMove, estimate_interest
 from ledger.models import (
     Category,
     OpenRecord,
@@ -20,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 _CASH = {"withdrawal": "withdrawal", "deposit": "deposit"}
 _DEPOSITS = {"investment": "placed", "redemption": "returned"}
+# Only these sweeps are known to move round amounts.
+_SWEEP_BANKS = frozenset({"sbi_bank_account"})
 
 
 class FillCashAndDeposits:
@@ -42,10 +49,11 @@ class FillCashAndDeposits:
         deposits: list[BankEntry] = []
         # The parts of a split share one source, so it is reported once.
         problems: dict[SourceKey, str] = {}
+        everything = list(self._transactions.all())
         # Rows without a category count too, because they had one before.
         rows = [
             row
-            for row in self._transactions.all()
+            for row in everything
             if row.cash_id is None and context.includes(*row.sources)
         ]
         stored_cash = self._cash.bank_rows("cash_transactions")
@@ -90,6 +98,24 @@ class FillCashAndDeposits:
             self._cash.save_cash(cash),
             self._cash.save_deposits(deposits),
         )
+        # An estimate needs every earlier deposit, also when few rows are tried.
+        estimates = estimate_interest(
+            _sweeps(everything, book, self._cash.typed_interest())
+        )
+        estimated = self._cash.save_estimates(estimates.interest)
+        unclear = [
+            row.source
+            for row in rows
+            if row.source in estimates.interest
+            and estimates.interest[row.source] is None
+            and row.source not in problems
+        ]
+        log_event(
+            logger,
+            "deposit_interest_estimated",
+            found_by=estimates.found_by,
+            changed=estimated,
+        )
         log_event(
             logger,
             "cash_and_deposits_filled",
@@ -104,10 +130,14 @@ class FillCashAndDeposits:
         return StageResult(
             records_read=len(rows),
             added=sum(added for added, _ in results),
-            changed=sum(completed for _, completed in results),
+            changed=sum(completed for _, completed in results) + estimated,
             open_records=tuple(
                 OpenRecord(source, reason)
                 for source, reason in problems.items()
+            )
+            + tuple(
+                OpenRecord(source, "interest_unclear", "waiting")
+                for source in unclear
             ),
         )
 
@@ -125,3 +155,36 @@ def _kinds(
     if category.category == "Fixed deposits":
         return None, _DEPOSITS.get(category.type)
     return _CASH.get(category.type), None
+
+
+def _sweeps(
+    rows: Iterable[Transaction],
+    book: CategoryBook,
+    typed: Mapping[SourceKey, Decimal],
+) -> list[DepositMove]:
+    moves = []
+    for row in rows:
+        if (
+            row.category_id is None
+            or row.is_part
+            or row.institution_code not in _SWEEP_BANKS
+            or "SWEEP" not in letters(row.description)
+        ):
+            continue
+        category = book.get(row.category_id)
+        _, kind = _kinds(row, category)
+        if kind and row.amount:
+            moves.append(
+                DepositMove(
+                    source=row.source,
+                    account=(
+                        row.institution_code,
+                        category.sub_category == "Emergency",
+                    ),
+                    transaction_date=row.transaction_date,
+                    kind=kind,
+                    amount=row.amount,
+                    interest=typed.get(row.source),
+                )
+            )
+    return moves

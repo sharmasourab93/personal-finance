@@ -1,7 +1,7 @@
 # Ledger
 
 **In progress.** The tables are live on dev in migrations `ledger/0030` to `0050`. The job that
-fills them is written in `personal_finance/ledger/`, without the stages for income and assets. Its
+fills them is written in `personal_finance/ledger/`, without the stage for income. Its
 [deployment](#15-deploying-and-starting-it) is written, but nothing is deployed yet. Migrations `0052` and
 `0053` add its log and its login. The [data model](../data-model.md#planned-ledger) explains why the ledger
 is needed. See [all proposals](README.md).
@@ -37,7 +37,7 @@ Each run goes through the same stages in the same order:
 | 2 | `use_due_links` | Marks payments that a person linked as lent, returned, borrowed or repaid | `transactions` | Written |
 | 3 | `match_transfers` | Pairs card bills with bank payments, and both sides of an own transfer | `links` | Written |
 | 4 | Match income and loan | Finds the salary, bond interest and loan instalments from their own records | `transactions`, `links` | Planned |
-| 5 | Match assets | Adds what was bought or sold, and links it to its payment | `asset_entries`, `links` | Planned |
+| 5 | `fill_assets` | Adds [what was bought or sold](#assets-and-their-payments), and links it to its payment | `asset_entries`, `links`, `transactions` | Written |
 | 6 | `apply_rules` | Uses the approved rules on what is left | `transactions` | Written |
 | 7 | `fill_cash_and_deposits` | Adds withdrawals, cash deposits and fixed deposits | `cash_transactions`, `fixed_deposits` | Written |
 | 8 | `give_likely_type` | Gives the rest a [likely type](#when-no-rule-matches), still "not sure" | `transactions` | Written |
@@ -107,8 +107,49 @@ What must be loaded before an entry is added:
   2025. The amount alone cannot decide, because it is the same in most months.
 - The NPS amount can be slightly lower than the payslip, by about 0.3% in 2025. Up to 0.5% is accepted, and the
   difference is stored as a charge. A larger one goes to review.
-- NPS arrives some weeks after the payslip, so a month of waiting is normal.
-- A wait longer than 75 days is shown for review.
+- NPS arrives some weeks after the payslip, and every waiting month is listed as an open record.
+
+#### Assets and their payments
+
+`fill_assets` compares all asset rows with the ledger in each run. It adds what is new and corrects what changed.
+
+- **A person adds each asset first,** with private SQL. An unknown fund or share is reported as `asset_missing`.
+  A kind without any asset is not read, so each kind can be switched on alone.
+- **`identifiers` connects an asset to its rows:**
+
+| Kind | Identifier |
+|---|---|
+| Metals | `metal:gold:22`, `metal:silver:999` or `metal:silver:unknown` |
+| Funds | The ISIN, and each name in the emails, with only its capital letters and digits |
+| Shares and ETFs | The ISIN |
+| PPF and EPF | `ppf:self`, `epf:employee`, `epf:employer` |
+| NPS | `nps:TIER:SCHEME`, such as `nps:1:E` |
+| Bonds | `bond:CODE`, with the code in `source.bonds` |
+| US account | `us:SYMBOL`, and `us:cash:USD` |
+| Employer shares | `plan:SYMBOL:employee` and `plan:SYMBOL:employer` |
+| Broker cash | `broker:zerodha` |
+
+- **Everything before 1 April 2025 becomes one opening entry** for each asset.
+- **A payment is linked only when there is no doubt:** the source names the bank row, or one amount fits, or one
+  set of orders adds up to it. Gold bills and their payments are added up when they are at most 21 days apart.
+- **A linked payment takes the category of the asset.** A payment for assets of several categories keeps its own.
+- A bond repayment can contain the last interest, up to 5%. It is linked and reported as `interest_included`, so
+  that a person can split it.
+- Fund units that CDSL shows without an order email are added without an amount.
+- An entry with a confirmed link never changes by itself.
+
+| Open record | What a person should do |
+|---|---|
+| `asset_missing` | Add the asset, or its new name to `identifiers` |
+| `bill_missing`, `item_missing`, `bill_incomplete`, `weight_missing` | Complete the metal records |
+| `payments_differ` | Find the payment that is missing or wrong. The bills and payments do not add up. |
+| `payment_missing`, `order_missing` | Find the other side of the purchase, sale or payment |
+| `payslip_missing`, `payslip_differs`, `units_missing`, `statement_missing`, `symbol_missing` | Load or complete the source row |
+| `repayment_missing` | A closed bond still has units. Type its repayment. |
+| `units_differ` | The units do not agree with the last CDSL or NPS statement |
+| `opening_below_zero` | More was sold than bought before the ledger begins |
+| `interest_included` | Split the payment into principal and interest |
+| `source_changed`, `source_gone` | A source row changed after its link was confirmed, or it was removed |
 
 ### 6. Resuming after a crash
 
@@ -120,7 +161,8 @@ A resumed run and a new run must never be confused, so the difference is stored,
 - **The load time** is `completed_at` in `bookkeeper_tracker` for statement rows, joined by `statement_uuid`, and
   `ingested_at` for alerts. Eight tables that are loaded by hand have neither: `bonds`, `bond_transactions`,
   `metal_items`, `metal_purchases`, `loan_payments`, `retirement_transactions`, `share_plan_transactions` and
-  `holding_changes`. Decide with the income and asset stages whether they need a load time.
+  `holding_changes`. The asset stage reads them in one transaction and
+  corrects its entries in each run, so it needs no load time. Decide the rest with the income stage.
 - **A stage saves its results and its `done` mark together.** Both are saved or neither is, so a stage is never
   half done.
 - **Starting the job always looks for an unfinished run first:**
@@ -185,7 +227,7 @@ It never tries until it succeeds. The same error would only repeat.
 |---|---|
 | `source_table`, `source_key`, `stage` | Which record, and where it stopped. Unique together. |
 | `state` | `failed`, `waiting`, `solved` or `ignored` |
-| `reason_code` | Such as `direction_unknown`, `category_changed` or `payslip_missing` |
+| `reason_code` | Such as `direction_unknown`, `category_changed`, `interest_unclear` or `payslip_missing` |
 | `attempts`, `first_seen`, `last_tried` | Its history |
 
 - **One bad record does not stop the others.** Every run tries the open ones again.
@@ -231,7 +273,7 @@ How the design principles apply:
   it gets its own login in a later phase. The code itself never deletes, and never writes to `source`.
 - A new login, `ledger_writer`, reads `source` and writes only to `ledger`. It cannot delete, and it cannot change
   categories, rules, accounts, assets or dues. BookKeeper has no access to the ledger.
-- A new table needs its own grant. The stage for assets must add one for `asset_entries`.
+- A new table needs its own grant. Migration `0056` adds the one for `asset_entries`.
 - A person's choice is never changed.
 - Logs hold counts and reason codes only.
 - Matches start as `suggested`. After a person has checked a sample of one kind, that kind can confirm itself.
@@ -243,8 +285,7 @@ How the design principles apply:
 3. Stages 1 to 3: rows with their alerts, a person's links and transfers.
 4. Stages 6 to 9: rules, cash, deposits, likely type and checks.
 5. **A trial on real rows, read-only, with nothing saved.** A person checks the result.
-6. Stages 4 and 5: income, loan and assets. Funds, PPF, bonds and US deposits first, then EPF, NPS and
-   employer shares, then metals and broker shares. A second trial follows.
+6. Stage 5, assets, which is written. Then stage 4: income and loan. A second trial follows.
 7. Commands to load and approve rules, and to link a payment to a person.
 8. The Lambda, its deployment and its schedule, turned off.
 9. **Opening amounts** on 1 April 2025, typed by a person. The transactions must then explain every printed
@@ -513,6 +554,7 @@ prices, so it is calculated in the analytics layer.
 | `for_emergency` | Whether the money is set aside for emergencies. Each bank has one total for each. |
 | `interest_rate` | Percent a year, when it is known |
 | `interest` | The part of a returned amount that is income. Typed by hand. Empty means unknown. |
+| `estimated_interest` | The same part, estimated by the job. Used only while `interest` is empty. |
 | `source_record_id`, `notification_id` | The bank row or alert. Empty only for `opening`. |
 | `note` | A person's comment |
 
@@ -521,6 +563,17 @@ prices, so it is calculated in the analytics layer.
 - Banks word a deposit differently. Some rows say sweep, and others only name the account that was funded.
 - A row must agree with the bank row on the bank, the direction and the amount. Cash rows are checked too.
 - While interest is unknown, the total in deposits is too low. The view marks it as not exact.
+- **The job estimates the interest of SBI sweeps,** because the bank returns the deposit and its interest as one
+  amount:
+  1. If the amount is one earlier deposit, or what is left of it, with believable interest for the days it was
+     held, the rest is interest.
+  2. Otherwise the part above the last full 5,000 is interest. If that is more than 10% of the deposit, the part
+     above the last full 1,000 is used, because older sweeps moved thousands.
+  3. If that is not believable either, the row waits as `interest_unclear` until a person types the interest.
+- **An estimate is never exact.** A deposit from before 1 April 2025 is not known, and tax may be deducted. The
+  amount on the interest certificate of the bank belongs in `interest`, and wins.
+- **`v_breakdown` counts this interest as income** and the rest as a redemption. In `v_transactions` the bank row
+  stays one redemption with its whole amount.
 
 **`accounts`**: one row for each own bank account and card
 
