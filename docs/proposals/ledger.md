@@ -260,13 +260,13 @@ How the design principles apply:
 ### 15. Deploying and starting it
 
 [One stack](../../infra/cfn/ledger-lambda.yml) holds the Lambda, its dependency layer and the login secret. It
-exists only on dev. The Lambda is outside the private network, because it needs only the Data API. Its schedule
-is in the [EventBridge stack](../../infra/cfn/eventbridge.yml), with the ones for email. Alarms get a stack of
-their own later. Until then, a failure shows only in the logs and in `ledger.runs`.
+exists only on dev. The Lambda runs in the private subnets and reaches the Data API through the NAT instance, like
+BookKeeper. Its schedule is in the [EventBridge stack](../../infra/cfn/eventbridge.yml), with the ones for email.
+Alarms get a stack of their own later. Until then, a failure shows only in the logs and in `ledger.runs`.
 
 **The first time**, in this order:
 
-1. Merge to `dev`, and check that the schema workflow applied `0052` and `0053`.
+1. Check that the NAT instance is running. Merge to `dev`, and check that the schema workflow applied `0052` and `0053`.
 2. Run **Deploy Personal Finance Ledger Lambda**. It creates the secret `personal-finance-dev-ledger-writer` with
    a new password. It does not start the job.
 3. Give the login the same password. Connect with `psql` as the admin through the tunnel, enter
@@ -288,7 +288,7 @@ their own later. Until then, a failure shows only in the logs and in `ledger.run
 |---|---|---|
 | Schedule | The 15th at 06:00 India time, off | Set `LEDGER_RUN` to `ENABLED` in [the schedule file](../../infra/params/email-discovery-schedules.json) after two correct months |
 | Time limit | 15 minutes | A run stays locked for 20, so a second one cannot start next to it |
-| Waiting for Aurora | Up to 5 minutes | A paused database needs time to wake up. No run begins before it answers. |
+| Waiting for Aurora | Up to 5 minutes | A paused database needs time to wake up. No run begins before it answers. With a stopped NAT instance the job also ends with `aurora_probe_unavailable`, but its log says `ConnectTimeoutError` instead of `DatabaseResumingException`. |
 | Automatic retries | None | The job tries again itself when that can help. After that, a person looks first. |
 
 ### 16. Reading the logs

@@ -67,17 +67,14 @@ Resources:
             Principal:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
+      # Network interfaces in the VPC, and logs.
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
       Policies:
         - PolicyName: ledger-job
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - Sid: WriteLogs
-                Effect: Allow
-                Action:
-                  - logs:CreateLogStream
-                  - logs:PutLogEvents
-                Resource: !GetAtt LambdaLogGroup.Arn
               - Sid: ExecuteAuroraTransactions
                 Effect: Allow
                 Action:
@@ -109,8 +106,6 @@ Resources:
         S3Bucket: !Ref CodeBucket
         S3Key: !Ref DependenciesKey
 
-  # The job is outside the VPC. It needs only the Data API, which it reaches with
-  # its IAM permissions, so it does not depend on the NAT instance.
   LambdaFunction:
     Type: AWS::Lambda::Function
     DependsOn: LambdaLogGroup
@@ -150,6 +145,13 @@ Resources:
                 - '", "secret_arn": "'
                 - !Ref LoginSecret
                 - '"}'
+      # The Data API is outside the VPC, so the NAT instance must be running.
+      VpcConfig:
+        SecurityGroupIds:
+          - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-workload-sg-id"
+        SubnetIds: !Split
+          - ","
+          - Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-private-subnet-ids"
       Tags:
         - Key: Project
           Value: !Ref ProjectName

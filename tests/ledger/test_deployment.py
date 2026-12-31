@@ -33,6 +33,14 @@ def test_a_run_stays_locked_for_longer_than_the_function_can_run():
     assert int(_setting("Timeout")) < minutes * 60
 
 
+def test_the_job_runs_in_the_private_subnets():
+    block = _TEMPLATE.split("VpcConfig:")[1].split("Tags:")[0]
+    assert "-private-subnet-ids" in block
+    assert "-workload-sg-id" in block
+    # Without it, Lambda cannot create its network interfaces.
+    assert "AWSLambdaVPCAccessExecutionRole" in _TEMPLATE
+
+
 def test_nothing_starts_the_job_by_itself():
     # Change this test when two months are correct and LEDGER_RUN is on.
     assert {event["state"] for event in _EVENTS.values()} == {"DISABLED"}
