@@ -167,7 +167,14 @@ class LedgerJobTests(unittest.TestCase):
         )[0]
 
     def alert(
-        self, institution, amount, text, *, kind="bank_account", day=DAY
+        self,
+        institution,
+        amount,
+        text,
+        *,
+        kind="bank_account",
+        day=DAY,
+        reference=None,
     ):
         self.number += 1
         return self.one(
@@ -175,9 +182,10 @@ class LedgerJobTests(unittest.TestCase):
                    (document_id, message_key, schema_version, provider,
                     message_id, thread_id, selected_label, received_at,
                     processed_at, transaction_date, description, direction,
-                    amount, currency, institution_code, statement_type)
+                    amount, currency, institution_code, statement_type,
+                    reference_number)
                VALUES (%s, %s, 3, 'example', %s, 'thread', 'label', now(),
-                       now(), %s, %s, 'debit', %s, 'INR', %s, %s)
+                       now(), %s, %s, 'debit', %s, 'INR', %s, %s, %s)
                RETURNING notification_id::text""",
             self.document(None, None),
             sha256(str(self.number).encode()).hexdigest(),
@@ -187,6 +195,7 @@ class LedgerJobTests(unittest.TestCase):
             amount,
             institution,
             kind,
+            reference,
         )[0]
 
     def category(self, type, sub_category, category=None):
@@ -445,27 +454,65 @@ class LedgerJobTests(unittest.TestCase):
         first = self.row("bank_a", 300, "ROW")
         self.run_job()
         late = self.alert("bank_a", 300, "LATE")
-        # Two alerts for one row are unclear, so all stay apart.
-        rows = [self.alert("bank_a", 80, f"TWIN {i}") for i in (1, 2)]
-        self.row("bank_a", 80, "TWIN ROW")
+        # A row far away in time, until the date of the alert is corrected.
+        apart = self.alert("bank_a", 80, "APART", day=date(2025, 6, 20))
+        self.row("bank_a", 80, "ROW")
         self.run_job()
         self.assertEqual(self.view(notification_id=late)[4], "matched")
         self.assertEqual(self.view(source_record_id=first)[4], "matched")
-        self.assertEqual(self.view(notification_id=rows[0])[4], "review")
-        self.assertEqual(self.total("v_transactions"), 4)
-        # The second row arrives, and one more day makes a pair clear.
+        self.assertEqual(self.total("v_transactions"), 3)
         self.admin.execute(
             """UPDATE source.transaction_notifications
-               SET transaction_date = '2025-06-20'
-               WHERE notification_id = %s""",
-            (rows[1],),
+               SET transaction_date = %s WHERE notification_id = %s""",
+            (DAY, apart),
         )
         self.run_job()
-        self.assertEqual(self.view(notification_id=rows[0])[4], "matched")
-        self.assertEqual(self.total("v_transactions"), 3)
+        self.assertEqual(self.view(notification_id=apart)[4], "matched")
+        self.assertEqual(self.total("v_transactions"), 2)
         self.assertEqual(
             self.total("transactions", "replaced_by IS NOT NULL"), 1
         )
+
+    def test_equal_payments_and_suspected_duplicates(self):
+        """Every payment stays, and only an alert too many gets a mark."""
+        for number in (1, 2):
+            self.row("bank_a", 700, f"FARE {number}")
+            self.alert("bank_a", 700, "TRAIN", reference=str(number))
+        self.row("bank_a", 80, "TWIN ROW")
+        twins = [self.alert("bank_a", 80, f"TWIN {i}") for i in (1, 2)]
+        # The bank sent two alerts, and no statement covers the day yet.
+        later = date(2025, 7, 20)
+        repeated = [
+            self.alert("bank_a", 60, text, day=later, reference="9")
+            for text in ("SENT", "ARRIVED")
+        ]
+        # An equal payment that no statement covers yet is not suspicious.
+        self.alert("bank_a", 700, "TRAIN", day=date(2025, 6, 11))
+
+        self.run_job()
+        self.assertEqual(self.total("transactions"), 7)
+        self.assertEqual(self.total("v_transactions", "is_final"), 3)
+        marked = """SELECT source_key FROM ledger.open_records
+                    WHERE reason_code = 'suspected_duplicate' AND state = %s
+                    ORDER BY 1"""
+        keys = [key for (key,) in self.admin.execute(marked, ("waiting",))]
+        self.assertEqual(keys, sorted([max(twins), max(repeated)]))
+
+        # A second run keeps the marks, and also what a person decided.
+        self.admin.execute(
+            """UPDATE ledger.open_records SET state = 'ignored'
+               WHERE source_key = %s""",
+            (max(twins),),
+        )
+        before = self.contents()
+        self.run_job()
+        self.assertEqual(self.contents(), before)
+        for state, key in (
+            ("waiting", max(repeated)),
+            ("ignored", max(twins)),
+        ):
+            found = self.admin.execute(marked, (state,)).fetchall()
+            self.assertEqual(found, [(key,)])
 
     def test_money_that_was_lent(self):
         lent = self.row("bank_a", 60, "FRIEND")

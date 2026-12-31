@@ -36,6 +36,8 @@ by merged pull request, newest first. Dates are merge dates.
 - The discovery schedules file and **Invoke Scheduled Event**, which was Invoke Email Discovery, also
   hold the events of the ledger. Its monthly schedule is off.
 - Every part of the job logs what it did, with counts and reasons but no private values.
+- Equal payments on one day are now joined with their alerts, first by name. An alert that is left over is
+  marked as a suspected duplicate for a person to check, and nothing is removed.
 - The job waits up to 5 minutes for a paused database.
 - Pull requests now build the ledger package and run the job on a real PostgreSQL 16.
 

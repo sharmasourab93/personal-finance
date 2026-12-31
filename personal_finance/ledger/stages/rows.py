@@ -3,7 +3,7 @@
 import logging
 
 from ledger.logs import log_event
-from ledger.matching.alerts import match_alerts
+from ledger.matching.alerts import DAYS, match_alerts
 from ledger.models import Evidence, OpenRecord, RunContext, StageResult
 from ledger.storage.evidence import EvidenceStore
 from ledger.storage.transactions import TransactionStore
@@ -80,6 +80,13 @@ class AddRows:
         self._transactions.confirm_alerts(confirmed)
         self._transactions.replace(separate)
         self._transactions.add_alerts(late + separate)
+        # Nothing is removed. A person decides, and can set the mark to ignored.
+        known = {record.source for record in unclear}
+        suspected = [
+            OpenRecord((_ALERT, key), "suspected_duplicate", "waiting")
+            for key in self._transactions.suspected_duplicates(DAYS)
+            if (_ALERT, key) not in known
+        ]
         log_event(
             logger,
             "rows_added",
@@ -91,12 +98,13 @@ class AddRows:
             late_alerts=len(late),
             separate_rows_joined=len(separate),
             unclear=len(unclear),
+            suspected_duplicates=len(suspected),
         )
         return StageResult(
             records_read=len(alerts) + len(rows),
             added=added,
             changed=len(confirmed) + len(late) + len(separate),
-            open_records=tuple(unclear),
+            open_records=(*unclear, *suspected),
         )
 
 

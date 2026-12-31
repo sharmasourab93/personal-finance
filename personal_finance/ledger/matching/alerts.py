@@ -3,7 +3,7 @@
 import logging
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from ledger.logs import log_event
 from ledger.matching.pairs import unique_pairs
@@ -12,7 +12,9 @@ from ledger.models import Evidence
 logger = logging.getLogger(__name__)
 
 DAYS = 3
-_EVIDENCE = ("same_reference", "same_day", "close_day")
+# Shorter names are too common to prove anything.
+LETTERS = 4
+_EVIDENCE = ("same_reference", "same_name", "same_day", "close_day")
 
 
 def match_alerts(
@@ -21,41 +23,95 @@ def match_alerts(
     """Return the key of each alert with the key of its statement row.
 
     The account, direction, amount and currency must be equal. The best
-    evidence is the same reference, then the same day, then a close day.
-    Different references do not reject a pair, because one bank prints other
-    numbers in its alerts than in its statements.
+    evidence is the same reference, then the same day and name, then the same
+    day, then a close day. Different references do not reject a pair, because
+    one bank prints other numbers in its alerts than in its statements.
+
+    Equal payments on one day can stay in doubt. Each alert then takes any row
+    of that day. The rows are all kept, so the totals are right either way.
     """
     by_value = defaultdict(list)
     for row in rows:
         by_value[_value(row)].append(row)
-    candidates = {}
-    for alert in alerts:
-        found = []
-        for row in by_value[_value(alert)]:
-            days = abs((alert.transaction_date - row.transaction_date).days)
-            if days > DAYS:
-                continue
-            reference = _plain(alert.reference)
-            if reference and reference == _plain(row.reference):
-                rank = 0
-            else:
-                rank = 2 if days else 1
-            found.append((row.key, rank))
-        candidates[alert.key] = found
-    pairs = unique_pairs(candidates)
+    alerts = list(alerts)
+    first_alerts = _without_repeats(alerts)
+    candidates = {
+        alert.key: [
+            (row.key, rank)
+            for row in by_value[_value(alert)]
+            if (rank := _rank(alert, row)) is not None
+        ]
+        for alert in first_alerts
+    }
+    clear = unique_pairs(candidates)
+    pairs = {alert: row for alert, (row, _) in clear.items()}
+    equal = _pair_equal_payments(first_alerts, by_value, pairs)
     log_event(
         logger,
         "alerts_compared",
-        alerts=len(candidates),
-        paired=len(pairs),
-        evidence=Counter(_EVIDENCE[rank] for _, rank in pairs.values()),
+        alerts=len(alerts),
+        repeated=len(alerts) - len(first_alerts),
+        paired=len(pairs) + len(equal),
+        evidence=Counter(_EVIDENCE[rank] for _, rank in clear.values()),
+        equal_payments=len(equal),
         without_candidate=sum(not found for found in candidates.values()),
-        more_than_one_candidate=sum(
-            bool(found) and alert not in pairs
-            for alert, found in candidates.items()
-        ),
     )
-    return {alert: row for alert, (row, _) in pairs.items()}
+    return pairs | equal
+
+
+def _without_repeats(alerts: list[Evidence]) -> list[Evidence]:
+    """Keep one alert when a bank sends several for the same payment."""
+    first = {}
+    # An alert that the ledger already has comes first.
+    for alert in sorted(
+        alerts, key=lambda item: (item.transaction_id is None, item.key)
+    ):
+        reference = _plain(alert.reference)
+        payment = (*_value(alert), alert.transaction_date, reference)
+        first.setdefault(payment if reference else alert.key, alert)
+    return list(first.values())
+
+
+def _rank(alert: Evidence, row: Evidence) -> int | None:
+    days = abs((alert.transaction_date - row.transaction_date).days)
+    if days > DAYS:
+        return None
+    reference = _plain(alert.reference)
+    if reference and reference == _plain(row.reference):
+        return 0
+    if days:
+        return 3
+    # A card alert shows only the first letters of a name.
+    name = _letters(alert.description)
+    return (
+        1 if len(name) >= LETTERS and name in _letters(row.description) else 2
+    )
+
+
+def _pair_equal_payments(
+    alerts: Iterable[Evidence],
+    by_value: Mapping[tuple[object, ...], list[Evidence]],
+    pairs: Mapping[str, str],
+) -> dict[str, str]:
+    taken = set(pairs.values())
+    free = defaultdict(list)
+    for value, rows in by_value.items():
+        for row in sorted(rows, key=lambda item: item.key):
+            if row.key not in taken:
+                free[value, row.transaction_date].append(row)
+    found = {}
+    # Without this order, an alert could take the row that names another one.
+    for wanted in (1, 2):
+        for alert in alerts:
+            if alert.key in pairs or alert.key in found:
+                continue
+            rows = free[_value(alert), alert.transaction_date]
+            for row in rows:
+                if _rank(alert, row) <= wanted:
+                    found[alert.key] = row.key
+                    rows.remove(row)
+                    break
+    return found
 
 
 def _value(record: Evidence) -> tuple[object, ...]:
@@ -69,3 +125,7 @@ def _value(record: Evidence) -> tuple[object, ...]:
 
 def _plain(reference: str) -> str:
     return re.sub(r"\W", "", reference).lstrip("0").upper()
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^A-Z]", "", text.upper())

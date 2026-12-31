@@ -639,12 +639,20 @@ updated from the statement. **The category stays,** also when a person chose it.
 1. The same bank or card, currency, direction and amount.
 2. The same reference number, when both have it. Different numbers do not reject a match, because one bank
    prints different numbers in its alerts and its statements.
-3. Otherwise the only candidate within 3 days.
-4. With several candidates, the only one on the same day.
-5. Otherwise a person decides. One statement row can take only one alert.
+3. The same day and the same name. A card alert shows only the first letters of a name.
+4. The only candidate on the same day, and then the only one within 3 days.
+5. Equal payments on one day can still be in doubt, such as two train fares. Each alert then takes any row of that
+   day. All rows of the statement stay, so the totals are right either way.
 
-In a read-only test on alerts since 1 April 2025, steps 1, 3 and 4 found one candidate for about 90%.
-A second test, in which each row could be used once, linked 89%. The links still need a check by hand.
+One statement row takes only one alert. In a read-only test on alerts since 1 April 2025, this paired about 94%.
+
+**Suspected duplicates.** Some banks send two alerts for one payment. An alert gets an open record with the reason
+`suspected_duplicate` when:
+
+- its statement shows an equal payment within 3 days, but not this one, or
+- another alert has the same reference, day and amount.
+
+Nothing is removed. Set the record to `ignored` when the payment is real, and the mark does not come back.
 
 - **Provisional and final totals are shown apart.** A provisional amount never enters a final total.
 - **Accounts with alerts only** stay provisional, such as the Scapia card.
