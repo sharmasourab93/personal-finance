@@ -2273,6 +2273,25 @@ class IdentityTests(unittest.TestCase):
             (april, "expense", "Food: outing", "Eating out", 40), rows
         )
         self.assertEqual({row[0] for row in rows}, {april})
+        for name, extra in (("monthly", "month"), ("yearly", "months")):
+            self.assertEqual(
+                self.admin.execute(f"""SELECT {extra}, income, expenses, saved,
+                               not_classified_in, not_classified_out
+                        FROM analytics.v_{name}_summary
+                        WHERE financial_year = 'FY2023-24'""").fetchall(),
+                [(april if extra == "month" else 1, 0, 85, -85, 190, 0)],
+            )
+        # The refund lowers the total, and only April has money.
+        sheet = self.admin.execute(
+            """SELECT section, line, item, apr, may, total
+               FROM analytics.v_yearly_sheet
+               WHERE financial_year = 'FY2023-24'"""
+        ).fetchall()
+        self.assertEqual(sheet[0], ("Expenses", None, None, 85, None, 85))
+        self.assertIn(
+            ("Expenses", "Food: outing", "Eating out", 40, None, 40), sheet
+        )
+        self.assertIn(("Not classified", None, None, -190, None, -190), sheet)
         # The friend pays 5 back. The rest is spending once it is written off.
         self.link(ids[5], "due_id", due, 5)
         self.admin.execute(
@@ -2795,6 +2814,25 @@ class IdentityTests(unittest.TestCase):
                     (2030, "Employer 1", 1, net),
                     (2031, "Employer 1", 1, net),
                     (2031, "Employer 2", 1, net),
+                ],
+            )
+            # The sheet starts in April, so March is in the year before.
+            sheet = self.admin.execute(
+                """SELECT line, apr, may, jun, total
+                   FROM analytics.v_yearly_sheet
+                   WHERE financial_year = 'FY2031-32' AND section = 'Payslip'
+                     AND item IS NULL
+                     AND line IN ('Gross pay', 'Deductions', 'Net pay')"""
+            ).fetchall()
+            self.assertEqual(
+                sheet,
+                [
+                    (line, amount, None, amount, 2 * amount)
+                    for line, amount in (
+                        ("Gross pay", amounts[0]),
+                        ("Deductions", amounts[6]),
+                        ("Net pay", net),
+                    )
                 ],
             )
             review = [self.admin.execute(q).fetchall() for q in queries]

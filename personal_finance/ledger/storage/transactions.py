@@ -7,7 +7,10 @@ from decimal import Decimal
 
 from ledger.models import FIRST_DAY, Decision, Evidence, Transaction
 from ledger.storage.database import Database
-from ledger.storage.evidence import same_payment
+from ledger.storage.evidence import (
+    repeats_standing_instruction,
+    same_payment,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +166,8 @@ class TransactionStore:
         """Alerts that seem to describe a payment that is already counted.
 
         Either the statement of that day shows an equal payment but not this
-        one, or the bank sent a second alert with the same reference.
+        one, or the bank sent a second alert with the same reference or for
+        the same standing instruction.
         """
         return [
             row["notification_id"]
@@ -196,6 +200,7 @@ class TransactionStore:
                                AND (o.source_record_id IS NOT NULL
                                     OR m.notification_id < n.notification_id)
                          )
+                         OR {repeats_standing_instruction("n")}
                      )""",
                 "notification_id",
                 days=days,
