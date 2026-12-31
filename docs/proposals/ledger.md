@@ -221,12 +221,14 @@ How the design principles apply:
 | **Dependencies passed in** | Stages receive their storage and clock, so tests use simple stand-ins and no AWS |
 
 - Plain functions come before classes, and a pattern is used only where it removes repetition.
-- The Aurora client of BookKeeper is reused and not copied. BookKeeper keeps working as it does now.
+- The job has its own small Aurora client and uses no code of BookKeeper, so a change for one cannot break the other.
 - Every stage is tested for: a normal run, a second run that adds nothing, a crash and a resume, one bad
   record, and a person's choice that stays.
 
 ### 12. Safety
 
+- **For now the job uses the login of BookKeeper, which is the admin of the database.** The limits below apply when
+  it gets its own login in a later phase. The code itself never deletes, and never writes to `source`.
 - A new login, `ledger_writer`, reads `source` and writes only to `ledger`. It cannot delete, and it cannot change
   categories, rules, accounts, assets or dues. BookKeeper has no access to the ledger.
 - A new table needs its own grant. The stage for assets must add one for `asset_entries`.
@@ -255,11 +257,10 @@ How the design principles apply:
 
 - Approval of the rules, from a list with the matches of each one
 - Cash in hand, deposits on 1 April 2025, and the names of people who owe or are owed money
-- The password of the new login, copied once from AWS to the database
 
 ### 15. Deploying and starting it
 
-[One stack](../../infra/cfn/ledger-lambda.yml) holds the Lambda, its dependency layer and the login secret. It
+[One stack](../../infra/cfn/ledger-lambda.yml) holds the Lambda and its dependency layer. It
 exists only on dev. The Lambda runs in the private subnets and reaches the Data API through the NAT instance, like
 BookKeeper. Its schedule is in the [EventBridge stack](../../infra/cfn/eventbridge.yml), with the ones for email.
 Alarms get a stack of their own later. Until then, a failure shows only in the logs and in `ledger.runs`.
@@ -267,15 +268,11 @@ Alarms get a stack of their own later. Until then, a failure shows only in the l
 **The first time**, in this order:
 
 1. Check that the NAT instance is running. Merge to `dev`, and check that the schema workflow applied `0052` and `0053`.
-2. Run **Deploy Personal Finance Ledger Lambda**. It creates the secret `personal-finance-dev-ledger-writer` with
-   a new password. It does not start the job.
-3. Give the login the same password. Connect with `psql` as the admin through the tunnel, enter
-   `\password ledger_writer`, and paste the password from the secret. `psql` sends only a hash, so the password
-   is not kept in a log or a query history.
-4. Run **Deploy Personal Finance EventBridge** with the preview option off. It needs the ledger stack.
-5. Run **Invoke Scheduled Event** with `LEDGER_CHECK`. Nothing is saved. Compare the counts in the log with the
+2. Run **Deploy Personal Finance Ledger Lambda**. It does not start the job.
+3. Run **Deploy Personal Finance EventBridge** with the preview option off. It needs the ledger stack.
+4. Run **Invoke Scheduled Event** with `LEDGER_CHECK`. Nothing is saved. Compare the counts in the log with the
    statements.
-6. Send `LEDGER_RUN`, and then once more. The second run must add nothing.
+5. Send `LEDGER_RUN`, and then once more. The second run must add nothing.
 
 | Event | What it does |
 |---|---|

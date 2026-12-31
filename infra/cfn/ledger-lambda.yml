@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Personal Finance ledger job with its login secret. Its schedule is in eventbridge.yml.
+Description: Personal Finance ledger job. Its schedule is in eventbridge.yml.
 
 Parameters:
   ProjectName:
@@ -26,25 +26,6 @@ Parameters:
     Description: Git commit of the code. Each run stores it in ledger.runs.
 
 Resources:
-  # The password is generated here and never leaves AWS. A person gives the same
-  # password to the ledger_writer login once. Changing GenerateSecretString makes
-  # a new password, and the job then has no access until the login gets it too.
-  LoginSecret:
-    Type: AWS::SecretsManager::Secret
-    Properties:
-      Name: !Sub "${ProjectName}-${EnvironmentName}-ledger-writer"
-      Description: PostgreSQL login of the ledger job.
-      GenerateSecretString:
-        SecretStringTemplate: '{"username": "ledger_writer"}'
-        GenerateStringKey: password
-        PasswordLength: 40
-        ExcludePunctuation: true
-      Tags:
-        - Key: Project
-          Value: !Ref ProjectName
-        - Key: Environment
-          Value: !Ref EnvironmentName
-
   LambdaLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -89,7 +70,12 @@ Resources:
               - Sid: ReadLoginSecret
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !Ref LoginSecret
+                # The login that BookKeeper uses too. A login of its own, with less
+                # access, is planned.
+                Resource:
+                  Fn::GetStackOutput:
+                    StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
+                    OutputName: AdminSecretArn
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -143,7 +129,9 @@ Resources:
                     StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
                     OutputName: DatabaseName
                 - '", "secret_arn": "'
-                - !Ref LoginSecret
+                - Fn::GetStackOutput:
+                    StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
+                    OutputName: AdminSecretArn
                 - '"}'
       # The Data API is outside the VPC, so the NAT instance must be running.
       VpcConfig:
@@ -172,6 +160,3 @@ Outputs:
     Value: !Ref LambdaFunction
   LambdaFunctionArn:
     Value: !GetAtt LambdaFunction.Arn
-  LoginSecretName:
-    Description: Holds the generated password for the ledger_writer login.
-    Value: !Sub "${ProjectName}-${EnvironmentName}-ledger-writer"

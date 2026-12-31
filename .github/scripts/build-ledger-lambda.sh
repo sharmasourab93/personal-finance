@@ -15,15 +15,12 @@ python -m pip install --disable-pip-version-check --quiet --no-compile --only-bi
     exit 1
   }
 
-# The Aurora client is the only part of BookKeeper that the ledger uses. The
-# package check fails when the ledger starts to import more.
+# The ledger uses no other package of this repository. The package check fails
+# when it starts to import one.
 (
   cd personal_finance
   find ledger -type d -name __pycache__ -prune \
     -o -type f -name '*.py' -exec cp --parents -t "$CODE_DIR/" -- {} +
-  cp --parents -t "$CODE_DIR/" book_keeper/__init__.py \
-    book_keeper/database_writer/__init__.py \
-    book_keeper/database_writer/aurora_client.py
 )
 
 # Lambda counts the function and layer together against its unzipped limit.

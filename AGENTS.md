@@ -124,8 +124,8 @@ everything on merges to `dev` and manual runs.
 - Keep `LEDGER_RUN` off in `infra/params/email-discovery-schedules.json` until a person has checked two months.
 - Keep the Lambda timeout below the 20 minutes in `storage/run_log.py`.
 - Log with `log_event` from `ledger/logs.py`: counts, fixed codes and durations only.
-- The ledger ZIP holds only `aurora_client.py` from BookKeeper. Keep `book_keeper/database_writer/__init__.py`
-  free of imports.
+- The ledger ZIP holds only `ledger/`, so never import `book_keeper` there. Its Aurora client,
+  `storage/aurora.py`, began as a copy of the one in BookKeeper. Check both when you fix a bug in one.
 - `python tests/ledger/postgres_ledger.py` tests the SQL on a real PostgreSQL 16, on Linux only. pytest does not
   run it, but pull requests do.
 

@@ -13,9 +13,6 @@ fi
 areas=()
 while IFS= read -r file; do
   case "$file" in
-    # The ledger uses the same Aurora client.
-    personal_finance/book_keeper/database_writer/*)
-      areas+=(book_keeper ledger) ;;
     personal_finance/book_keeper/* | tests/book_keeper/* | \
       .github/scripts/build-lambda.sh)
       areas+=(book_keeper) ;;
