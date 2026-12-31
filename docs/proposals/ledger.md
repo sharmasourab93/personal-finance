@@ -731,9 +731,12 @@ payment. In a read-only test on alerts since 1 April 2025, this paired about 94%
 `suspected_duplicate` when:
 
 - its statement shows an equal payment within 3 days, but not this one, or
-- another alert has the same reference, day and amount.
+- another alert has the same reference, day and amount, or
+- it has no details, and a standing instruction for the same amount was announced within 10 minutes. Each standing
+  instruction explains one other alert, so a second payment still counts.
 
-Nothing is removed. Set the record to `ignored` when the payment is real, and the mark does not come back.
+Until its statement arrives, a marked alert has the match state `review` and is left out of every total. So a
+payment with two alerts counts once. Nothing is removed. Set the record to `ignored` when the payment is real, and the mark does not come back.
 
 - **Provisional and final totals are shown apart.** A provisional amount never enters a final total.
 - **Accounts with alerts only** stay provisional, such as the Scapia card.

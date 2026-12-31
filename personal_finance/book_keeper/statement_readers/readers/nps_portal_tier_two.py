@@ -25,12 +25,12 @@ from book_keeper.statement_readers.readers.nps_statement_rows import (
 )
 
 
-def _leg(row, scheme, outgoing):
+def _leg(row, scheme, outgoing, tier=2, frequency="ytd"):
     day, text, amount, nav, units = map(clean, row)
     entry = PensionEntry(
         kind="switch_out" if outgoing else "switch_in",
-        frequency="ytd",
-        tier=2,
+        frequency=frequency,
+        tier=tier,
         scheme=scheme[0],
         scheme_name=scheme[1],
         as_of=_day(day),

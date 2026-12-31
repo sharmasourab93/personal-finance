@@ -144,13 +144,16 @@ in a month without movements. Never sum the overlapping raw documents.
 
 ## Gaps
 
-- No statement was found for December 2025, January 2026, or March to October 2026. The annual statement for 2025-26 is also missing.
-- The first annual statement starts with units from earlier years. Older annual statements
-  are needed for their dates and cost.
+- No email was found for December 2025, January 2026, or March to October 2026. The yearly portal export for
+  2025-26 fills December, January and March.
+- The first annual statement starts with units from earlier years. The yearly portal exports from 2019-20 give
+  their dates and cost.
 
 The manual exports on dev cover both tiers from April through 30 December 2026.
 Earlier gaps need
-files from the Protean portal, so the
+files from the Protean portal. The reader accepts its export of a completed year for Tier I, also when a scheme was
+merged into another one. It has the same identity as the emailed annual statement, so load only one of
+the two for each year. An export of a year before the account was opened is empty and is refused. The
 [private upload](next-sources.md#private-upload) should follow this source. An annual
 statement for each missing year is enough, plus monthly ones for the current year.
 

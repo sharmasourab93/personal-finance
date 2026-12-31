@@ -72,7 +72,12 @@ def _position(row, label, expected):
     return units
 
 
-def _movements(tables, schemes, start, end):
+def _movements(tables, schemes, start, end, frequency="ytd", closed=None):
+    """Read the rows of each scheme, and group those of the same event.
+
+    `closed` names a scheme that was moved into another one, and the day. Only
+    that scheme may have no rows after it.
+    """
     opening, closing, columns = {}, {}, []
     for table, scheme in zip(tables, schemes, strict=True):
         require(
@@ -93,12 +98,31 @@ def _movements(tables, schemes, start, end):
             _, label, amount, nav, units = row
             entries.append(
                 read_movement(
-                    (label, amount, units, nav), scheme, 1, day, "ytd", row
+                    (label, amount, units, nav),
+                    scheme,
+                    1,
+                    day,
+                    frequency,
+                    row,
                 )
             )
         columns.append(entries)
-    require(len({len(col) for col in columns}) == 1, "pension_movement")
-    groups = list(zip(*columns, strict=True))
+    longest = max(columns, key=len)
+    for column, scheme in zip(columns, schemes, strict=True):
+        missing = longest[len(column) :]
+        require(
+            not missing
+            or (
+                closed is not None
+                and scheme[0] == closed[0]
+                and all(entry.as_of > closed[1] for entry in missing)
+            ),
+            "pension_movement",
+        )
+    groups = [
+        tuple(column[i] for column in columns if i < len(column))
+        for i in range(len(longest))
+    ]
     for group in groups:
         require(
             len({(e.as_of, e.description) for e in group}) == 1,

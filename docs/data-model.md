@@ -358,6 +358,9 @@ is in `analytics`. The ledger never reads from `analytics`.
 | `v_investment_transactions` | Every purchase, sale and other change of an asset |
 | `v_holdings` | The units of each asset, with the ones still held first |
 | `v_breakdown` | Money by financial year, month, type, category and sub-category |
+| `v_monthly_summary`, `v_yearly_summary` | Income, expenses, saved, invested and redeemed, one row for each month or year. Emergency deposits are apart, because the bank moves them by itself. |
+| `v_yearly_sheet` | One line for each category, with a column for each month from April to March. It also has the lines of the payslips, which are not added to the income. |
+| `v_summary_lines` | The lines behind the summaries and the sheet |
 
 ## Planned: ledger
 

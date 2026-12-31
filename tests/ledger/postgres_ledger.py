@@ -176,6 +176,8 @@ class LedgerJobTests(unittest.TestCase):
         kind="bank_account",
         day=DAY,
         reference=None,
+        comments=None,
+        minute=0,
     ):
         self.number += 1
         return self.one(
@@ -184,19 +186,22 @@ class LedgerJobTests(unittest.TestCase):
                     message_id, thread_id, selected_label, received_at,
                     processed_at, transaction_date, description, direction,
                     amount, currency, institution_code, statement_type,
-                    reference_number)
-               VALUES (%s, %s, 3, 'example', %s, 'thread', 'label', now(),
-                       now(), %s, %s, 'debit', %s, 'INR', %s, %s, %s)
+                    reference_number, source_comments)
+               VALUES (%s, %s, 3, 'example', %s, 'thread', 'label',
+                       now() + %s * interval '1 minute', now(), %s, %s,
+                       'debit', %s, 'INR', %s, %s, %s, %s)
                RETURNING notification_id::text""",
             self.document(None, None),
             sha256(str(self.number).encode()).hexdigest(),
             str(self.number),
+            minute,
             day,
             text,
             amount,
             institution,
             kind,
             reference,
+            comments,
         )[0]
 
     def category(self, type, sub_category, category=None):
@@ -595,6 +600,76 @@ class LedgerJobTests(unittest.TestCase):
         ):
             found = self.admin.execute(marked, (state,)).fetchall()
             self.assertEqual(found, [(key,)])
+
+    def test_a_repeated_alert_counts_once(self):
+        """Until the statement arrives, only one of two alerts counts."""
+        standing = {"comments": "Standing instruction"}
+
+        def alerts(amount, *others):
+            return [
+                self.alert("bank_a", amount, "PAYEE", **other)
+                for other in others
+            ]
+
+        # One payment that the bank announces twice, 1 minute apart.
+        _, rent = alerts(500, {"reference": "11", **standing}, {"minute": 1})
+        # The same, with one reference in both alerts.
+        same = alerts(60, {"reference": "12", **standing}, {"reference": "12"})
+        # Two payments on one day, to two accounts.
+        alerts(
+            70,
+            {"reference": "13", **standing},
+            {"reference": "14", **standing},
+        )
+        # A second payment, and one that came an hour later.
+        extra = alerts(
+            80, {"reference": "15", **standing}, {"minute": 1}, {"minute": 2}
+        )[1:]
+        alerts(90, {"reference": "16", **standing}, {"minute": 60})
+        # A payment of another kind, and one next to a known pair.
+        alerts(
+            100,
+            {"reference": "17", **standing},
+            {"comments": "NACH", "minute": 1},
+        )
+        known = alerts(
+            110,
+            {"reference": "18", **standing},
+            {"reference": "18"},
+            {"minute": 1},
+        )[:2]
+
+        def counted():
+            return dict(
+                self.admin.execute(
+                    """SELECT amount::integer, count(*)::integer
+                       FROM ledger.v_transactions
+                       WHERE match_state <> 'review' GROUP BY amount"""
+                ).fetchall()
+            )
+
+        self.run_job()
+        self.assertEqual(self.total("v_transactions"), 16)
+        self.assertEqual(
+            counted(), {500: 1, 60: 1, 70: 2, 80: 2, 90: 2, 100: 2, 110: 2}
+        )
+        hidden = {
+            key
+            for (key,) in self.admin.execute(
+                """SELECT notification_id::text FROM ledger.v_transactions
+                   WHERE match_state = 'review'"""
+            )
+        }
+        self.assertEqual(hidden, {rent, max(same), min(extra), max(known)})
+
+        # A person says that it was a payment of its own.
+        self.admin.execute(
+            """UPDATE ledger.open_records SET state = 'ignored'
+               WHERE source_key = %s""",
+            (rent,),
+        )
+        self.run_job()
+        self.assertEqual(counted()[500], 2)
 
     def test_a_repeated_alert_never_takes_another_payment(self):
         """The first run joins one alert, and later runs see only the other."""

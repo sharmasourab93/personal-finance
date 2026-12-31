@@ -8,6 +8,20 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Yearly NPS exports
+
+- BookKeeper reads the portal export of a completed financial year for Tier I. Its tables can continue on the next
+  page. A scheme that is merged into another one is stored as `switch_out` and `switch_in`, and must end with zero
+  units.
+
+### Monthly views and repeated alerts
+
+- A payment that the bank announces twice counts once until its statement arrives. Migration `0060` leaves an
+  alert that is marked as a suspected duplicate out of the totals. The job now also marks the second alert of a
+  standing instruction that has no reference. Nothing is removed, and a person can set the mark to `ignored`.
+- Migration `0061` adds `analytics.v_monthly_summary`, `v_yearly_summary` and `v_yearly_sheet`, which has a column
+  for each month and the lines of the payslips.
+
 ### Gaps in the ledger
 
 - Own transfers and card bills are paired by the same reference number first. Equal transfers on one day are no

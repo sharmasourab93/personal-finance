@@ -8,10 +8,45 @@ from typing import Any
 from ledger.models import FIRST_DAY, Evidence
 from ledger.storage.database import Database
 
+_CLOSE = "interval '10 minutes'"
+
 
 def same_payment(alert: str, other: str) -> str:
     """Whether two alerts have the same reference, amount and day."""
     plain = "upper(ltrim(regexp_replace({}.reference_number, '\\W', '', 'g'), '0'))"
+    return f"""({_equal_alerts(alert, other)}
+        AND {plain.format(alert)} <> ''
+        AND {plain.format(other)} = {plain.format(alert)})"""
+
+
+def repeats_standing_instruction(alert: str) -> str:
+    """Whether an alert without details repeats a standing instruction.
+
+    One bank announces such a payment twice, and only the first alert has a
+    reference. Each standing instruction explains one other alert, so a second
+    payment of the same amount still counts.
+    """
+    bare = "coalesce({0}.reference_number, {0}.source_comments, '') = ''"
+    return f"""({bare.format(alert)} AND (
+        SELECT count(*) FROM source.transaction_notifications AS i
+        WHERE {_equal_alerts(alert, "i")}
+          AND i.source_comments = 'Standing instruction'
+          AND i.received_at BETWEEN {alert}.received_at - {_CLOSE}
+                                AND {alert}.received_at + {_CLOSE}
+          -- Its second alert is already known by the reference.
+          AND NOT EXISTS (
+              SELECT 1 FROM source.transaction_notifications AS r
+              WHERE {same_payment("i", "r")}
+          )
+    ) > (
+        SELECT count(*) FROM source.transaction_notifications AS e
+        WHERE {_equal_alerts(alert, "e")}
+          AND {bare.format("e")}
+          AND e.notification_id < {alert}.notification_id
+    ))"""
+
+
+def _equal_alerts(alert: str, other: str) -> str:
     equal = " AND ".join(
         f"{other}.{column} = {alert}.{column}"
         for column in (
@@ -22,10 +57,7 @@ def same_payment(alert: str, other: str) -> str:
             "transaction_date",
         )
     )
-    return f"""({equal}
-        AND {other}.notification_id <> {alert}.notification_id
-        AND {plain.format(alert)} <> ''
-        AND {plain.format(other)} = {plain.format(alert)})"""
+    return f"{equal} AND {other}.notification_id <> {alert}.notification_id"
 
 
 def _ledger_row(column: str, source: str) -> str:
