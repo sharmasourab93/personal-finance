@@ -65,9 +65,18 @@ class AlertTests(TestCase):
                 "r",
             ),
             (
-                "two on the same day",
+                "the name decides",
+                evidence("a", description="EXAMPLESH"),
+                [
+                    evidence("r"),
+                    evidence("s", description="UPI-1-Example Shop"),
+                ],
+                "s",
+            ),
+            (
+                "two on close days",
                 evidence("a"),
-                [evidence("r"), evidence("s")],
+                [evidence("r", day=later(1)), evidence("s", day=later(2))],
                 None,
             ),
         ):
@@ -75,6 +84,43 @@ class AlertTests(TestCase):
                 self.assertEqual(
                     match_alerts([alert], rows).get("a"), expected
                 )
+
+    def test_equal_payments_on_one_day(self):
+        """Every row is used at most once, and none is lost."""
+        a, b = evidence("a", reference="1"), evidence("b", reference="2")
+        r, s = evidence("r"), evidence("s")
+        shop = evidence("s", description="SECOND SHOP")
+        for name, alerts, rows, expected in (
+            ("two and two", [a, b], [r, s], {"a": "r", "b": "s"}),
+            ("one alert", [a], [r, s], {"a": "r"}),
+            ("one row", [a, b], [r], {"a": "r"}),
+            (
+                "a name goes first",
+                [
+                    a,
+                    evidence("b", description="SECOND"),
+                    evidence("c", description="SECOND"),
+                ],
+                [shop, evidence("t", description="SECOND SHOP"), r],
+                {"a": "r", "b": "s", "c": "t"},
+            ),
+            (
+                "another day waits for a person",
+                [a, b],
+                [r, evidence("s", day=later(1))],
+                {"a": "r"},
+            ),
+        ):
+            with self.subTest(name):
+                self.assertEqual(match_alerts(alerts, rows), expected)
+
+    def test_a_second_alert_for_one_payment_takes_no_other_row(self):
+        rows = [evidence("r"), evidence("s")]
+        alerts = [evidence(key, reference="7") for key in ("a", "b")]
+        self.assertEqual(match_alerts(alerts, rows), {"a": "r"})
+        # The one that the ledger already has stays the first.
+        alerts[1] = evidence("b", reference="7", transaction_id=5)
+        self.assertEqual(match_alerts(alerts, rows), {"b": "r"})
 
 
 class TransferTests(TestCase):

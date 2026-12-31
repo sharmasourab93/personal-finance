@@ -88,10 +88,11 @@ class LogTests(TestCase):
             {
                 "event": "alerts_compared",
                 "alerts": 3,
-                "paired": 1,
-                "evidence": {"same_day": 1},
+                "repeated": 0,
+                "paired": 2,
+                "evidence": {"same_name": 1},
+                "equal_payments": 1,
                 "without_candidate": 1,
-                "more_than_one_candidate": 1,
             },
         )
         self.assertNotIn("private-marker", str(logs.output))

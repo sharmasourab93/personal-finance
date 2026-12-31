@@ -149,6 +149,56 @@ class TransactionStore:
             ],
         )
 
+    def suspected_duplicates(self, days: int) -> list[str]:
+        """Alerts that seem to describe a payment that is already counted.
+
+        Either the statement of that day shows an equal payment but not this
+        one, or the bank sent a second alert with the same reference.
+        """
+        return [
+            row["notification_id"]
+            for row in self._db.pages(
+                """SELECT DISTINCT v.notification_id::text AS notification_id
+                   FROM ledger.v_transactions AS v
+                   JOIN source.transaction_notifications AS n
+                        USING (notification_id)
+                   WHERE v.source_record_id IS NULL
+                     AND (
+                         v.match_state = 'review' AND EXISTS (
+                             SELECT 1 FROM ledger.transactions AS o
+                             JOIN source.source_tracker AS s
+                                  USING (source_record_id)
+                             WHERE o.replaced_by IS NULL
+                               AND s.institution_code = n.institution_code
+                               AND s.direction = n.direction
+                               AND s.amount = n.amount
+                               AND s.currency = n.currency
+                               AND abs(
+                                   s.transaction_date - n.transaction_date
+                               ) <= CAST(:days AS integer)
+                         )
+                         OR EXISTS (
+                             SELECT 1 FROM ledger.transactions AS o
+                             JOIN source.transaction_notifications AS m
+                                  USING (notification_id)
+                             WHERE o.replaced_by IS NULL
+                               AND m.institution_code = n.institution_code
+                               AND m.direction = n.direction
+                               AND m.amount = n.amount
+                               AND m.currency = n.currency
+                               AND m.transaction_date = n.transaction_date
+                               AND btrim(m.reference_number) <> ''
+                               AND m.reference_number = n.reference_number
+                               AND (o.source_record_id IS NOT NULL
+                                    OR m.notification_id < n.notification_id)
+                               AND m.notification_id <> n.notification_id
+                         )
+                     )""",
+                "notification_id",
+                days=days,
+            )
+        ]
+
     def decide(self, decisions: Mapping[int, Decision | None]) -> int:
         """Set or clear categories. The choice of a person always stays."""
         empty = dict.fromkeys(
