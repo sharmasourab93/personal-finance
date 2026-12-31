@@ -2,13 +2,13 @@
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import Enum
 
 from ledger.categories.book import CategoryBook, fits_direction
 from ledger.errors import LedgerError
 from ledger.logs import log_event
-from ledger.models import Decision, Rule, Transaction
+from ledger.models import Category, Decision, Rule, Transaction
 
 logger = logging.getLogger(__name__)
 
@@ -79,3 +79,25 @@ class Rulebook:
                 )
             )
         )
+
+
+def category_reader(
+    rules: Rulebook, book: CategoryBook
+) -> Callable[[Transaction], Category | None]:
+    """The category of a row, before the rules of this run are saved."""
+    known: dict[int, Category | None] = {}
+
+    def category_of(row: Transaction) -> Category | None:
+        if row.transaction_id not in known:
+            if not row.is_open:
+                known[row.transaction_id] = book.get(row.category_id)
+            else:
+                decision = rules.decide(row)
+                known[row.transaction_id] = (
+                    book.get(decision.category_id)
+                    if isinstance(decision, Decision)
+                    else None
+                )
+        return known[row.transaction_id]
+
+    return category_of

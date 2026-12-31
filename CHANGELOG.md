@@ -8,6 +8,18 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Gaps in the ledger
+
+- Own transfers and card bills are paired by the same reference number first. Equal transfers on one day are no
+  longer left open.
+- The new stage `match_income_and_loan` matches each salary with its payslip, and splits each loan instalment into
+  principal, interest and fee.
+- The new stage `match_refunds` links a refund to its purchase. Migration `0059` lets it lower the category of that
+  purchase in `v_breakdown`.
+- Migration `0058` adds `ledger.v_checks`. A check without anything to compare says `NOT CHECKED`. Before, a ledger
+  without accounts reported that no balance differs. It also compares what is owed on a card, and counts a row with
+  the statement that prints it.
+
 ### Monthly AI audit proposal
 
 - Documented a [monthly read-only audit and owner-approved corrections](docs/proposals/ai-quality-auditor.md),

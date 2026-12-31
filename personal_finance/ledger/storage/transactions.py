@@ -1,12 +1,21 @@
 """Read and write ledger.transactions."""
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
 from ledger.models import FIRST_DAY, Decision, Evidence, Transaction
 from ledger.storage.database import Database
 from ledger.storage.evidence import same_payment
+
+
+@dataclass(frozen=True, slots=True)
+class Split:
+    """A whole transaction, and the category and amount of each part."""
+
+    row: Transaction
+    parts: tuple[tuple[Decision, Decimal], ...]
 
 
 class TransactionStore:
@@ -227,6 +236,49 @@ class TransactionStore:
                 for transaction_id, decision in decisions.items()
             ],
         )
+
+    def split(self, splits: Iterable[Split]) -> int:
+        """Give a row its parts. They add up to the amount of the source."""
+        parts = [
+            {
+                "transaction_id": item.row.transaction_id,
+                "part_no": number,
+                "amount": amount,
+                "category_id": decision.category_id,
+                "status": decision.status,
+                "decided_by": decision.decided_by,
+                "reason": decision.reason,
+            }
+            for item in splits
+            for number, (decision, amount) in enumerate(item.parts, 1)
+        ]
+        columns = """FROM jsonb_to_recordset(CAST(:items AS jsonb))
+                   AS r(transaction_id bigint, part_no integer, amount numeric,
+                        category_id integer, status text, decided_by text,
+                        reason text)"""
+        added = self._db.change_many(
+            f"""INSERT INTO ledger.transactions
+                   (source_record_id, notification_id, part_no,
+                    transaction_date, direction, amount, currency,
+                    description, category_id, status, decided_by, reason)
+               SELECT t.source_record_id, t.notification_id, r.part_no,
+                      t.transaction_date, t.direction, r.amount, t.currency,
+                      t.description, r.category_id, r.status, r.decided_by,
+                      r.reason
+               {columns}
+               JOIN ledger.transactions AS t USING (transaction_id)""",
+            [part for part in parts if part["part_no"] > 1],
+        )
+        self._db.change_many(
+            f"""UPDATE ledger.transactions AS t
+               SET amount = r.amount, category_id = r.category_id,
+                   status = r.status, decided_by = r.decided_by,
+                   reason = r.reason, rule_id = NULL
+               {columns}
+               WHERE t.transaction_id = r.transaction_id""",
+            [part for part in parts if part["part_no"] == 1],
+        )
+        return added
 
 
 def _new(

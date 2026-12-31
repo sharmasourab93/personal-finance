@@ -15,7 +15,7 @@ from ledger.assets.metals import read_metals
 from ledger.assets.retirement import read_nps, read_provident_funds
 from ledger.assets.shares import BROKER, read_broker_cash, read_shares
 from ledger.categories.book import CategoryBook
-from ledger.categories.rules import Rulebook
+from ledger.categories.rules import Rulebook, category_reader
 from ledger.logs import log_event
 from ledger.matching.payments import (
     EntryKey,
@@ -228,7 +228,9 @@ class FillAssets:
                 used[link.other_transaction_id].add(None)
             if key is not None:
                 linked[key] += link.amount
-        category_of = self._categories_of(book)
+        category_of = category_reader(
+            Rulebook(self._categories.approved_rules(), book), book
+        )
         rows = [
             row
             for row in self._transactions.all()
@@ -354,26 +356,6 @@ class FillAssets:
                     not in used.get(link.transaction.transaction_id, ())
                 ]
         return new
-
-    def _categories_of(self, book: CategoryBook) -> CategoryOf:
-        """The category of a row, before the rules of this run are saved."""
-        rules = Rulebook(self._categories.approved_rules(), book)
-        known: dict[int, Category | None] = {}
-
-        def category_of(row: Transaction) -> Category | None:
-            if row.transaction_id not in known:
-                if not row.is_open:
-                    known[row.transaction_id] = book.get(row.category_id)
-                else:
-                    decision = rules.decide(row)
-                    known[row.transaction_id] = (
-                        book.get(decision.category_id)
-                        if isinstance(decision, Decision)
-                        else None
-                    )
-            return known[row.transaction_id]
-
-        return category_of
 
     def _decide(self, assets: list[Asset], book: CategoryBook) -> int:
         """A linked payment takes the category of what it paid for."""

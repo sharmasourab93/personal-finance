@@ -1,7 +1,7 @@
 # Ledger
 
 **In progress.** The tables are live on dev in migrations `ledger/0030` to `0050`. The job that
-fills them is written in `personal_finance/ledger/`, without the stage for income. Its
+fills them is written in `personal_finance/ledger/`. Its
 [deployment](#15-deploying-and-starting-it) is written, but nothing is deployed yet. Migrations `0052` and
 `0053` add its log and its login. The [data model](../data-model.md#planned-ledger) explains why the ledger
 is needed. See [all proposals](README.md).
@@ -36,12 +36,13 @@ Each run goes through the same stages in the same order:
 | 1 | `add_rows` | Adds new bank and card rows, alerts and typed cash. An alert and its statement row share one row. | `transactions` | Written |
 | 2 | `use_due_links` | Marks payments that a person linked as lent, returned, borrowed or repaid | `transactions` | Written |
 | 3 | `match_transfers` | Pairs card bills with bank payments, and both sides of an own transfer | `links` | Written |
-| 4 | Match income and loan | Finds the salary, bond interest and loan instalments from their own records | `transactions`, `links` | Planned |
+| 4 | `match_income_and_loan` | Finds the bank row of each payslip, and [splits each loan instalment](#salary-and-loan) | `transactions` | Written |
 | 5 | `fill_assets` | Adds [what was bought or sold](#assets-and-their-payments), and links it to its payment | `asset_entries`, `links`, `transactions` | Written |
-| 6 | `apply_rules` | Uses the approved rules on what is left | `transactions` | Written |
-| 7 | `fill_cash_and_deposits` | Adds withdrawals, cash deposits and fixed deposits | `cash_transactions`, `fixed_deposits` | Written |
-| 8 | `give_likely_type` | Gives the rest a [likely type](#when-no-rule-matches), still "not sure" | `transactions` | Written |
-| 9 | `check` | Stops if a source row is missing. Compares balances and counts what a person must decide. | the log | Written |
+| 6 | `match_refunds` | Links a refund to [the purchase it gives back](#refunds) | `links`, `transactions` | Written |
+| 7 | `apply_rules` | Uses the approved rules on what is left | `transactions` | Written |
+| 8 | `fill_cash_and_deposits` | Adds withdrawals, cash deposits and fixed deposits | `cash_transactions`, `fixed_deposits` | Written |
+| 9 | `give_likely_type` | Gives the rest a [likely type](#when-no-rule-matches), still "not sure" | `transactions` | Written |
+| 10 | `check` | Stops if a source row is missing. Runs [the checks](#checks-that-must-always-pass) and counts what a person must decide. | the log | Written |
 
 - **Matching comes before rules.** Text can mislead: an own transfer can carry a note such as "loan repayment".
 - **The text can still stop a match.** When a rule reads one side as something else, such as interest, the other
@@ -63,7 +64,7 @@ What each type is based on:
 
 | Type | Based on | Where the category comes from |
 |---|---|---|
-| **Income** | The payslip for salary, `bond_transactions` for bond interest, and approved rules for bank interest and dividends | The record or the rule. An unknown credit is **never** guessed as income. |
+| **Income** | The payslip for salary, and approved rules for bank and bond interest and dividends | The record or the rule. An unknown credit is **never** guessed as income. |
 | **Investment, redemption** | A match with a fund, PPF, bond, metal or US record. Without one, an approved rule. | The **asset**, such as large cap funds or physical gold. With only a rule, "To be matched". |
 | **Expense** | Approved rules on the description, and the interest part of a loan | The rule |
 | **Loan repayment** | `loan_payments` splits the instalment | Principal, interest and fee are separate parts |
@@ -79,6 +80,31 @@ What each type is based on:
 - **The salary credit is the net pay.** Basic pay, tax and other lines stay in the payslip rows, and reports
   read them there. They are not copied into the ledger.
 - Every category stores who chose it and why. Every change is kept in `decisions`.
+
+#### Salary and loan
+
+- **A salary equals the net pay of its payslip to the paisa,** within 10 days of the end of its month. Its text is
+  not needed.
+- **An instalment uses the bank row that the schedule names.** Without one, it uses the only loan payment of that
+  month that fits.
+- The bank row gets parts: principal, interest, and a fee for what the bank takes on top, up to 1%. A part keeps the
+  bank row, and the parts must add up to it. An extra repayment gets its own part when the payment covers it.
+- A payment is split once. When a person decided it, or linked it to something else, it stays whole.
+
+| Open record | What a person should do |
+|---|---|
+| `salary_missing` | Find why the net pay of a payslip did not reach the bank |
+| `payslip_missing` | Load the payslip, or give the credit another category |
+| `instalment_missing` | Find the bank row of an instalment, or correct the schedule |
+| `instalment_differs` | The payment is not the instalment of the schedule. Correct one of them, or split it by hand. |
+
+#### Refunds
+
+- A refund is linked to the closest earlier purchase of the same amount, in the same account, from the same shop, up
+  to 180 days before it. A refund of only a part of a purchase stays unlinked.
+- In a bank account the purchase must already be a known expense, because friends return equal amounts too.
+- **A linked refund lowers the category of its purchase,** in the month of the refund. Other refunds have their own
+  line in `v_breakdown`. Either way, expenses less refunds give the same total.
 
 ### 5. Investments and assets
 
@@ -162,7 +188,7 @@ A resumed run and a new run must never be confused, so the difference is stored,
   `ingested_at` for alerts. Eight tables that are loaded by hand have neither: `bonds`, `bond_transactions`,
   `metal_items`, `metal_purchases`, `loan_payments`, `retirement_transactions`, `share_plan_transactions` and
   `holding_changes`. The asset stage reads them in one transaction and
-  corrects its entries in each run, so it needs no load time. Decide the rest with the income stage.
+  corrects its entries in each run, so it needs no load time. The income stage reads the loan schedule in the same way.
 - **A stage saves its results and its `done` mark together.** Both are saved or neither is, so a stage is never
   half done.
 - **Starting the job always looks for an unfinished run first:**
@@ -285,14 +311,14 @@ How the design principles apply:
 3. Stages 1 to 3: rows with their alerts, a person's links and transfers.
 4. Stages 6 to 9: rules, cash, deposits, likely type and checks.
 5. **A trial on real rows, read-only, with nothing saved.** A person checks the result.
-6. Stage 5, assets, which is written. Then stage 4: income and loan. A second trial follows.
+6. The stages for assets, income, loan and refunds, which are written. A second trial follows.
 7. Commands to load and approve rules, and to link a payment to a person.
 8. The Lambda, its deployment and its schedule, turned off.
 9. **Opening amounts** on 1 April 2025, typed by a person. The transactions must then explain every printed
    balance.
 10. The schedule is turned on after two correct months.
 
-**Later:** refunds paired with their purchases.
+**Later:** refunds of a part of a purchase.
 
 ### 14. What a person provides
 
@@ -665,9 +691,10 @@ Its migration also adds the categories for a deposit paid and a deposit returned
 
 | View | Shows |
 |---|---|
-| `v_bank_balances` | The balance that each bank printed last. Needs only the source rows. |
+| `v_bank_balances` | The balance that each bank and card printed last. Needs only the source rows. |
 | `v_account_balances` | The balance of each account, next to the balance that the bank printed |
 | `v_fixed_deposits` | The total in deposits after each row |
+| `v_checks` | [What must always be true](#checks-that-must-always-pass), and what could not be checked |
 | `v_dues` | What each person or loan still owes, or is owed |
 | `v_written_off` | The part of each payment that a person has given up on |
 | `v_due_payments` | The payments behind each due, with the bank, card or cash row of each one |
@@ -1054,6 +1081,22 @@ Date limits to start with. Check them in the data tests before using them:
 17. **Open every account on 1 April 2025** with the printed balance. Opening balances are not income.
 
 ## Checks that must always pass
+
+`ledger.v_checks` has one row for each thing that was checked. **`NOT CHECKED` means that there was nothing to
+compare,** and is never a good result.
+
+| Check | Looks at | Not checked while |
+|---|---|---|
+| `account balance` | The ledger against the last printed balance of each bank and card | The account has no row or opening balance in `accounts`, or the bank prints no balance |
+| `cash in hand` | Cash that is below zero | Cash was never counted |
+| `money owed` | A due below zero, or closed with something left | |
+| `loan schedule` | The balance after each instalment | It is the first instalment that is known |
+| `both sides of a transfer` | A transfer that only a rule recognised | |
+
+The log shows the counts in `checks_compared`. The parts of a split are checked by the job, and the units of assets
+by `fill_assets`. `quality.v_source_checks` compares payslips and card payments with the bank.
+
+The whole list:
 
 | Check | Compares |
 |---|---|

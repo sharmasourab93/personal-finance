@@ -2037,7 +2037,7 @@ class IdentityTests(unittest.TestCase):
             balances,
             [
                 ("Example bank", 440, 440, 0),
-                ("Example card", 60, None, None),
+                ("Example card", 60, 60, 0),
                 ("Example hidden", 205, None, None),
                 ("Example unknown", None, None, None),
             ],

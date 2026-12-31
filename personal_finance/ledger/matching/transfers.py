@@ -1,6 +1,7 @@
 """Find both sides of card bills and of transfers between own accounts."""
 
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -14,16 +15,23 @@ logger = logging.getLogger(__name__)
 
 DAYS_TO_CARD = 5
 DAYS_TO_BANK = 3
+# Better evidence than any number of days.
+_SAME_REFERENCE = -1
+# Shorter numbers can be dates, amounts or branch codes.
+_REFERENCE = re.compile(r"\d{9,}")
 
 
 @dataclass(frozen=True, slots=True)
 class Transfer:
     paid: Transaction
     received: Transaction
+    same_reference: bool = False
 
     @property
-    def days(self) -> int:
-        return _days(self.paid, self.received)
+    def reason(self) -> str:
+        if self.same_reference:
+            return "Same reference and amount"
+        return f"Same amount, {_days(self.paid, self.received)} days apart"
 
 
 def match_transfers(
@@ -32,6 +40,9 @@ def match_transfers(
     text_says: Mapping[int, bool] = MappingProxyType({}),
 ) -> list[Transfer]:
     """Pair bank payments with card credits first, then with bank credits.
+
+    The same reference number on both sides comes first, and no text can
+    speak against it. After that the closest day is the best evidence.
 
     A pair that a person rejected is never suggested again. ``text_says`` tells
     for some rows whether their description is a transfer. When it is something
@@ -65,9 +76,9 @@ def match_transfers(
         [row for row in credits if row.statement_type == "bank_account"],
         DAYS_TO_BANK,
         rejected,
+        is_likely,
         lambda paid, received: (
             paid.institution_code != received.institution_code
-            and is_likely(paid, received)
         ),
     )
     log_event(
@@ -78,6 +89,9 @@ def match_transfers(
         rejected_before=len(rejected),
         card_payments=len(to_cards),
         own_transfers=len(to_banks),
+        same_reference=sum(
+            pair.same_reference for pair in to_cards + to_banks
+        ),
     )
     return to_cards + to_banks
 
@@ -87,27 +101,46 @@ def _match(
     credits: list[Transaction],
     days: int,
     rejected: frozenset[tuple[int, int]],
-    fits: Callable[[Transaction, Transaction], bool],
+    is_likely: Callable[[Transaction, Transaction], bool],
+    may_pair: Callable[[Transaction, Transaction], bool] = (
+        lambda paid, received: True
+    ),
 ) -> list[Transfer]:
     by_amount = defaultdict(list)
     for row in credits:
         by_amount[row.amount, row.currency].append(row)
+    references = {
+        row.transaction_id: set(_REFERENCE.findall(row.description))
+        for row in [*payments, *credits]
+    }
+
+    def rank(paid: Transaction, received: Transaction) -> int | None:
+        if (
+            _days(paid, received) > days
+            or not may_pair(paid, received)
+            or (paid.transaction_id, received.transaction_id) in rejected
+        ):
+            return None
+        if (
+            references[paid.transaction_id]
+            & references[received.transaction_id]
+        ):
+            return _SAME_REFERENCE
+        return _days(paid, received) if is_likely(paid, received) else None
+
     candidates = {
         paid.transaction_id: [
-            # The closest day is the best evidence.
-            (received.transaction_id, _days(paid, received))
+            (received.transaction_id, found)
             for received in by_amount[paid.amount, paid.currency]
-            if _days(paid, received) <= days
-            and fits(paid, received)
-            and (paid.transaction_id, received.transaction_id) not in rejected
+            if (found := rank(paid, received)) is not None
         ]
         for paid in payments
         if paid.amount
     }
     by_id = {row.transaction_id: row for row in [*payments, *credits]}
     return [
-        Transfer(by_id[paid], by_id[received])
-        for paid, (received, _) in unique_pairs(candidates).items()
+        Transfer(by_id[paid], by_id[received], found == _SAME_REFERENCE)
+        for paid, (received, found) in unique_pairs(candidates).items()
     ]
 
 
