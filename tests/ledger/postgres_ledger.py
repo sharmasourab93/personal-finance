@@ -22,6 +22,7 @@ from botocore.exceptions import ClientError
 from ledger.metrics import Metrics
 from ledger.runner import Runner, StageFailed
 from ledger.stages import build_stages
+from ledger.storage.assets import SOURCES, AssetStore
 from ledger.storage.database import Database
 from ledger.storage.run_log import AuroraRunLog
 from tests.data_auto_deploy import postgres_identity
@@ -367,7 +368,7 @@ class LedgerJobTests(unittest.TestCase):
             {(item.added, item.changed) for item in again.stages.values()},
             {(0, 0)},
         )
-        self.assertEqual(self.total("run_stages", "state = 'done'"), 14)
+        self.assertEqual(self.total("run_stages", "state = 'done'"), 16)
 
     def test_a_person_always_wins(self):
         ids = self.example()
@@ -658,7 +659,7 @@ class LedgerJobTests(unittest.TestCase):
         ).fetchall()
         self.assertEqual(
             [state for (state,) in states],
-            ["done", "done", "failed", *["pending"] * 4],
+            ["done", "done", "failed", *["pending"] * 5],
         )
         self.assertEqual(
             self.one("SELECT state FROM ledger.runs"), ("failed",)
@@ -956,6 +957,186 @@ class LedgerJobTests(unittest.TestCase):
                 self.assertRaisesRegex(ClientError, "42501"),
             ):
                 self.aurora.execute_statement(sql)
+
+    def asset(self, name, sub_category, identifier, unit="units"):
+        """A person adds each asset."""
+        return self.one(
+            """INSERT INTO ledger.assets
+                   (name, category_id, identifiers, unit)
+               VALUES (%s, %s, %s, %s) RETURNING asset_id""",
+            name,
+            self.category("investment", sub_category),
+            [identifier],
+            unit,
+        )[0]
+
+    def gold(self):
+        """One bill, paid by card and in cash, and a rule that knows both."""
+        self.asset("Example gold", "Physical gold", "metal:gold:22", "grams")
+        self.rule("JEWELLER", self.category("investment", "Physical gold"))
+        self.admin.execute(
+            """INSERT INTO source.metal_purchases
+                   (purchase_id, metal, purchased_on, recorded_date, seller,
+                    metal_cost, making_charges, tax, total)
+               VALUES (1, 'gold', %s, 'x', 'Jeweller', 900, 70, 30, 970)""",
+            (DAY,),
+        )
+        self.admin.execute("""INSERT INTO source.metal_items
+                   (item_code, metal, item_type, purity, weight, origin,
+                    purchase_id, match_quality)
+               VALUES ('G-RNG-01', 'gold', 'ring', 22, 3, 'purchased', 1,
+                       'exact'),
+                      ('G-RNG-02', 'gold', 'ring', 22, 1, 'purchased', 1,
+                       'exact'),
+                      ('G-OLD-01', 'gold', 'ring', 22, 5, 'inherited', NULL,
+                       NULL)""")
+        self.admin.execute(
+            """INSERT INTO ledger.cash_transactions
+                   (transaction_date, kind, amount, description)
+               VALUES (%s, 'spent', 400, 'Jeweller, by cash')""",
+            (DAY,),
+        )
+        return self.row("card_a", 600, "JEWELLER 1", kind="credit_card")
+
+    def assets_and_links(self):
+        return [
+            self.admin.execute(
+                f"SELECT * FROM ledger.{table} ORDER BY 1"
+            ).fetchall()
+            for table in ("asset_entries", "links", "transactions")
+        ]
+
+    def open_reasons(self):
+        return [
+            reason
+            for (reason,) in self.admin.execute(
+                """SELECT reason_code FROM ledger.open_records
+                   WHERE stage = 'fill_assets' AND state = 'waiting'
+                   ORDER BY 1"""
+            )
+        ]
+
+    def test_gold_is_linked_with_its_payments(self):
+        paid = self.gold()
+        self.run_job()
+        self.assertEqual(
+            self.one("""SELECT held, money_put_in, unknown_amounts
+                   FROM analytics.v_holdings WHERE name = 'Example gold'"""),
+            (9, 900, 1),
+        )
+        self.assertEqual(
+            self.one("SELECT sum(amount) FROM ledger.links")[0], 1000
+        )
+        self.assertEqual(
+            self.view(source_record_id=paid)[:4],
+            ("investment", "Physical gold", "suggested", "match"),
+        )
+        self.assertEqual(self.open_reasons(), [])
+        before = self.assets_and_links()
+        self.run_job()
+        self.assertEqual(self.assets_and_links(), before)
+
+        # A corrected bill changes its entries until a person confirms them.
+        self.admin.execute("UPDATE source.metal_purchases SET tax = 34")
+        self.run_job()
+        self.assertEqual(
+            self.one("SELECT sum(charges) FROM ledger.asset_entries")[0], 104
+        )
+        self.assertEqual(set(self.open_reasons()), {"payments_differ"})
+        self.admin.execute("UPDATE ledger.links SET status = 'confirmed'")
+        self.admin.execute("UPDATE source.metal_purchases SET tax = 30")
+        self.run_job()
+        self.assertEqual(
+            self.one("SELECT sum(charges) FROM ledger.asset_entries")[0], 104
+        )
+        self.assertIn("source_changed", self.open_reasons())
+
+    def test_a_rejected_asset_link_goes_back_to_the_rules(self):
+        paid = self.gold()
+        self.run_job()
+        links = self.total("links")
+        self.admin.execute("UPDATE ledger.links SET status = 'rejected'")
+        self.run_job()
+        self.assertEqual(self.total("links"), links)
+        self.assertEqual(
+            self.view(source_record_id=paid)[:4],
+            ("investment", "Physical gold", "confirmed", "rule"),
+        )
+        self.assertIn("payments_differ", self.open_reasons())
+
+    def test_a_crash_while_assets_are_saved(self):
+        self.gold()
+        self.aurora.fail_on = "INSERT INTO ledger.links"
+        with self.assertRaises(StageFailed):
+            self.run_job()
+        self.assertEqual(self.total("asset_entries"), 0)
+        self.assertTrue(self.run_job().resumed)
+        self.assertEqual(self.total("asset_entries"), 3)
+
+    def test_a_repayment_and_a_deposit_abroad(self):
+        self.asset("Example bond", "Corporate bonds", "bond:X-1")
+        self.asset("Example cash", "US cash", "us:cash:USD", "money")
+        self.asset("Example fund", "Share ETFs", "us:AAA")
+        self.asset("Example PPF", "PPF", "ppf:self", "money")
+        self.rule("ISSUER", self.category("income", "Corporate bond"))
+        repaid = self.row("bank_a", 1020, "ISSUER", direction="credit")
+        sent = self.row("bank_a", 8500, "UNKNOWN TRANSFER")
+        self.admin.execute("""INSERT INTO source.bonds
+                   (bond_code, name, bond_type, status)
+               VALUES ('X-1', 'Example', 'corporate', 'closed')""")
+        self.admin.execute(
+            """INSERT INTO source.bond_transactions
+                   (bond_code, transaction_date, kind, units, price, amount)
+               VALUES ('X-1', '2024-05-01', 'buy', 1, 990, 990),
+                      ('X-1', %s, 'repayment', 1, NULL, 1000)""",
+            (DAY,),
+        )
+        self.admin.execute(
+            """INSERT INTO source.us_transactions
+                   (source_row_locator, kind, transaction_date, symbol, units,
+                    price, amount, currency, bank_record_id)
+               VALUES ('1', 'deposit', %s, NULL, NULL, NULL, 100, 'USD', %s),
+                      ('2', 'buy', %s, 'AAA', 2, 40, 80, 'USD', NULL)""",
+            (DAY, sent, DAY),
+        )
+        self.admin.execute("""INSERT INTO source.retirement_transactions
+                   (account, transaction_date, kind, share, amount)
+               VALUES ('ppf', '2024-05-01', 'opening', 'self', 500),
+                      ('ppf', '2026-03-31', 'interest', 'self', 40)""")
+        self.run_job()
+        held = self.admin.execute(
+            "SELECT name, held FROM analytics.v_holdings ORDER BY 1"
+        ).fetchall()
+        self.assertEqual(
+            held,
+            [
+                ("Example PPF", 540),
+                ("Example bond", 0),
+                ("Example cash", 20),
+                ("Example fund", 2),
+            ],
+        )
+        for row, expected in (
+            (repaid, ("redemption", "Corporate bonds")),
+            (sent, ("investment", "US cash")),
+        ):
+            self.assertEqual(
+                self.view(source_record_id=row)[:4],
+                (*expected, "suggested", "match"),
+            )
+        self.assertEqual(self.open_reasons(), ["interest_included"])
+        before = self.assets_and_links()
+        self.run_job()
+        self.assertEqual(self.assets_and_links(), before)
+        self.assertEqual(self.open_reasons(), ["interest_included"])
+
+    def test_the_job_may_read_every_asset_source(self):
+        with self.database.transaction():
+            for name in SOURCES:
+                with self.subTest(name):
+                    self.assertEqual(
+                        AssetStore(self.database).source(name), []
+                    )
 
     def test_many_rows_need_several_pages(self):
         self.row("bank_a", 1, "FIRST")

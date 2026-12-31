@@ -121,6 +121,9 @@ everything on merges to `dev` and manual runs.
 - `runs` is the lock and the resume point. A stage and its `done` mark are saved in one transaction. This is
   why a stage can be tried again after a timeout.
 
+- `ledger/assets/` holds pure readers without SQL. The job never creates an asset. A person adds it with the
+  identifiers that the readers use, such as an ISIN, `metal:gold:22` or `bond:CODE`.
+- Do not change the source key of an asset entry. The job cannot delete, so a new key counts the asset twice.
 - Keep `LEDGER_RUN` off in `infra/params/email-discovery-schedules.json` until a person has checked two months.
 - Keep the Lambda timeout below the 20 minutes in `storage/run_log.py`.
 - Log with `log_event` from `ledger/logs.py`: counts, fixed codes and durations only.

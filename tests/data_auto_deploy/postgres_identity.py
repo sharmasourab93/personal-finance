@@ -2108,6 +2108,41 @@ class IdentityTests(unittest.TestCase):
                 ("buy", 5, 48, True),
             ],
         )
+        # A demerger moves cost, and only a change may do that.
+        self.admin.execute(
+            entry, (held, days[4], "change", 0, -40, "nothing", None, None)
+        )
+        for kind, units, amount in (
+            ("change", 0, None),
+            ("change", 0, 0),
+            ("buy", 5, -40),
+            ("sell", 0, 40),
+        ):
+            with (
+                self.subTest(kind=kind, units=units, amount=amount),
+                self.assertRaises(CheckViolation),
+            ):
+                self.admin.execute(
+                    entry,
+                    (
+                        held,
+                        days[4],
+                        kind,
+                        units,
+                        amount,
+                        "nothing",
+                        None,
+                        None,
+                    ),
+                )
+        self.assertEqual(
+            self.admin.execute(
+                """SELECT held, money_put_in FROM analytics.v_holdings
+                   WHERE asset_id = %s""",
+                (held,),
+            ).fetchone(),
+            (6, 200),
+        )
         self.admin.execute(
             entry, (held, days[5], "sell", -6, None, "payment", None, None)
         )

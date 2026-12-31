@@ -322,7 +322,7 @@ Migrations `ledger/0030` to `0050` create the tables, and `0052` adds the log of
 | `decisions` | Every change of a category or a rule. Triggers add the rows, so manual changes are kept too. |
 | `fixed_deposits` | Money put into fixed deposits, and what came back |
 | `accounts` | Own bank accounts and cards, with an opening balance |
-| `assets`, `asset_entries` | What is owned, and each time that it goes up or down |
+| `assets`, `asset_entries` | What is owned, and each time that it goes up or down. A person adds the assets, and the job adds the entries. |
 | `dues` | Each person or loan that owes money or is owed money |
 | `links` | Which payment belongs to which card bill, transfer, asset or due |
 | `v_bank_balances` | The last printed balance of each bank. It reads only `source`. |

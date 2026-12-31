@@ -134,6 +134,7 @@ class Link:
     amount: Decimal
     status: str
     other_transaction_id: int | None = None
+    entry_id: int | None = None
     due_id: int | None = None
     due_kind: str | None = None
     reason: str = ""

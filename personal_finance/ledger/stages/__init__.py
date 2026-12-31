@@ -1,12 +1,14 @@
 """The stages of a run. A new stage is one more line in this list."""
 
 from ledger.runner import Stage
+from ledger.stages.assets import FillAssets
 from ledger.stages.cash import FillCashAndDeposits
 from ledger.stages.categorize import ApplyRules, GiveLikelyType
 from ledger.stages.check import CheckLedger
 from ledger.stages.dues import UseDueLinks
 from ledger.stages.rows import AddRows
 from ledger.stages.transfers import MatchTransfers
+from ledger.storage.assets import AssetStore
 from ledger.storage.cash import CashStore
 from ledger.storage.categories import CategoryStore
 from ledger.storage.checks import CheckStore
@@ -25,6 +27,7 @@ def build_stages(database: Database) -> list[Stage]:
         AddRows(EvidenceStore(database), transactions),
         UseDueLinks(transactions, links, categories),
         MatchTransfers(transactions, links, categories),
+        FillAssets(AssetStore(database), transactions, links, categories),
         ApplyRules(transactions, categories),
         FillCashAndDeposits(transactions, CashStore(database), categories),
         GiveLikelyType(transactions, categories),
