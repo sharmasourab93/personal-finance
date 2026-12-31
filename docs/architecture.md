@@ -103,6 +103,7 @@ flowchart LR
             subgraph private["Private subnets"]
                 reader["Email Reader Lambda"]
                 keeper["BookKeeper Lambda"]
+                ledger["Ledger Lambda, not deployed yet"]
                 aurora[("Aurora PostgreSQL")]
             end
         end
@@ -123,6 +124,7 @@ flowchart LR
     keeper -->|"Gateway endpoint"| bucket
     reader --> nat
     keeper --> nat
+    ledger --> nat
     nat --> gmail
     nat --> work
     nat --> params
@@ -132,7 +134,7 @@ flowchart LR
     topic --> intake
 ```
 
-**What runs in the VPC:** both Lambdas, the NAT instance and Aurora. The other
+**What runs in the VPC:** the Lambdas, the NAT instance and Aurora. The other
 services are managed by AWS and have no place in a subnet, so the Lambdas reach
 them in one of two ways:
 
@@ -239,8 +241,8 @@ storage, messaging and the database, then the two Lambdas.
   outbound access.
 - **S3 and DynamoDB** use gateway endpoints and do not pass through the NAT
   instance.
-- **The ledger job** is a third Lambda, not deployed yet. It runs outside the VPC, because it needs only the RDS
-  Data API. The [ledger proposal](proposals/ledger.md#15-deploying-and-starting-it) has the steps.
+- **The ledger job** is a third Lambda, not deployed yet. It runs in the private subnets and reaches the RDS Data
+  API through the NAT instance. The [ledger proposal](proposals/ledger.md#15-deploying-and-starting-it) has the steps.
 - **The database** is not public. Lambdas use the RDS Data API, and local access
   uses an SSM tunnel that can be stopped when it is not needed.
 - **Schema changes** run through a
@@ -264,7 +266,7 @@ The reasoning is in the [decision records](adr/README.md), which also cover the
 | [Aurora Serverless v2 that pauses when idle](adr/0003-aurora-serverless.md) | Low cost for light use | The first request after a pause waits, so BookKeeper needs readiness logic |
 | [Extraction through DynamoDB Streams and SQS](adr/0002-queued-extraction.md) | One failed email is retried on its own | More components, and every step must tolerate repeats |
 | [A small custom migration runner](adr/0004-custom-migration-runner.md) | The simplest option at the time, with checks specific to this project | Must be maintained here, and does less than Alembic or Flyway |
-| One NAT instance | Cheaper than a managed NAT gateway | If it stops, both Lambdas lose Gmail and database access |
+| One NAT instance | Cheaper than a managed NAT gateway | If it stops, the Lambdas lose Gmail and database access |
 
 ## Known limitations
 
