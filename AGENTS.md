@@ -114,7 +114,8 @@ everything on merges to `dev` and manual runs.
 
 **Boundaries**
 - Only the Email Reader unlocks PDFs. BookKeeper expects unlocked files.
-- Log fixed reason codes. New exceptions in BookKeeper need an entry in
+- Log fixed reason codes. The one exception is the file name of a statement in BookKeeper,
+  without its bucket or folder. New exceptions in BookKeeper need an entry in
   `failure_code`, and a decision on whether they belong in
   `PERMANENT_FAILURES`.
 
