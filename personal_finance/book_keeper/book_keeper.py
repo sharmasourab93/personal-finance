@@ -5,8 +5,8 @@ import logging
 
 from botocore.exceptions import ClientError
 
-from book_keeper.database_writer import AuroraWriter, NotificationWriter
 from book_keeper.database_writer.aurora_writer import (
+    AuroraWriter,
     StatementBusyError,
     StatementPersistenceError,
     StatementRevisionConflict,
@@ -14,6 +14,7 @@ from book_keeper.database_writer.aurora_writer import (
 from book_keeper.database_writer.notification_writer import (
     NotificationConflict,
     NotificationOutcomeUnknown,
+    NotificationWriter,
 )
 from book_keeper.ingestion_models import MessageReceipt, StatementRevision
 from book_keeper.investments.coin import CoinReader

@@ -310,7 +310,7 @@ See the [contributing guide](../CONTRIBUTING.md#change-the-database-schema).
 
 ## Ledger tables
 
-Migrations `ledger/0030` to `0050` create the tables. Nothing fills `transactions` yet. The
+Migrations `ledger/0030` to `0050` create the tables, and `0052` adds the log of the job. Nothing fills `transactions` yet. The
 [ledger plan](proposals/ledger.md#fields) lists every field.
 
 | Table or view | Holds |

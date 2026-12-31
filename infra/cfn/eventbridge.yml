@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Personal Finance event bus, email discovery rule, and discovery schedules.
+Description: Personal Finance event bus, the rules for email discovery and the ledger job, and their schedules.
 
 Parameters:
   ProjectName:
@@ -45,6 +45,35 @@ Resources:
           OutputName: LambdaFunctionArn
       Principal: events.amazonaws.com
       SourceArn: !GetAtt EmailDiscoveryRule.Arn
+
+  LedgerRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-ledger"
+      EventBusName: !Ref EventBus
+      EventPattern:
+        source: [!Sub "${ProjectName}.${EnvironmentName}.scheduler"]
+        detail-type: [LEDGER_JOB]
+      Targets:
+        - Id: ledger
+          # Deploy the ledger stack before this one.
+          Arn:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-ledger-lambda"
+              OutputName: LambdaFunctionArn
+          # The ledger expects its event without the envelope.
+          InputPath: $.detail
+
+  LedgerPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName:
+        Fn::GetStackOutput:
+          StackName: !Sub "${ProjectName}-${EnvironmentName}-ledger-lambda"
+          OutputName: LambdaFunctionArn
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt LedgerRule.Arn
 
   ScheduleGroup:
     Type: AWS::Scheduler::ScheduleGroup

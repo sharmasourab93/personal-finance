@@ -7,8 +7,10 @@ from decimal import Decimal as D
 
 import pytest
 
-from book_keeper.database_writer import AuroraWriter
-from book_keeper.database_writer.aurora_writer import StatementRevisionConflict
+from book_keeper.database_writer.aurora_writer import (
+    AuroraWriter,
+    StatementRevisionConflict,
+)
 from book_keeper.database_writer.serialization import result_fingerprint
 from book_keeper.ingestion_models import StatementRevision
 from book_keeper.statement_readers.api import build_default_service

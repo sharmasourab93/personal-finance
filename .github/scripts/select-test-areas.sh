@@ -13,19 +13,28 @@ fi
 areas=()
 while IFS= read -r file; do
   case "$file" in
+    # The ledger uses the same Aurora client.
+    personal_finance/book_keeper/database_writer/*)
+      areas+=(book_keeper ledger) ;;
     personal_finance/book_keeper/* | tests/book_keeper/* | \
       .github/scripts/build-lambda.sh)
       areas+=(book_keeper) ;;
     personal_finance/email_reader/* | tests/email_reader/* | \
-      .github/scripts/build-email-reader-lambda.sh | \
-      .github/scripts/render-discovery-schedules.py | \
+      .github/scripts/build-email-reader-lambda.sh)
+      areas+=(email_reader) ;;
+    # The schedules start both the Email Reader and the ledger.
+    .github/scripts/render-discovery-schedules.py | \
       .github/workflows/invoke-email-discovery.yml | \
       infra/cfn/eventbridge.yml | \
       infra/params/email-discovery-schedules.json)
-      areas+=(email_reader) ;;
+      areas+=(email_reader ledger) ;;
     personal_finance/data-auto-deploy/* | tests/data_auto_deploy/* | \
       .github/scripts/select-schema-files.py)
       areas+=(data_auto_deploy) ;;
+    personal_finance/ledger/* | tests/ledger/* | \
+      .github/scripts/build-ledger-lambda.sh | \
+      infra/cfn/ledger-lambda.yml)
+      areas+=(ledger) ;;
     tests/privacy/* | .githooks/* | .gitignore | \
       .github/scripts/check-sensitive-data.py | \
       .github/sensitive-data-allowlist.txt)
@@ -35,7 +44,7 @@ while IFS= read -r file; do
       .github/scripts/check-lambda-package.py | \
       .github/scripts/select-test-areas.sh | \
       .github/workflows/personal-finance-unittests.yml)
-      areas+=(book_keeper email_reader data_auto_deploy privacy) ;;
+      areas+=(book_keeper email_reader ledger data_auto_deploy privacy) ;;
   esac
 done <<< "$files"
 

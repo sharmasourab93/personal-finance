@@ -8,12 +8,33 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
-### BookKeeper logs
+### Monthly AI audit proposal
 
-- BookKeeper logs successful runs. Lambda hid everything below a warning, so a saved statement
-  looked as if nothing had happened.
-- Each statement is logged by file name when it is received, extracted, and saved, skipped or
-  failed. A repeated message is logged too.
+- Documented a [monthly read-only audit and owner-approved corrections](docs/proposals/ai-quality-auditor.md),
+  including signed email approval and rejection, a pilot with writes disabled, security checks
+  and revised monthly AWS cost estimates.
+  No audit or correction job has been enabled.
+
+### Ledger job
+
+- `personal_finance/ledger/` fills the ledger from the bank, card and alert rows. It joins alerts
+  with their statement rows, pairs card bills and own transfers, applies the approved rules,
+  follows cash and fixed deposits, and gives the rest a likely type. It is not deployed yet.
+- Each stage saves its work and its progress together, so a failed run continues where it
+  stopped. Only one run works at a time.
+- Failures are sent to CloudWatch with the name of the stage and a fixed reason.
+- Migrations `0052` and `0053` add the log of the job and its own login.
+- One unusual record no longer stops every later run. Split withdrawals, splits that do not add up
+  and withdrawals that were counted twice are reported as open records.
+- A run that missed a statement repeats all its stages, and a full run replaces an unfinished run of
+  the open records.
+- Added the deployment of the job, for dev only: a stack with its own login secret and dependency layer, and
+  a workflow that deploys it. Deploy it before the EventBridge stack, which now needs it.
+- The discovery schedules file and **Invoke Scheduled Event**, which was Invoke Email Discovery, also
+  hold the events of the ledger. Its monthly schedule is off.
+- Every part of the job logs what it did, with counts and reasons but no private values.
+- The job waits up to 5 minutes for a paused database.
+- Pull requests now build the ledger package and run the job on a real PostgreSQL 16.
 
 ### Ledger fixes
 

@@ -1,0 +1,103 @@
+"""Read alerts and statement rows from the source schema, and never write."""
+
+from collections.abc import Iterable
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from ledger.models import FIRST_DAY, Evidence
+from ledger.storage.database import Database
+
+
+def _ledger_row(column: str, source: str) -> str:
+    """Join the ledger row of a source as t. All parts of a split are one."""
+    counted = " OR ".join(
+        f"EXISTS (SELECT 1 FROM ledger.{table} AS c"
+        f" WHERE c.{column} = {source}.{column})"
+        for table in ("cash_transactions", "fixed_deposits")
+    )
+    return f"""LEFT JOIN LATERAL (
+                   SELECT min(p.transaction_id) AS transaction_id,
+                          max(p.source_record_id) AS source_record_id,
+                          max(p.notification_id::text) AS notification_id,
+                          -- A person decided or split it, or a link uses it.
+                          count(*) > 1 OR coalesce(bool_or(
+                              p.decided_by = 'person' OR EXISTS (
+                                  SELECT 1 FROM ledger.links AS l
+                                  WHERE p.transaction_id IN (
+                                            l.transaction_id,
+                                            l.other_transaction_id
+                                        )
+                                    AND l.status <> 'rejected'
+                              )
+                          ), false) AS is_used,
+                          {counted} AS is_counted
+                   FROM ledger.transactions AS p
+                   WHERE p.{column} = {source}.{column}
+                     AND p.replaced_by IS NULL
+               ) AS t ON true"""
+
+
+class EvidenceStore:
+    def __init__(self, database: Database) -> None:
+        self._db = database
+
+    def alerts_to_join(self, cutoff: str) -> list[Evidence]:
+        """Alerts without a statement row, in the ledger or new."""
+        return _evidence(
+            self._db.pages(
+                f"""SELECT n.notification_id::text AS key, n.institution_code,
+                           n.transaction_date, n.direction,
+                           n.amount::text AS amount, n.currency,
+                           n.description,
+                           coalesce(n.reference_number, '') AS reference,
+                           t.transaction_id, t.is_used, t.is_counted
+                    FROM source.transaction_notifications AS n
+                    {_ledger_row("notification_id", "n")}
+                    WHERE n.transaction_date >= CAST(:first_day AS date)
+                      AND n.ingested_at < CAST(:cutoff AS timestamptz)
+                      AND t.source_record_id IS NULL""",
+                "key",
+                first_day=FIRST_DAY,
+                cutoff=cutoff,
+            )
+        )
+
+    def rows_to_join(self, cutoff: str) -> list[Evidence]:
+        """Statement rows without an alert, in the ledger or new."""
+        return _evidence(
+            self._db.pages(
+                f"""SELECT s.source_record_id::text AS key, s.institution_code,
+                           s.transaction_date, s.direction,
+                           s.amount::text AS amount, s.currency,
+                           s.description,
+                           coalesce(s.reference_number, '') AS reference,
+                           t.transaction_id, t.is_used, t.is_counted
+                    FROM source.source_tracker AS s
+                    JOIN source.bookkeeper_tracker AS b USING (statement_uuid)
+                    {_ledger_row("source_record_id", "s")}
+                    WHERE b.status = 'COMPLETED'
+                      AND b.completed_at < CAST(:cutoff AS timestamptz)
+                      AND s.statement_type IN ('bank_account', 'credit_card')
+                      AND s.transaction_date >= CAST(:first_day AS date)
+                      AND t.notification_id IS NULL""",
+                "key",
+                first_day=FIRST_DAY,
+                cutoff=cutoff,
+            )
+        )
+
+
+def _evidence(rows: Iterable[dict[str, Any]]) -> list[Evidence]:
+    return [
+        Evidence(
+            **{
+                **row,
+                "transaction_date": date.fromisoformat(
+                    row["transaction_date"]
+                ),
+                "amount": Decimal(row["amount"]),
+            }
+        )
+        for row in rows
+    ]

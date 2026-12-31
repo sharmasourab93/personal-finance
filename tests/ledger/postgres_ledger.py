@@ -1,0 +1,833 @@
+"""Run the ledger job on a real PostgreSQL. Run directly, outside pytest.
+
+Like postgres_identity.py, it uses only a new private cluster. The job logs in
+as ledger_writer, so its permissions are tested too.
+"""
+
+import logging
+import re
+import sys
+import unittest
+from contextlib import contextmanager
+from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT), str(ROOT / "personal_finance")]
+
+from botocore.exceptions import ClientError
+
+from ledger.metrics import Metrics
+from ledger.runner import Runner, StageFailed
+from ledger.stages import build_stages
+from ledger.storage.database import Database
+from ledger.storage.run_log import AuroraRunLog
+from tests.data_auto_deploy import postgres_identity
+
+SQL = ROOT / "personal_finance" / "data-auto-deploy" / "sql"
+DAY = date(2025, 6, 10)
+
+
+class LocalAurora:
+    """Answer like the Data API, also when a statement fails."""
+
+    def __init__(self, connection):
+        self.db = connection
+        self.fail_on = None
+
+    @contextmanager
+    def transaction(self):
+        with self.db.transaction():
+            yield "local"
+
+    def execute_statement(self, sql, *, parameters=(), transaction_id=None):
+        import psycopg
+
+        if self.fail_on and self.fail_on in sql:
+            self.fail_on = None
+            raise ValueError("planned crash")
+        query = re.sub(r"(?<!:):([a-z_]+)", r"%(\1)s", sql.replace("%", "%%"))
+        values = {
+            item["name"]: item["value"].get("stringValue")
+            for item in parameters
+        }
+        try:
+            cursor = self.db.execute(query, values)
+        except psycopg.Error as error:
+            message = f"{error}; SQLState: {error.sqlstate}"
+            raise ClientError(
+                {
+                    "Error": {
+                        "Code": "DatabaseErrorException",
+                        "Message": message,
+                    }
+                },
+                "ExecuteStatement",
+            ) from error
+        if cursor.description:
+            return {"records": [[{"stringValue": row[0]}] for row in cursor]}
+        return {"numberOfRecordsUpdated": cursor.rowcount}
+
+
+def apply_schemas(admin):
+    """Apply every migration in the order of the deployment."""
+    for schema in ("source", "ledger", "analytics"):
+        admin.execute(f"CREATE SCHEMA {schema}")
+    admin.execute("SET search_path TO source, public")
+    paths = [
+        path for path in SQL.rglob("*.sql") if path.parent.name != "quality"
+    ]
+    for path in sorted(paths, key=lambda item: item.name):
+        with admin.transaction():
+            admin.execute(path.read_text(encoding="utf-8"))
+
+
+class LedgerJobTests(unittest.TestCase):
+    def setUp(self):
+        connect = self.enterContext(postgres_identity.cluster())
+        self.admin = self.enterContext(connect("postgres"))
+        apply_schemas(self.admin)
+        self.aurora = LocalAurora(self.enterContext(connect("ledger_writer")))
+        self.database = Database(self.aurora)
+        self.statements = {}
+        self.number = 0
+        self.keep_logs()
+
+    def keep_logs(self):
+        self.logs = []
+        handler = logging.Handler()
+        handler.emit = lambda record: self.logs.append(record.getMessage())
+        logging.getLogger("ledger").addHandler(handler)
+        self.addCleanup(logging.getLogger("ledger").removeHandler, handler)
+        self.addCleanup(self.check_that_logs_are_private)
+
+    def check_that_logs_are_private(self):
+        """No description and no key of an alert may be in any log line."""
+        self.assertTrue(self.logs)
+        logs = "\n".join(self.logs)
+        for (value,) in self.admin.execute(
+            """SELECT description FROM source.source_tracker
+               UNION SELECT description FROM source.transaction_notifications
+               UNION SELECT notification_id::text
+                     FROM source.transaction_notifications
+               UNION SELECT description FROM ledger.cash_transactions"""
+        ):
+            if value:
+                self.assertNotIn(value, logs)
+
+    def one(self, sql, *values):
+        return self.admin.execute(sql, values).fetchone()
+
+    def document(self, institution, kind):
+        """A finished document that rows and alerts can belong to."""
+        self.number += 1
+        return self.one(
+            """INSERT INTO source.bookkeeper_tracker
+                   (s3_bucket, s3_key, s3_version_id, status, attempt_count,
+                    institution_code, statement_type, completed_at)
+               VALUES ('fixture', %s, '1', 'COMPLETED', 1, %s, %s, now())
+               RETURNING statement_uuid""",
+            f"{self.number}.pdf",
+            institution,
+            kind,
+        )[0]
+
+    def row(
+        self,
+        institution,
+        amount,
+        text,
+        *,
+        direction="debit",
+        kind="bank_account",
+        day=DAY,
+    ):
+        """Add one statement row and return its ID."""
+        if institution not in self.statements:
+            self.statements[institution] = self.document(institution, kind)
+        self.number += 1
+        return self.one(
+            """INSERT INTO source.source_tracker
+                   (statement_uuid, source_row_locator, transaction_hash,
+                    institution_code, statement_type, transaction_date,
+                    direction, amount, currency, description, raw_fields)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'INR', %s, '{}')
+               RETURNING source_record_id""",
+            self.statements[institution],
+            str(self.number),
+            sha256(str(self.number).encode()).hexdigest(),
+            institution,
+            kind,
+            day,
+            direction,
+            amount,
+            text,
+        )[0]
+
+    def alert(
+        self, institution, amount, text, *, kind="bank_account", day=DAY
+    ):
+        self.number += 1
+        return self.one(
+            """INSERT INTO source.transaction_notifications
+                   (document_id, message_key, schema_version, provider,
+                    message_id, thread_id, selected_label, received_at,
+                    processed_at, transaction_date, description, direction,
+                    amount, currency, institution_code, statement_type)
+               VALUES (%s, %s, 3, 'example', %s, 'thread', 'label', now(),
+                       now(), %s, %s, 'debit', %s, 'INR', %s, %s)
+               RETURNING notification_id::text""",
+            self.document(None, None),
+            sha256(str(self.number).encode()).hexdigest(),
+            str(self.number),
+            day,
+            text,
+            amount,
+            institution,
+            kind,
+        )[0]
+
+    def category(self, type, sub_category, category=None):
+        return self.one(
+            """SELECT category_id FROM ledger.categories
+               WHERE type = %s AND sub_category = %s
+                 AND category = coalesce(%s, category)""",
+            type,
+            sub_category,
+            category,
+        )[0]
+
+    def rule(self, pattern, category_id, state="approved"):
+        return self.one(
+            """INSERT INTO ledger.category_rules (pattern, category_id, state)
+               VALUES (%s, %s, %s) RETURNING rule_id""",
+            pattern,
+            category_id,
+            state,
+        )[0]
+
+    def run_job(self, kind="full"):
+        return Runner(
+            build_stages(self.database),
+            AuroraRunLog(self.database),
+            Metrics("test", lambda line: None),
+            version="test",
+            pause=lambda seconds: None,
+        ).run(kind)
+
+    def view(self, **source):
+        """The ledger row of a statement row, an alert or typed cash."""
+        ((column, value),) = source.items()
+        return self.one(
+            f"""SELECT type, sub_category, status, decided_by, match_state
+                FROM ledger.v_transactions
+                WHERE {column}::text = %s""",
+            str(value),
+        )
+
+    def total(self, table, condition="true"):
+        return self.one(
+            f"SELECT count(*) FROM ledger.{table} WHERE {condition}"
+        )[0]
+
+    def contents(self):
+        """Everything that a second run must leave as it is."""
+        return [
+            self.admin.execute(
+                f"SELECT * FROM ledger.{table} ORDER BY 1"
+            ).fetchall()
+            for table in (
+                "transactions",
+                "links",
+                "cash_transactions",
+                "fixed_deposits",
+                "decisions",
+            )
+        ]
+
+    def example(self):
+        """One month with each kind of row."""
+        self.rule("EXAMPLESHOP", self.category("expense", "Ration"))
+        self.rule("ATM", self.category("withdrawal", "ATM"))
+        self.rule(
+            "SWEEP",
+            self.category("investment", "Emergency", "Fixed deposits"),
+        )
+        self.rule("DRAFT", self.category("expense", "Milk"), "suggested")
+        card = {"kind": "credit_card"}
+        return {
+            "shop": self.row("card_a", 850, "Example Shop 1", **card),
+            "bill": self.row("bank_a", 20000, "CARD BILL"),
+            "paid": self.row(
+                "card_a", 20000, "THANK YOU", direction="credit", **card
+            ),
+            "sent": self.row("bank_a", 7000, "TO SELF"),
+            "received": self.row(
+                "bank_b", 7000, "FROM SELF", direction="credit"
+            ),
+            "atm": self.row("bank_a", 5000, "ATM 1"),
+            "deposit": self.row("bank_a", 9000, "SWEEP 1"),
+            "small": self.row("bank_a", 40, "TEA"),
+            "draft": self.row("bank_a", 600, "DRAFT"),
+            "large": self.row("bank_a", 60000, "UNKNOWN"),
+        }
+
+    def test_a_month_and_a_second_run(self):
+        ids = self.example()
+        alert = self.alert("card_a", 850, "EXAMPLE", kind="credit_card")
+        early = self.alert("card_b", 90, "NOT YET", kind="credit_card")
+        self.admin.execute(
+            """INSERT INTO ledger.cash_transactions
+                   (transaction_date, kind, amount, description)
+               VALUES (%s, 'spent', 70, 'Example shop')""",
+            (DAY,),
+        )
+        report = self.run_job()
+        self.assertEqual(report.stages["add_rows"].added, 12)
+        rule, match, auto = "rule", "match", "automatic"
+        final = "statement only"
+        for name, expected in {
+            "shop": ("expense", "Ration", "confirmed", rule, "matched"),
+            "bill": (
+                "self transfer",
+                "Card payment",
+                "suggested",
+                match,
+                final,
+            ),
+            "paid": (
+                "self transfer",
+                "Card payment",
+                "suggested",
+                match,
+                final,
+            ),
+            "sent": (
+                "self transfer",
+                "Own account",
+                "suggested",
+                match,
+                final,
+            ),
+            "received": (
+                "self transfer",
+                "Own account",
+                "suggested",
+                match,
+                final,
+            ),
+            "atm": ("withdrawal", "ATM", "confirmed", rule, final),
+            "deposit": ("investment", "Emergency", "confirmed", rule, final),
+            "small": (
+                "expense",
+                "Automatic other expense",
+                "suggested",
+                auto,
+                final,
+            ),
+            "draft": ("expense", "Not sure", "not_sure", auto, final),
+            "large": ("other", "Money out", "not_sure", auto, final),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    self.view(source_record_id=ids[name]), expected
+                )
+        self.assertEqual(self.view(notification_id=alert)[4], "matched")
+        self.assertEqual(self.view(notification_id=early)[4], "unmatched")
+        # Cash that was typed gets its category from the same rules.
+        self.assertEqual(self.total("v_transactions", "cash_id > 0"), 1)
+        self.assertEqual(
+            self.total("cash_transactions", "kind = 'withdrawal'"), 1
+        )
+        self.assertEqual(
+            self.one(
+                "SELECT kind, amount, for_emergency FROM ledger.fixed_deposits"
+            ),
+            ("placed", Decimal(9000), True),
+        )
+        self.assertEqual(report.summary["links_to_confirm"], 2)
+        self.assertEqual(report.summary["not_sure"], 2)
+
+        before = self.contents()
+        again = self.run_job()
+        self.assertEqual(again.run_id, report.run_id + 1)
+        self.assertEqual(self.contents(), before)
+        self.assertEqual(
+            {(item.added, item.changed) for item in again.stages.values()},
+            {(0, 0)},
+        )
+        self.assertEqual(self.total("run_stages", "state = 'done'"), 14)
+
+    def test_a_person_always_wins(self):
+        ids = self.example()
+        self.run_job()
+        gift = self.category("expense", "Tips")
+        self.admin.execute(
+            """UPDATE ledger.transactions
+               SET category_id = %s, status = 'confirmed', reason = 'I know',
+                   decided_by = 'person', rule_id = NULL
+               WHERE source_record_id = ANY(%s)""",
+            (gift, [ids["shop"], ids["large"]]),
+        )
+        # A rejected pair is not suggested again, and the rules decide.
+        self.admin.execute(
+            """UPDATE ledger.links SET status = 'rejected'
+               WHERE transaction_id = (
+                   SELECT transaction_id FROM ledger.transactions
+                   WHERE source_record_id = %s
+               )""",
+            (ids["sent"],),
+        )
+        self.run_job()
+        for name in ("shop", "large"):
+            self.assertEqual(
+                self.view(source_record_id=ids[name])[1:4],
+                ("Tips", "confirmed", "person"),
+            )
+        self.assertEqual(
+            self.view(source_record_id=ids["sent"])[1:4],
+            ("Money out", "not_sure", "automatic"),
+        )
+        self.assertEqual(self.total("links"), 2)
+
+    def test_a_retired_rule_and_a_new_one(self):
+        ids = self.example()
+        self.run_job()
+        self.admin.execute("""UPDATE ledger.category_rules
+               SET state = CASE WHEN pattern = 'DRAFT' THEN 'approved'
+                                ELSE 'retired' END
+               WHERE pattern IN ('DRAFT', 'EXAMPLESHOP')""")
+        self.run_job()
+        self.assertEqual(
+            self.view(source_record_id=ids["draft"])[1:4],
+            ("Milk", "confirmed", "rule"),
+        )
+        self.assertEqual(
+            self.view(source_record_id=ids["shop"])[1:4],
+            ("Not sure", "not_sure", "automatic"),
+        )
+
+    def test_a_statement_completes_its_alert(self):
+        """The category that a person chose stays, and nothing is doubled."""
+        self.rule("ATM", self.category("withdrawal", "ATM"))
+        shop = self.alert("bank_a", 300, "SHOP ALERT")
+        cash = self.alert("bank_a", 5000, "ATM ALERT")
+        self.run_job()
+        self.assertEqual(self.total("cash_transactions"), 1)
+        self.admin.execute(
+            """UPDATE ledger.transactions
+               SET category_id = %s, status = 'confirmed', reason = 'I know',
+                   decided_by = 'person'
+               WHERE notification_id = %s""",
+            (self.category("expense", "Tips"), shop),
+        )
+        later = date(2025, 6, 11)
+        row = self.row("bank_a", 300, "SHOP ROW", day=later)
+        self.row("bank_a", 5000, "ATM ROW", day=later)
+        report = self.run_job()
+        self.assertEqual(report.stages["add_rows"].added, 0)
+        self.assertEqual(
+            self.view(source_record_id=row),
+            ("expense", "Tips", "confirmed", "person", "matched"),
+        )
+        self.assertEqual(self.view(notification_id=cash)[4], "matched")
+        self.assertEqual(self.total("transactions"), 2)
+        self.assertEqual(
+            self.one("""SELECT count(*), max(transaction_date),
+                          count(source_record_id)
+                   FROM ledger.cash_transactions"""),
+            (1, later, 1),
+        )
+
+    def test_a_late_alert_and_rows_that_were_saved_apart(self):
+        first = self.row("bank_a", 300, "ROW")
+        self.run_job()
+        late = self.alert("bank_a", 300, "LATE")
+        # Two alerts for one row are unclear, so all stay apart.
+        rows = [self.alert("bank_a", 80, f"TWIN {i}") for i in (1, 2)]
+        self.row("bank_a", 80, "TWIN ROW")
+        self.run_job()
+        self.assertEqual(self.view(notification_id=late)[4], "matched")
+        self.assertEqual(self.view(source_record_id=first)[4], "matched")
+        self.assertEqual(self.view(notification_id=rows[0])[4], "review")
+        self.assertEqual(self.total("v_transactions"), 4)
+        # The second row arrives, and one more day makes a pair clear.
+        self.admin.execute(
+            """UPDATE source.transaction_notifications
+               SET transaction_date = '2025-06-20'
+               WHERE notification_id = %s""",
+            (rows[1],),
+        )
+        self.run_job()
+        self.assertEqual(self.view(notification_id=rows[0])[4], "matched")
+        self.assertEqual(self.total("v_transactions"), 3)
+        self.assertEqual(
+            self.total("transactions", "replaced_by IS NOT NULL"), 1
+        )
+
+    def test_money_that_was_lent(self):
+        lent = self.row("bank_a", 60, "FRIEND")
+        shared = self.row("bank_a", 90, "DINNER")
+        self.run_job()
+        due = self.one(
+            """INSERT INTO ledger.dues (name, kind) VALUES ('Example', 'lent')
+               RETURNING due_id"""
+        )[0]
+        link = """INSERT INTO ledger.links
+                      (transaction_id, due_id, amount, status, found_by,
+                       reason)
+                  SELECT transaction_id, %s, %s, 'confirmed', 'person', 'Lent'
+                  FROM ledger.transactions WHERE source_record_id = %s"""
+        self.admin.execute(link, (due, 60, lent))
+        self.admin.execute(link, (due, 30, shared))
+        self.run_job()
+        self.assertEqual(
+            self.view(source_record_id=lent)[:4],
+            ("transfer", "Lent", "confirmed", "match"),
+        )
+        # Only a part was lent, so the rest is still an expense.
+        self.assertEqual(self.view(source_record_id=shared)[0], "expense")
+        self.admin.execute("UPDATE ledger.links SET status = 'rejected'")
+        self.run_job()
+        self.assertEqual(self.view(source_record_id=lent)[0], "expense")
+
+    def test_a_crash_a_resume_and_the_cutoff(self):
+        ids = self.example()
+        self.aurora.fail_on = "INSERT INTO ledger.links"
+        with (
+            self.assertLogs("ledger.runner", "ERROR") as logs,
+            self.assertRaisesRegex(
+                StageFailed, "match_transfers: unexpected_error"
+            ),
+        ):
+            self.run_job()
+        self.assertNotIn("planned crash", "".join(logs.output))
+        self.assertIn("storage/database.py", logs.output[0])
+        states = self.admin.execute(
+            "SELECT state FROM ledger.run_stages ORDER BY position"
+        ).fetchall()
+        self.assertEqual(
+            [state for (state,) in states],
+            ["done", "done", "failed", *["pending"] * 4],
+        )
+        self.assertEqual(
+            self.one("SELECT state FROM ledger.runs"), ("failed",)
+        )
+        # Another statement arrives before the run is resumed.
+        self.row("bank_c", 11, "LATER")
+        report = self.run_job()
+        self.assertTrue(report.resumed)
+        self.assertEqual(report.run_id, 1)
+        self.assertNotIn("add_rows", report.stages)
+        self.assertEqual(self.total("transactions"), len(ids))
+        self.assertEqual(self.run_job().stages["add_rows"].added, 1)
+
+    def test_one_run_at_a_time_and_an_expired_one(self):
+        self.example()
+        log = AuroraRunLog(self.database)
+        stages = build_stages(self.database)
+        old = log.claim("full", "person", "test", stages)
+        with self.assertLogs("ledger.runner", "WARNING"):
+            self.assertEqual(self.run_job().state, "busy")
+        self.assertFalse(log.abandon())
+        self.admin.execute(
+            "UPDATE ledger.runs SET running_until = now() - interval '1 s'"
+        )
+        self.assertTrue(self.run_job().resumed)
+        # The first start wakes up too late, and may not change anything.
+        with self.assertRaisesRegex(RuntimeError, "run_taken_over"):
+            log.begin_stage(old, "add_rows")
+
+    def test_an_abandoned_run_is_not_resumed(self):
+        self.example()
+        self.aurora.fail_on = "INSERT INTO ledger.links"
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaises(StageFailed),
+        ):
+            self.run_job()
+        self.assertTrue(AuroraRunLog(self.database).abandon())
+        report = self.run_job()
+        self.assertEqual((report.run_id, report.resumed), (2, False))
+
+    def test_a_rehearsal_saves_nothing(self):
+        self.example()
+        before = self.contents()
+        with self.database.rehearsal():
+            report = self.run_job()
+        self.assertEqual(report.stages["add_rows"].added, 10)
+        self.assertEqual(self.contents(), before)
+        self.assertEqual(self.total("runs"), 0)
+
+    def test_a_bad_record_waits_and_is_solved(self):
+        ids = self.example()
+        self.run_job()
+        wrong = """UPDATE ledger.transactions
+                   SET category_id = %s, status = 'confirmed',
+                       reason = 'I know', decided_by = 'person',
+                       rule_id = NULL
+                   WHERE source_record_id = %s"""
+        # The withdrawal is in the cash table already.
+        self.admin.execute(
+            wrong, (self.category("expense", "Tips"), ids["atm"])
+        )
+        report = self.run_job()
+        self.assertEqual(report.summary["failed_records"], 1)
+        found = "SELECT state, reason_code, attempts FROM ledger.open_records"
+        self.assertEqual(self.one(found), ("failed", "category_changed", 1))
+        self.row("bank_a", 12, "NEW")
+        report = self.run_job("open records")
+        self.assertEqual(self.one(found), ("failed", "category_changed", 2))
+        # Such a run does not add new rows.
+        self.assertEqual(report.stages["add_rows"].added, 0)
+        self.admin.execute(
+            wrong, (self.category("withdrawal", "ATM"), ids["atm"])
+        )
+        self.run_job("open records")
+        self.assertEqual(self.one(found)[0], "solved")
+
+    def open_records(self):
+        return self.admin.execute("""SELECT source_table, state, reason_code
+               FROM ledger.open_records ORDER BY 1, 2""").fetchall()
+
+    def choose(self, category_id, condition):
+        """A person chooses the category."""
+        self.admin.execute(
+            f"""UPDATE ledger.transactions
+                SET category_id = %s, status = 'confirmed', reason = 'I know',
+                    decided_by = 'person', rule_id = NULL
+                WHERE {condition}""",
+            (category_id,),
+        )
+
+    def split(self, condition, second, category_id):
+        """A person makes a second part of a row."""
+        self.admin.execute(
+            f"""INSERT INTO ledger.transactions
+                    (source_record_id, notification_id, part_no,
+                     transaction_date, direction, amount, currency,
+                     description, category_id, status, decided_by, reason)
+                SELECT source_record_id, notification_id, 2, transaction_date,
+                       direction, %s, currency, description, %s, 'confirmed',
+                       'person', 'Split'
+                FROM ledger.transactions WHERE {condition}""",
+            (second, category_id),
+        )
+        self.admin.execute(
+            f"""UPDATE ledger.transactions SET amount = amount - %s
+                WHERE part_no = 1 AND {condition}""",
+            (second,),
+        )
+
+    def test_a_withdrawal_that_was_counted_twice(self):
+        """Two equal withdrawals are clear only when the next month arrives."""
+        self.rule("ATM", self.category("withdrawal", "ATM"))
+        first = self.alert("bank_a", 5000, "ATM 1", day=date(2025, 6, 29))
+        self.alert("bank_a", 5000, "ATM 2", day=date(2025, 7, 1))
+        self.row("bank_a", 5000, "ATM", day=date(2025, 6, 30))
+        self.run_job()
+        self.statements.clear()
+        self.row("bank_a", 5000, "ATM", day=date(2025, 7, 1))
+        self.run_job()
+        self.assertIn(
+            ("transaction_notifications", "failed", "counted_twice"),
+            self.open_records(),
+        )
+        # A person removes one of the two, and the next run joins the rows.
+        self.admin.execute(
+            """DELETE FROM ledger.cash_transactions
+               WHERE notification_id = %s AND source_record_id IS NULL""",
+            (first,),
+        )
+        self.run_job()
+        self.assertEqual(self.total("cash_transactions"), 2)
+        self.assertEqual(self.total("v_transactions"), 2)
+        self.assertEqual(
+            {state for _, state, _ in self.open_records()}, {"solved"}
+        )
+
+    def test_a_split_withdrawal_does_not_stop_the_run(self):
+        atm = self.category("withdrawal", "ATM")
+        self.rule("ATM", atm)
+        self.row("bank_a", 5000, "ATM")
+        self.row("bank_a", 900, "SHOP WITH CASH")
+        self.run_job()
+        tips = self.category("expense", "Tips")
+        self.split("amount = 5000", 2000, tips)
+        self.choose(tips, "amount = 3000")
+        self.split("amount = 900", 200, atm)
+        report = self.run_job()
+        self.assertEqual(report.state, "completed")
+        self.assertEqual(
+            self.open_records(),
+            [
+                ("source_tracker", "failed", "category_changed"),
+                ("source_tracker", "failed", "split_not_supported"),
+            ],
+        )
+        self.assertEqual(report.summary["splits_that_differ"], 0)
+
+    def test_a_statement_completes_every_part_of_its_alert(self):
+        alert = self.alert("bank_a", 900, "BILL")
+        self.run_job()
+        tips = self.category("expense", "Tips")
+        self.split("amount = 900", 400, tips)
+        self.row("bank_a", 900, "BILL ROW")
+        self.run_job()
+        self.assertEqual(
+            self.total(
+                "v_transactions",
+                f"match_state = 'matched' AND notification_id = '{alert}'",
+            ),
+            2,
+        )
+        # The other way around: the statement was split before its alert.
+        self.row("bank_a", 700, "SECOND")
+        self.run_job()
+        self.split("amount = 700", 300, tips)
+        self.alert("bank_a", 700, "LATE")
+        self.run_job()
+        self.assertEqual(
+            self.total("v_transactions", "match_state = 'matched'"), 4
+        )
+
+    def test_parts_that_do_not_add_up_are_reported(self):
+        self.row("bank_a", 900, "BILL")
+        self.run_job()
+        self.admin.execute("UPDATE ledger.transactions SET amount = 1")
+        report = self.run_job()
+        self.assertEqual(report.summary["splits_that_differ"], 1)
+        self.assertEqual(
+            self.open_records(),
+            [("source_tracker", "failed", "parts_do_not_add_up")],
+        )
+        self.admin.execute("UPDATE ledger.transactions SET amount = 900")
+        self.run_job()
+        self.assertEqual(self.open_records()[0][1], "solved")
+
+    def test_a_statement_that_was_saved_during_the_run(self):
+        self.example()
+        self.run_job()
+        stages = build_stages(self.database)
+        run_second = stages[1].run
+
+        def save_late(context):
+            self.row("bank_a", 77, "LATE")
+            return run_second(context)
+
+        stages[1].run = save_late
+        runner = Runner(
+            stages,
+            AuroraRunLog(self.database),
+            Metrics("test", lambda line: None),
+            version="test",
+        )
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaisesRegex(StageFailed, "check: source_rows_missing"),
+        ):
+            runner.run()
+        report = self.run_job()
+        self.assertTrue(report.resumed)
+        self.assertEqual(report.stages["add_rows"].added, 1)
+
+    def test_a_full_run_replaces_a_small_one(self):
+        self.example()
+        self.run_job()
+        self.aurora.fail_on = "ledger.v_account_balances"
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaises(StageFailed),
+        ):
+            self.run_job("open records")
+        self.row("bank_a", 33, "NEW")
+        report = self.run_job()
+        self.assertEqual((report.run_id, report.resumed), (3, False))
+        self.assertEqual(report.stages["add_rows"].added, 1)
+        self.assertEqual(
+            self.one("SELECT state FROM ledger.runs WHERE run_id = 2"),
+            ("abandoned",),
+        )
+
+    def test_the_summary_survives_a_failed_finish(self):
+        self.example()
+        self.aurora.fail_on = "SET state = 'completed'"
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaisesRegex(StageFailed, "finish"),
+        ):
+            self.run_job()
+        report = self.run_job()
+        self.assertEqual(report.summary["transactions"], 10)
+        self.assertEqual(
+            self.one("SELECT summary FROM ledger.runs")[0], report.summary
+        )
+
+    def test_an_open_alert_that_gets_its_statement(self):
+        """Its problem stays open under the statement row."""
+        self.rule("ATM", self.category("withdrawal", "ATM"))
+        self.alert("bank_a", 5000, "ATM")
+        self.run_job()
+        self.choose(self.category("expense", "Tips"), "true")
+        self.run_job()
+        self.row("bank_a", 5000, "ATM ROW")
+        self.run_job("open records")
+        self.assertEqual(
+            self.open_records(),
+            [
+                ("source_tracker", "failed", "category_changed"),
+                ("transaction_notifications", "solved", "category_changed"),
+            ],
+        )
+
+    def test_a_row_that_the_ledger_cannot_hold(self):
+        self.row("bank_a", 10, "GOOD")
+        self.row("bank_a", 10, "ODD", direction="unknown")
+        report = self.run_job()
+        self.assertEqual(report.stages["add_rows"].added, 1)
+        self.assertEqual(
+            self.one("SELECT state, reason_code FROM ledger.open_records"),
+            ("failed", "direction_unknown"),
+        )
+
+    def test_the_login_can_do_only_its_work(self):
+        self.example()
+        self.run_job()
+        for sql in (
+            "UPDATE source.source_tracker SET amount = 1",
+            "DELETE FROM ledger.transactions",
+            "UPDATE ledger.categories SET is_active = false",
+            "UPDATE ledger.category_rules SET state = 'approved'",
+            "INSERT INTO ledger.dues (name, kind) VALUES ('x', 'lent')",
+            "SELECT 1 FROM analytics.v_breakdown",
+        ):
+            with (
+                self.subTest(sql),
+                self.assertRaisesRegex(ClientError, "42501"),
+            ):
+                self.aurora.execute_statement(sql)
+
+    def test_many_rows_need_several_pages(self):
+        self.row("bank_a", 1, "FIRST")
+        self.admin.execute("""INSERT INTO source.source_tracker
+                   (statement_uuid, source_row_locator, transaction_hash,
+                    institution_code, statement_type, transaction_date,
+                    direction, amount, currency, description, raw_fields)
+               SELECT statement_uuid, 'many ' || n, transaction_hash,
+                      institution_code, statement_type, transaction_date,
+                      direction, n + 0.10, currency, 'MANY', '{}'
+               FROM source.source_tracker, generate_series(1, 2300) AS n""")
+        report = self.run_job()
+        self.assertEqual(report.stages["add_rows"].added, 2301)
+        self.assertEqual(
+            self.one("SELECT sum(amount) FROM ledger.transactions")[0],
+            Decimal("2646381.00"),
+        )
+
+
+if __name__ == "__main__":
+    if sys.platform != "linux":
+        sys.exit("Requires Linux with PostgreSQL 16 server tools")
+    unittest.main(verbosity=2)

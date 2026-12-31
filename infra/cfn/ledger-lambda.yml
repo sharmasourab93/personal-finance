@@ -1,0 +1,175 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Personal Finance ledger job with its login secret. Its schedule is in eventbridge.yml.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    # The ledger is filled only on dev.
+    AllowedValues: [dev]
+  CodeBucket:
+    Type: String
+    Description: S3 bucket in the deployment region containing both Lambda ZIPs.
+  CodeKey:
+    Type: String
+    Description: S3 key for the function ZIP. Use a new key for each build.
+  DependenciesKey:
+    Type: String
+    Description: S3 key for the Linux x86_64 Python 3.14 dependency layer ZIP.
+  CodeVersion:
+    Type: String
+    AllowedPattern: "^[0-9a-f]{7,40}$"
+    Description: Git commit of the code. Each run stores it in ledger.runs.
+
+Resources:
+  # The password is generated here and never leaves AWS. A person gives the same
+  # password to the ledger_writer login once. Changing GenerateSecretString makes
+  # a new password, and the job then has no access until the login gets it too.
+  LoginSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-ledger-writer"
+      Description: PostgreSQL login of the ledger job.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "ledger_writer"}'
+        GenerateStringKey: password
+        PasswordLength: 40
+        ExcludePunctuation: true
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-${EnvironmentName}-ledger"
+      # The job runs once a month, so keep a few runs to compare.
+      RetentionInDays: 90
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ledger-job
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt LambdaLogGroup.Arn
+              - Sid: ExecuteAuroraTransactions
+                Effect: Allow
+                Action:
+                  - rds-data:ExecuteStatement
+                  - rds-data:BeginTransaction
+                  - rds-data:CommitTransaction
+                  - rds-data:RollbackTransaction
+                Resource:
+                  Fn::GetStackOutput:
+                    StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
+                    OutputName: ClusterArn
+              - Sid: ReadLoginSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref LoginSecret
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  LedgerDependencies:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub "${ProjectName}-${EnvironmentName}-ledger-dependencies"
+      CompatibleRuntimes: [python3.14]
+      CompatibleArchitectures: [x86_64]
+      Content:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref DependenciesKey
+
+  # The job is outside the VPC. It needs only the Data API, which it reaches with
+  # its IAM permissions, so it does not depend on the NAT instance.
+  LambdaFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: LambdaLogGroup
+    Properties:
+      FunctionName: !Sub "${ProjectName}-${EnvironmentName}-ledger"
+      Description: Fill the ledger from the saved statements and alerts.
+      Runtime: python3.14
+      Architectures: [x86_64]
+      Handler: ledger.lambda_handler.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      Layers:
+        - !Ref LedgerDependencies
+      MemorySize: 512
+      # Keep this below the 20 minutes that a run stays locked, in run_log.py.
+      Timeout: 900
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref EnvironmentName
+          CODE_VERSION: !Ref CodeVersion
+          # Names only. The password stays in the secret.
+          AURORA_CONNECTION:
+            Fn::Join:
+              - ""
+              - - '{"region": "'
+                - !Ref AWS::Region
+                - '", "cluster_arn": "'
+                - Fn::GetStackOutput:
+                    StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
+                    OutputName: ClusterArn
+                - '", "database_name": "'
+                - Fn::GetStackOutput:
+                    StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
+                    OutputName: DatabaseName
+                - '", "secret_arn": "'
+                - !Ref LoginSecret
+                - '"}'
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # The job already tries again when that can help. After any other failure a
+  # person looks first, so Lambda must not start it again.
+  NoAutomaticRetry:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref LambdaFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+
+Outputs:
+  LambdaFunctionName:
+    Value: !Ref LambdaFunction
+  LambdaFunctionArn:
+    Value: !GetAtt LambdaFunction.Arn
+  LoginSecretName:
+    Description: Holds the generated password for the ledger_writer login.
+    Value: !Sub "${ProjectName}-${EnvironmentName}-ledger-writer"

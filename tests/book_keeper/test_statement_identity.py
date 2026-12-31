@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from book_keeper.book_keeper import BookKeeper, MessageProcessingError
-from book_keeper.database_writer import AuroraWriter
+from book_keeper.database_writer.aurora_writer import AuroraWriter
 from book_keeper.database_writer.serialization import (
     result_fingerprint,
     statement_fingerprint,
