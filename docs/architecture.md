@@ -75,23 +75,23 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 
 | ID | The system must | Status |
 |---|---|---|
-| F1 | Find new messages in selected Gmail labels | Deployed, tested |
-| F2 | Unlock password-protected PDFs and store them | Deployed, tested |
-| F3 | Read HDFC, ICICI, SBI and Bank of Baroda accounts, and HDFC, ICICI, SBI and Federal (Scapia) cards | Deployed, tested. Scapia statements are not loaded, so that card has alerts only. |
-| F4 | Check extracted transactions against the figures printed on the statement | Deployed, tested; [some checks are missing](#10-known-limitations) |
-| F5 | Save each statement and its transactions once | Deployed, tested |
-| F6 | Detect copies, and flag conflicting versions for review | Deployed, tested |
-| F7 | Apply database changes in order and only once | Deployed, tested |
-| F8 | Run discovery on a schedule | Deployed, tested |
-| F9 | Read investment documents: Zerodha, Coin, CDSL, NPS and Vested | Deployed, tested |
-| F10 | Read salary slips that a person uploads | Deployed, tested |
-| F11 | Read transaction alerts, and replace each one with its statement row | Deployed, tested |
-| F12 | Build a ledger that does not count transfers twice | Deployed, tested. A person starts it. |
-| F13 | Calculate the cost and gain of each sale | Built, tested. A person starts it on a computer. |
-| F14 | Report income, spending and investments | SQL views only. There is no dashboard. |
+| F1 | Find new messages in selected Gmail labels, on a schedule or on request | Live |
+| F2 | Unlock password-protected PDFs and store them. A person can also upload a document by hand. | Live |
+| F3 | Read bank account and credit card statements of popular Indian banks | Live |
+| F4 | Read investment, pension and salary documents | Live |
+| F5 | Read transaction alerts, and join each one to its statement row when the statement arrives | Live |
+| F6 | Check what was read against the figures printed on the document | Live, with [some gaps](#10-known-limitations) |
+| F7 | Save each document and its rows once. Detect copies, and hold conflicting versions for review. | Live |
+| F8 | Build a ledger that says what each payment means, and counts nothing twice | Live, started by a person |
+| F9 | Calculate the cost and gain of each sale | Live, started by a person |
+| F10 | Report income, spending and investments | SQL views. There is no dashboard. |
+| F11 | Apply database changes in order and only once | Live |
 
-**Deployed** means that it runs on `dev`, the only environment. **Tested** means that automated tests pass with made-up
-data. They do not use AWS or Gmail.
+**Live** means that it is in use on `dev`, the only environment, and has automated tests with made-up data.
+
+**Banks and providers are not part of the design.** Each document layout has its own
+[reader](../personal_finance/book_keeper/statement_readers/readers), so a new bank means one more reader and no other change.
+A layout without a reader is rejected, never guessed.
 
 ### 2.2 Non-functional
 
@@ -365,8 +365,8 @@ The reasoning is in the [decision records](adr/README.md).
 ## 10. Known limitations
 
 - **Alarms send no messages.** A person must open the [dashboard](monitoring.md). Work that never started is not detected.
-- **Some reader checks are missing.** Two of the three ICICI card layouts are not compared with printed totals, and that
-  reader does not check the closing balance. The HDFC and ICICI card readers accept dates outside the statement period.
+- **Some reader checks are missing.** A few credit card layouts are not compared with their printed totals, and
+  some card readers accept dates outside the statement period. The [roadmap](roadmap.md#next) names them.
 - **Tests do not use Aurora.** The statement writer and the ledger job are tested on PostgreSQL 16. Aurora runs version 17,
   and the Data API and the AWS permissions are not tested.
 - **BookKeeper and the ledger use the admin login of the database.** Logins with fewer rights exist, but are not used yet.

@@ -33,7 +33,8 @@ The [changelog](../CHANGELOG.md) has the details.
 **Make changes safer**
 - Send a message when an alarm turns red. Today a person must look at the [dashboard](monitoring.md).
 - Let BookKeeper and the ledger use logins with fewer rights. Both logins exist.
-- Compare every ICICI card layout with its printed totals, and check card transaction dates against the statement period.
+- Compare the two remaining ICICI card layouts with their printed totals, and check the closing balance.
+- Check the transaction dates of HDFC and ICICI cards against the statement period.
 - Send permanent failures to review without three attempts.
 - Replace stored AWS keys in GitHub with short-lived credentials.
 

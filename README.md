@@ -4,9 +4,9 @@ Bank, card and investment documents arrive by email, each with its own layout
 and often a password. This project collects them from Gmail, checks them, saves
 each one once in PostgreSQL, and works out what every payment means.
 
-- **Works today, on AWS:** documents and alerts from four banks, four credit
-  cards, three investment sources, the national pension and a US account.
-  A monthly schedule collects them. A ledger matches transfers, salary, refunds
+- **Works today, on AWS:** statements and alerts of popular Indian banks and credit
+  cards, and investment, pension and salary documents. A monthly schedule
+  collects them. A ledger matches transfers, salary, refunds
   and investments, so that nothing is counted twice.
 - **Started by a person:** the ledger, and the calculation of investment gains.
 - **Not built:** a dashboard, yearly figures for taxes, and messages when
@@ -80,8 +80,8 @@ requests. There is no local version of the full pipeline.
 
 ## Limitations
 
-[Alarms](docs/monitoring.md) send no messages yet, and two ICICI card layouts are not
-compared with printed totals. See the [full list](docs/architecture.md#10-known-limitations).
+[Alarms](docs/monitoring.md) send no messages yet, and a few credit card layouts are
+not compared with printed totals. See the [full list](docs/architecture.md#10-known-limitations).
 
 ## License
 
