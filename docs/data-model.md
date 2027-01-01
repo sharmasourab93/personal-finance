@@ -115,7 +115,7 @@ Only the main columns are shown. The dotted line is a reference by S3 identity, 
 
 ### 2.2 Investments, pension and salary
 
-Each row belongs to a document in `bookkeeper_tracker`, apart from typed rows of the US account. A trigger refuses rows without an active claim, and
+These rows come from documents, apart from typed rows of the US account. A trigger refuses rows without an active claim, and
 the BookKeeper Lambda only adds rows.
 
 | Table | One row is | Keep in mind |
@@ -125,6 +125,7 @@ the BookKeeper Lambda only adds rows.
 | `charge_source_tracker` | One charge for a segment, with the printed sign | A charge that is not printed is not stored |
 | `asset_source_tracker` | One holding, movement, pledge or fund row in a CDSL statement | A movement is never a purchase. A March statement repeats the whole year, so do not add movements across statements. |
 | `pension_source_tracker` | One contribution (`receipt`), its units (`allotment`), a `charge`, a switch or a `holding` of NPS | An allotment is the split of a receipt. Read `v_pension_movements`, which picks one source for each month. |
+| `retirement_transactions` | One entry of a PPF statement or an EPF passbook: an opening balance, a deposit, interest, a transfer or a withdrawal | A PPF deposit points to its bank row, and an EPF contribution to its salary slip. Interest has neither. `v_retirement_balances` adds up each account. |
 | `salary_source_tracker` | One `earning`, `deduction` or `employer` line of a slip | Net pay is in the document metadata, and is the same money as the bank credit |
 | `us_transactions` | One movement in the US account, in dollars | From an email, or typed. `v_us_cash` is an estimate until the yearly tax is typed in. |
 
@@ -139,7 +140,6 @@ These records have no document that the system can read. They are loaded from pr
 |---|---|---|
 | `investment_transactions` | One purchase or sale of a fund or share, with its account, price, fees and proof | Emails, contract notes and CDSL. A corrected row keeps the typed values and the reason. |
 | `bonds`, `bond_transactions` | A bond, and each `buy`, `sell`, `interest` or `repayment` | The bank row in `bank_record_id` |
-| `retirement_transactions` | One PPF or EPF entry | PPF: the bank row. EPF: the salary slip. Interest has neither. |
 | `share_plan_transactions` | Shares bought through an employer | The amount on the slip |
 | `metal_purchases`, `metal_items` | A purchase of gold or silver, and each item held | The ledger adds up bills and payments. An item without a purchase is `inherited` and has no cost. |
 | `loan_payments` | One instalment, split into principal and interest | The bank row |

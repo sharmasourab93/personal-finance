@@ -48,7 +48,7 @@ The last step of the source phase. Record only counts and reasons here, never va
 - [ ] Every conflict has been reviewed by a person.
 - [ ] Bank, card, NPS and salary totals agree with a sample of real documents. Pick one from each
       layout.
-- [ ] Hand-typed rows agree with the spreadsheet: bonds, metals, EPF, PPF, the share plan, the loan
+- [ ] Hand-typed rows agree with the spreadsheet: bonds, metals, the share plan, the loan
       and opening shares. CDSL and Vested are already verified.
 
 **Validation: do the records agree with each other?**
@@ -83,15 +83,14 @@ gap. Then continue with the [ledger](ledger.md).
 | [Salary slips](salary.md) | Live on `dev` |
 | Physical gold and silver | Typed by hand and loaded |
 | Gold bonds and corporate bonds | Typed by hand and loaded |
-| EPF, PPF and the employer share plan | Typed by hand and loaded. EPF was compared with its passbooks. |
+| EPF and PPF | Read from passbooks and statements |
+| Employer share plan | Typed by hand and loaded |
 | Older purchases and sales of funds and shares | Typed by hand and loaded |
 | [Vested](#vested) | Live on `dev`. The yearly tax files are a later phase. |
 | Scapia card | Alerts only. Its PDF password changes every month. |
 
 **Not planned:** Wint Wealth, Angel One, Paytm, INDmoney and Appreciate. Wint Wealth is not
 needed, because the bonds are already recorded and their interest is matched to bank rows.
-
-Readers for EPF passbooks and PPF statements can follow later.
 
 A new source follows these steps:
 
@@ -180,7 +179,7 @@ provides.
 | US shares and funds | Vested | [Live on `dev`](#vested) |
 | Employer share plan | Typed by hand, checked by the salary slips | Loaded on `dev` |
 | NPS | Its statements | Live on `dev` |
-| EPF and PPF | Typed by hand for now, checked by salary slips and bank statements | Loaded on `dev`. Statement readers can follow. |
+| EPF and PPF | Passbooks and statements, checked by salary slips and bank statements | Live on `dev` |
 | Fixed deposits | Bank statements, through the ledger | In the ledger |
 | Loans: principal, interest and balance | Lender schedule, loaded once | Loaded on `dev`. Bank statements show only the payment. |
 | Physical gold and silver | Typed by hand | Loaded on `dev` |
