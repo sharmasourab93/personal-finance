@@ -216,6 +216,24 @@ change until the view is replaced. BookKeeper does not use this schema.
 
 ## 4. Gains
 
+**Question it answers:** when something was sold, how much was earned or lost on it?
+
+The same fund or share is often bought several times at different prices. So for each sale, the calculation finds out *which*
+units were sold: always the ones that were bought first in that account.
+
+| Made-up example | Units | Price | Money |
+|---|---|---|---|
+| Bought in June | 100 | 10 | 1,000 paid |
+| Bought in January | 100 | 12 | 1,200 paid |
+| **Sold in August** | 120 | 13 | 1,560 received |
+
+- The sale uses all 100 units of June (1,000) and 20 units of January (240), so they cost 1,240.
+- **Gain: 1,560 − 1,240 = 320.**
+- 80 units of January are left. They cost 960 and wait for the next sale.
+
+It does the same for funds, shares, bonds and US shares, includes the fees, and compares the units and the cost that are left
+with CDSL. Each gain keeps its proof: the order, contract note or bank row behind it. It does not calculate tax.
+
 ```mermaid
 erDiagram
     runs ||--o{ gain_calculations : "based on"
@@ -271,8 +289,7 @@ A view stays in `ledger` when the ledger needs it to match, check or decide. A v
 
 ## 6. Source checks
 
-The `quality` schema checks the source tables from 1 April 2025. It never changes them. See the
-[checks](../personal_finance/data-auto-deploy/sql/quality/0001_source_checks.sql).
+The `quality` schema shows whether the saved records agree with each other. It never changes them.
 
 | Object | Use |
 |---|---|
@@ -289,13 +306,6 @@ The `quality` schema checks the source tables from 1 April 2025. It never change
 | `WAITING` | The bank statement for that date is not stored yet |
 | `NOT CHECKED` | A figure is missing, such as a limit that is neither stored nor typed |
 | `INFO` | Nothing to compare, such as a refund |
-
-**What they cannot see:**
-
-- An account that was never loaded.
-- ICICI card balances, which are not stored. Those cards show `NOT CHECKED`.
-- A card payment with unknown wording. It appears under `other card credits`.
-- A credit limit that is shared by two cards.
 
 ## 7. DynamoDB
 
