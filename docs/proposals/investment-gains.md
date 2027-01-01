@@ -2,7 +2,7 @@
 
 **Built.** A person starts the calculation after a ledger run, with `python -m ledger.calculate_gains`. The
 [data model](../data-model.md#4-gains) explains it with a simple example and describes its tables. This page has the rules, and
-what follows. See [all proposals](README.md).
+what follows. See [all proposals](../proposals.md).
 
 Never add amounts, names, account references or holdings here. The examples are made up.
 

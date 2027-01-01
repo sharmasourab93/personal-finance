@@ -9,7 +9,7 @@ Start with the [project README](../README.md) for a one-page introduction.
 | [Monitoring](monitoring.md) | The alarms, the dashboard and what to do when one is red | 3 minutes |
 | [Architecture decisions](adr/README.md) | Why the main choices were made, and what they cost | 2 minutes each |
 | [Roadmap](roadmap.md) | What has been built, and what comes next | 2 minutes |
-| [Proposals](proposals/README.md) | What is live, what comes next, and what is only an idea | 4 minutes |
+| [Proposals](proposals.md) | What is live, what comes next, and what is only an idea | 4 minutes |
 | [Ledger in detail](lld/ledger.md) | The low-level design: stages, matching, open records and runs | Optional |
 
 **Short on time?** Read sections 1 to 7 of the architecture, then

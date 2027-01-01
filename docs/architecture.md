@@ -2,7 +2,7 @@
 
 This is the **high-level design**: what the system does, its modules, how data moves through them, and why. Tables and
 columns are in the [data model](data-model.md). The ledger has a
-[low-level design](lld/ledger.md), and the [proposals](proposals/README.md) say what comes next.
+[low-level design](lld/ledger.md), and the [proposals](proposals.md) say what comes next.
 
 The system collects bank, card and investment documents from Gmail, checks them, stores each one once in PostgreSQL, and
 then works out what every payment means. It is built for one user, light use and low running cost.

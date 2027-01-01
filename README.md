@@ -11,7 +11,7 @@ each one once in PostgreSQL, and works out what every payment means.
 - **Not on a schedule yet:** the ledger, which will run on the 15th of each month.
 - **Started by hand:** the calculation of investment gains.
 - **Not built:** a dashboard, yearly figures for taxes, and messages when
-  something fails. The dashboard is next. See the [proposals](docs/proposals/README.md).
+  something fails. The dashboard is next. See the [proposals](docs/proposals.md).
 
 It runs for one person, in one environment.
 
@@ -78,7 +78,7 @@ requests. There is no local version of the full pipeline.
   [Database migrations](personal_finance/data-auto-deploy/README.md)
 - [Monitoring](docs/monitoring.md)
 - [Architecture decisions](docs/adr/README.md)
-- [Roadmap](docs/roadmap.md) and [proposals](docs/proposals/README.md)
+- [Roadmap](docs/roadmap.md) and [proposals](docs/proposals.md)
 - [Contributing guide](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)

@@ -33,7 +33,7 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### One page of proposals
 
-- [One page](docs/proposals/README.md) says what is live, what comes next and what is only an idea. The dashboard is the next
+- [One page](docs/proposals.md) says what is live, what comes next and what is only an idea. The dashboard is the next
   phase, and its design is pending. The pages of finished phases were removed.
 - The [low-level design of the ledger](docs/lld/ledger.md) keeps what is needed to run it.
 

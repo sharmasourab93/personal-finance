@@ -29,7 +29,7 @@ The [changelog](../CHANGELOG.md) has the details.
 - Check two months of the ledger, then turn on its [schedule](architecture.md#91-schedules).
 - Add the evidence, the comparison and the yearly close of the [gains](proposals/investment-gains.md#5-what-follows).
 
-**Build the [dashboard](proposals/README.md#4-dashboard)**
+**Build the [dashboard](proposals.md#4-dashboard)**
 - Design its architecture first. It is the one place to review checks, correct categories, add typed records and plan.
 
 **Make changes safer**
@@ -39,5 +39,5 @@ The [changelog](../CHANGELOG.md) has the details.
 
 ## Later
 
-The [quality report](proposals/README.md#5-quality-report) and [taxation](proposals/README.md#6-taxation) are planned. An agent
+The [quality report](proposals.md#5-quality-report) and [taxation](proposals.md#6-taxation) are planned. An agent
 that answers questions is only an idea.

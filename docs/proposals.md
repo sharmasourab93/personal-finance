@@ -1,6 +1,6 @@
 # Proposals
 
-What is built, what comes next, and what is only an idea. The [architecture](../architecture.md) describes how the built parts
+What is built, what comes next, and what is only an idea. The [architecture](architecture.md) describes how the built parts
 work.
 
 Never add amounts, names, personal goals, account references or holdings here. The examples are made up.
@@ -49,7 +49,7 @@ flowchart LR
 | **Documents and alerts** | Live on `dev` | Collects statements, investment documents and email alerts, and saves their rows |
 | **Salary, pension and assets** | Live on `dev` | Keeps payslips, NPS, PPF, EPF and everything that is owned |
 | **Ledger** | Live on `dev` | Says what each payment means, and joins alerts to their statements |
-| **[Investment gains](investment-gains.md)** | Built | Calculates the cost and gain of each sale |
+| **[Investment gains](proposals/investment-gains.md)** | Built | Calculates the cost and gain of each sale |
 | **[Dashboard](#4-dashboard)** | **Next. Its design is pending.** | The one place to review, correct and plan |
 | **[Quality report](#5-quality-report)** | Planned | Shows each month what is missing or does not agree |
 | **[Taxation](#6-taxation)** | Planned | Compares the yearly figures with the official documents |
@@ -67,7 +67,7 @@ Investments, email notifications and their ingestion are **one path**: an email 
 | Emails of fund orders and of the US account | Checked rows of the email |
 | Transaction alerts | A provisional payment, until its statement arrives |
 
-See [from an email to the database](../architecture.md#71-from-an-email-to-the-database).
+See [from an email to the database](architecture.md#71-from-an-email-to-the-database).
 
 ### 2.2 Salary, pension and assets
 
@@ -79,7 +79,7 @@ These are **one group**, because each record says what is earned, saved or owned
 | NPS, PPF and EPF | Their statements and passbooks |
 | Gold, silver, bonds, employer shares and loans | Typed by a person, and compared with a bank row or a slip where one exists |
 
-See the [tables](../data-model.md#22-investments-pension-and-salary).
+See the [tables](data-model.md#22-investments-pension-and-salary).
 
 ### 2.3 Ledger
 
@@ -91,14 +91,14 @@ The ledger works through ten stages. **Joining alerts to statements is one step 
 | What it belongs to | A transfer, a loan, a refund or an asset |
 | Who decided it | A person, a match or a rule. A person always wins. |
 
-See [how the ledger works](../lld/ledger.md).
+See [how the ledger works](lld/ledger.md).
 
 ## 3. Investment gains
 
 **Built.** A command finds which purchase each sale used, and calculates its cost, fees and gain. What follows is the evidence
 of each sale in one view, the comparison with official reports, the yearly close, and gains in the summaries.
 
-See [investment gains](investment-gains.md).
+See [investment gains](proposals/investment-gains.md).
 
 ## 4. Dashboard
 
