@@ -1,6 +1,6 @@
 # Investment gains
 
-**Proposed.** Its first two tables are written, `source.investment_transactions` and `source.fund_prices`. It extends
+**Proposed.** Its tables are written, and the typed transactions are loaded. Nothing calculates a gain yet. It extends
 the [ledger](ledger.md), which already says that a sale is split into its cost and its gain. See
 [all proposals](README.md).
 
@@ -115,11 +115,11 @@ So these transactions are the base of the calculation, and not only a comparison
 | `source.fund_prices` | Fund and day, with the official price | A loader that reads AMFI, started by a person |
 | `ledger.holding_accounts` | Demat account or folio, with a short name and its identifiers | A person |
 | `source.investment_transactions` | Typed purchase or sale of a fund or share: day, units, price, amount, fees and proof. A corrected row keeps what was typed. | A person |
-| `ledger.entry_details` | Purchase or sale: account, trade date, price, money and the proof of each. Stamp duty, securities tax, exit load and other fees are apart. | The job |
+| `ledger.entry_details` | Purchase or sale in one calculation: account, trade date, price, money and the proof of each. Stamp duty, securities tax, exit load and other fees are apart. | The job |
 | `ledger.gain_calculations` | Complete calculation, with its time, code version and a hash of the result | The job |
 | `ledger.gain_lots` | Part of a purchase: account, units, cost and both dates. Without a sale, it is still held. | The job |
 
-Step 2 adds `ledger.outside_gains` and `ledger.year_closes`, so there are eight new tables. Transfers between own
+Step 2 uses `ledger.outside_gains` and `ledger.year_closes`, so there are eight new tables. Transfers between own
 accounts are read from CDSL in every run and need no table.
 
 `investment_transactions` comes first, in a pull request of its own, because it is useful without the rest. Its view
@@ -134,11 +134,11 @@ Five choices keep this safe:
 
 - **One fact is counted once.** Typed transactions never become ledger entries. They give a cost, date or amount to an
   entry that exists. One without an entry since 1 April 2025, or an entry without one, is a finding.
-
 - **`asset_entries` does not change.** Its keys and dates stay, so confirmed links stay valid.
 - **The job never writes to a table of a person.** Typed costs cannot be overwritten, and no deployment order matters.
 - **A calculation is added, never changed.** The job cannot delete, and a late statement can change older sales. So it
-  saves a complete new calculation, and only when the result is different. Older ones show what was known before.
+  saves a complete new calculation, and only when the result is different. Older ones show what was known before,
+  with the proof of each fact at that time.
 - **A cost is stored exactly.** The last sale of a lot takes the rest of its cost, so the parts always add up.
 
 ### Where each fact comes from

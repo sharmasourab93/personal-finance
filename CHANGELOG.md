@@ -8,6 +8,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Tables for gains
+
+- Migration `0064` adds the tables for the cost and gain of each sale, the accounts that hold units, the totals of
+  official reports and the closed years. The job can only add to its own three tables. Nothing fills them yet.
+
 ### Official fund prices
 
 - Migration `0063` adds `source.fund_prices`. `python -m ledger.load_prices` fills it from the price history of AMFI,

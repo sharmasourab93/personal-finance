@@ -333,7 +333,8 @@ See the [contributing guide](../CONTRIBUTING.md#change-the-database-schema).
 
 ## Ledger tables
 
-Migrations `ledger/0030` to `0050` create the tables, and `0052` adds the log of the job. Nothing fills `transactions` yet. The
+Migrations `ledger/0030` to `0050` create the tables, `0052` adds the log of the job, and `0064` the tables for
+[gains](proposals/investment-gains.md). Nothing fills `transactions` yet. The
 [ledger plan](proposals/ledger.md#fields) lists every field.
 
 | Table or view | Holds |
@@ -347,6 +348,9 @@ Migrations `ledger/0030` to `0050` create the tables, and `0052` adds the log of
 | `accounts` | Own bank accounts and cards, with an opening balance |
 | `assets`, `asset_entries` | What is owned, and each time that it goes up or down. A person adds the assets, and the job adds the entries. |
 | `dues` | Each person or loan that owes money or is owed money |
+| `holding_accounts` | Demat accounts and folios, added by a person |
+| `gain_calculations`, `entry_details`, `gain_lots` | Each calculation of the gains, with the proof of each purchase and sale, and which purchase each sale used. Nothing fills them yet. |
+| `outside_gains`, `year_closes` | Totals of official reports, and the years that a person approved |
 | `links` | Which payment belongs to which card bill, transfer, asset or due |
 | `v_bank_balances` | The last printed balance of each bank and card. It reads only `source`. |
 | `v_checks` | What must always be true. `NOT CHECKED` means that nothing could be compared. |

@@ -4,6 +4,7 @@ Like postgres_identity.py, it uses only a new private cluster. The job logs in
 as ledger_writer, so its permissions are tested too.
 """
 
+import json
 import logging
 import re
 import sys
@@ -1473,6 +1474,144 @@ class LedgerJobTests(unittest.TestCase):
                     self.assertEqual(
                         AssetStore(self.database).source(name), []
                     )
+
+    def test_gain_tables(self):
+        """The job adds a calculation, and cannot change one or a person's row."""
+        self.run_job()
+        asset = self.asset("Example fund", "Mid cap", "INF000000001")
+        bought, sold = (
+            self.one(
+                """INSERT INTO ledger.asset_entries
+                       (asset_id, entry_date, kind, units, paid_from)
+                   VALUES (%s, %s, %s, %s, 'payment') RETURNING entry_id""",
+                *values,
+            )[0]
+            for values in (
+                (asset, "2025-06-02", "buy", 100),
+                (asset, "2026-04-02", "sell", -120),
+            )
+        )
+        account = """INSERT INTO ledger.holding_accounts
+                         (name, kind, identifiers) VALUES (%s, 'demat', %s)"""
+        self.admin.execute(account, ("A", ["1", "2"]))
+        with self.assertRaisesRegex(Exception, "Another holding account"):
+            self.admin.execute(account, ("B", ["2"]))
+
+        def job(sql, **values):
+            return self.database.change(sql, **values)
+
+        job("""INSERT INTO ledger.gain_calculations
+                   (run_id, result_hash, code_version)
+               SELECT run_id, repeat('a', 64), 'test' FROM ledger.runs""")
+        job(
+            """INSERT INTO ledger.entry_details
+                   (calculation_id, entry_id, holding_account_id, trade_date,
+                    money, money_proof)
+               SELECT calculation_id, entry_id, holding_account_id, entry_date,
+                      1000, 'bank'
+               FROM ledger.gain_calculations, ledger.holding_accounts,
+                    ledger.asset_entries
+               WHERE asset_id = CAST(:asset AS integer)""",
+            asset=asset,
+        )
+        lot = """INSERT INTO ledger.gain_lots
+                     (calculation_id, lot_no, asset_id, bought_entry_id,
+                      bought_table, bought_key, bought_on, units, cost,
+                      sold_entry_id, sold_on, received)
+                 SELECT calculation_id, r.*
+                 FROM ledger.gain_calculations,
+                      jsonb_to_record(CAST(:item AS jsonb)) AS r(
+                          lot_no integer, asset_id integer,
+                          bought_entry_id bigint, bought_table text,
+                          bought_key text, bought_on date, units numeric,
+                          cost numeric, sold_entry_id bigint, sold_on date,
+                          received numeric)"""
+        first = {
+            "lot_no": 1,
+            "asset_id": asset,
+            "bought_entry_id": bought,
+            "bought_on": "2025-06-02",
+            "units": "100",
+            "cost": "1000.001",
+            "sold_entry_id": sold,
+            "sold_on": "2026-03-31",
+            "received": "1300",
+        }
+        typed = {
+            "bought_entry_id": None,
+            "bought_table": "investment_transactions",
+            "bought_key": "7",
+        }
+        held = {"sold_entry_id": None, "sold_on": None, "received": None}
+        for item in (
+            first,
+            # Bought before the ledger starts, on an unknown day.
+            first | typed | {"lot_no": 2, "units": "20", "bought_on": None},
+            # Without a cost there is no gain.
+            first | {"lot_no": 3, "cost": None},
+            first | held | {"lot_no": 4},
+        ):
+            job(lot, item=json.dumps(item))
+        self.assertEqual(
+            self.admin.execute(
+                "SELECT gain FROM ledger.gain_lots ORDER BY lot_no"
+            ).fetchall(),
+            [(Decimal("299.999"),), (Decimal("299.999"),), (None,), (None,)],
+        )
+        for wrong in (
+            {"bought_entry_id": None},
+            {"bought_key": "7"},
+            {"sold_on": None},
+            {"sold_on": "2025-06-01"},
+            {"sold_entry_id": None, "sold_on": None},
+            {"units": "0"},
+            # No details of this entry are in the calculation.
+            {"sold_entry_id": 999},
+        ):
+            with (
+                self.subTest(wrong),
+                self.assertRaisesRegex(ClientError, "SQLState: 23"),
+            ):
+                job(lot, item=json.dumps(first | {"lot_no": 9} | wrong))
+        for sql in (
+            "UPDATE ledger.gain_lots SET cost = 1",
+            "UPDATE ledger.gain_calculations SET code_version = 'x'",
+            "DELETE FROM ledger.entry_details",
+            "INSERT INTO ledger.holding_accounts (name, kind)"
+            " VALUES ('x', 'demat')",
+            "INSERT INTO ledger.year_closes (financial_year, calculation_id)"
+            " VALUES ('FY2025-26', 1)",
+            "INSERT INTO source.fund_prices VALUES ('x')",
+            "UPDATE source.investment_transactions SET amount = 1",
+        ):
+            with (
+                self.subTest(sql),
+                self.assertRaisesRegex(ClientError, "42501"),
+            ):
+                job(sql)
+        for table in (
+            "source.fund_prices",
+            "source.investment_transactions",
+            "ledger.holding_accounts",
+            "ledger.outside_gains",
+            "ledger.year_closes",
+        ):
+            self.database.rows(f"SELECT 1 AS n FROM {table}")
+        report = """INSERT INTO ledger.outside_gains
+                        (financial_year, report, gain, difference_reason, note)
+                    VALUES (%s, 'broker', 1, %s, %s)"""
+        self.admin.execute(report, ("FY2025-26", "rounding", None))
+        for values in (
+            # The same total again, and a wrong report without a proof.
+            ("FY2025-26", None, None),
+            ("FY2026-27", "report_wrong", None),
+            ("2026-27", None, None),
+        ):
+            with (
+                self.subTest(values),
+                self.assertRaisesRegex(Exception, "violates"),
+            ):
+                self.admin.execute(report, values)
 
     def test_fund_prices(self):
         """Find the days that are needed, add prices, and never change one."""
