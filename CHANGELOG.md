@@ -8,6 +8,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Design for investment gains
+
+- A [proposal](docs/proposals/investment-gains.md) describes how the cost, gain and fees of each sale will be calculated
+  and proven, and how a financial year is closed. Its base is the purchases and sales that are kept by hand.
+
 ### Folders for Vested and Zerodha emails
 
 - The emails of Zerodha and of Vested can have their own S3 folders, `statements/investments/zerodha` and
