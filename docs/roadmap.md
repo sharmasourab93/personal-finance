@@ -31,7 +31,8 @@ The [changelog](../CHANGELOG.md) has the details.
   FY2025-26.
 
 **Make changes safer**
-- Send a message when an alarm turns red. Today a person must look at the [dashboard](monitoring.md).
+- Send an email when an alarm turns red, through an [SNS topic for alarms](architecture.md#111-messages-through-sns). Today a
+  person must look at the [dashboard](monitoring.md).
 - Let BookKeeper and the ledger use logins with fewer rights. Both logins exist.
 - Compare the two remaining ICICI card layouts with their printed totals, and check the closing balance.
 - Check the transaction dates of HDFC and ICICI cards against the statement period.

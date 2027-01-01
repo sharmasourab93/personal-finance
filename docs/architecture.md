@@ -27,9 +27,11 @@ then works out what every payment means. It is built for one user, light use and
 9. [Events and schedules](#9-events-and-schedules)
    - [9.1 Discovery schedules](#91-discovery-schedules)
 10. [Failure and recovery](#10-failure-and-recovery)
-11. [Deployment](#11-deployment)
-12. [Trade-offs](#12-trade-offs)
-13. [Known limitations](#13-known-limitations)
+11. [Monitoring and observability](#11-monitoring-and-observability)
+   - [11.1 Messages through SNS](#111-messages-through-sns)
+12. [Deployment](#12-deployment)
+13. [Trade-offs](#13-trade-offs)
+14. [Known limitations](#14-known-limitations)
 
 ## 1. The system in one picture
 
@@ -83,7 +85,7 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 | F3 | Read bank account and credit card statements of popular Indian banks | Live |
 | F4 | Read investment, pension and salary documents | Live |
 | F5 | Read transaction alerts, and join each one to its statement row when the statement arrives | Live |
-| F6 | Check what was read against the figures printed on the document | Live, with [some gaps](#13-known-limitations) |
+| F6 | Check what was read against the figures printed on the document | Live, with [some gaps](#14-known-limitations) |
 | F7 | Save each document and its rows once. Detect copies, and hold conflicting versions for review. | Live |
 | F8 | Build a ledger that says what each payment means, and counts nothing twice | Live. Its monthly schedule is not on yet. |
 | F9 | Calculate the cost and gain of each sale | Live, as a command that a person starts |
@@ -108,7 +110,8 @@ the flow stays the same. A layout without a reader is rejected, never guessed.
 | N6 | **Privacy:** keep financial data out of logs | Fixed reason codes and counts instead of content |
 | N7 | **Traceability:** link every result to its evidence | A ledger row points to its source row, and a source row to its statement, page and S3 file version |
 | N8 | **Explainability:** show who decided what | Each category stores who chose it and why, and every change is kept |
-| N9 | **Cost:** stay low when idle | Lambda, and a database that pauses |
+| N9 | **Observability:** show what failed, where and why | Structured logs, metrics, alarms and a dashboard. See [monitoring](#11-monitoring-and-observability). |
+| N10 | **Cost:** stay low when idle | Lambda, and a database that pauses |
 
 ### 2.3 Out of scope
 
@@ -187,13 +190,13 @@ The [data model](data-model.md) describes the tables of each schema, and how the
 | | DynamoDB and its Streams | Which emails were seen and how far each label was scanned. A new email starts its extraction. |
 | **Files** | S3, with versions | Keeps the unlocked documents, so that one can be read again without Gmail |
 | **Messages** | SQS | Retries one email or document at a time, and keeps what failed |
-| | SNS | Passes new files from S3 to the queue of BookKeeper |
+| | SNS | Passes new files from S3 to the queue of BookKeeper. **Planned:** a second topic that emails when an alarm turns red. |
 | | EventBridge | The schedules, and events that a person sends |
 | **Email** | Gmail API | Reads messages, with read-only access |
 | **PDFs** | pypdf, pdfplumber | pypdf unlocks a file, and pdfplumber reads its text and tables |
 | **Secrets** | SSM Parameter Store, Secrets Manager | Gmail credentials and PDF passwords, and the login of the database |
 | **Network** | VPC, one NAT instance, gateway endpoints | Keeps the Lambdas and the database private |
-| **Monitoring** | CloudWatch | Logs, alarms and the dashboard |
+| **Monitoring** | CloudWatch | Logs, metrics, alarms and the dashboard |
 | **Deployment** | CloudFormation, GitHub Actions | Defines the infrastructure, tests each change and deploys it |
 | **Quality** | pytest, PostgreSQL 16, pglast, Black, isort | Tests, checks of migrations, and formatting |
 
@@ -373,9 +376,8 @@ All schedules are in [one file](../infra/params/email-discovery-schedules.json),
 | A ledger stage fails | It is tried up to three times if the cause can go away by itself. Then the run stops, and the next start continues it. | `ledger.runs`, with a reason |
 | One ledger record cannot be used | The others continue. Each run tries it again. | `ledger.open_records` |
 
-**Every final failure turns an alarm red** and shows its reason on the dashboard. The alarms send no messages yet. Dead-letter
-queues keep messages for 14 days, and a person returns them to the queue after the cause is fixed. See
-[monitoring](monitoring.md).
+Dead-letter queues keep messages for 14 days, and a person returns them to the queue after the cause is fixed. Every final
+failure also turns an [alarm](#11-monitoring-and-observability) red.
 
 **Timeouts depend on each other.** A claim must outlast its worker, and a message must stay hidden for longer than one
 attempt can take.
@@ -386,7 +388,50 @@ attempt can take.
 | BookKeeper | 2 minutes: one for Aurora and one for the document | 125 seconds | 2.5 minutes |
 | Ledger job | 15 minutes | 20 minutes | No queue |
 
-## 11. Deployment
+## 11. Monitoring and observability
+
+Most work runs without anyone watching, and some of it only once a month. So the system must show by itself what failed, where
+and why.
+
+```mermaid
+flowchart LR
+    lambdas["Email Reader, BookKeeper<br/>and ledger"] -->|"one line for each failure,<br/>with its reason"| logs["CloudWatch<br/>logs"]
+    services["Lambda, SQS<br/>and schedules"] -->|"errors, waiting work,<br/>lost starts"| metrics["CloudWatch<br/>metrics"]
+    logs --> alarms["Ten alarms"]
+    metrics --> alarms
+    logs --> dashboard["Dashboard"]
+    metrics --> dashboard
+    alarms --> dashboard
+    alarms -.->|"planned"| topic["SNS:<br/>alarm topic"] -.-> mail["Email to the<br/>maintainer"]
+```
+
+| Question | Where the answer is |
+|---|---|
+| **Did a module fail?** | One failure alarm for each of the three Lambdas. Another one shows that a ledger run stopped. |
+| **What failed, and why?** | The dashboard lists each item with a fixed reason and its attempt. |
+| **Is work stuck or given up?** | Alarms on the age of waiting messages, and on the three dead-letter queues |
+| **Did a schedule not start?** | An alarm for a start that AWS gave up on. The dashboard also shows the last finished work of each module. |
+| **How long do runs take?** | Metrics of each Lambda. The ledger also sends the time and the counts of each stage. |
+| **Is the data itself right?** | Not in CloudWatch. The checks are views in the database: the `quality` schema and `ledger.v_checks`. |
+
+- **An alarm means that retries are over.** An email or a document turns it red at the third attempt, so a problem that fixes
+  itself stays quiet.
+- **Logs hold no financial data.** They name a reason, a count, and the file name or message ID that a person needs to find the
+  item.
+- **The code knows nothing about alarms.** It only writes log lines and metrics. The alarms are in
+  [monitoring.yml](../infra/cfn/monitoring.yml), and tests check that their names match the code.
+
+### 11.1 Messages through SNS
+
+**Planned, not built.** Today an alarm only changes colour, so a person must open the dashboard.
+
+SNS then gets a second role. A new topic receives the alarms and sends an email to the maintainer. It is separate from the topic
+that carries new files, so that an alarm never reaches BookKeeper. The email names the alarm, and so the module that failed. The
+item and its reason stay on the dashboard, which keeps file names out of emails.
+
+The [monitoring guide](monitoring.md) explains each alarm, each reason and what to do.
+
+## 12. Deployment
 
 Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub Actions](../.github/workflows), in this order:
 
@@ -403,7 +448,7 @@ failure, and rejects statements that would delete stored data.
 The [test workflow](../.github/workflows/personal-finance-unittests.yml) deploys nothing. It runs the affected tests on each
 pull request, and all of them after a merge to `dev`.
 
-## 12. Trade-offs
+## 13. Trade-offs
 
 The reasoning is in the [decision records](adr/README.md).
 
@@ -419,9 +464,12 @@ The reasoning is in the [decision records](adr/README.md).
 | [Gains started by a person](adr/0008-gains-by-hand.md) | Simple, and a person sees the result before it is saved | Gains are not up to date by themselves |
 | One NAT instance | Cheaper than a managed NAT gateway | A single point of failure |
 
-## 13. Known limitations
+## 14. Known limitations
 
-- **Alarms send no messages.** A person must open the [dashboard](monitoring.md). Work that never started is not detected.
+- **Alarms send no messages yet.** A person must open the [dashboard](monitoring.md), until the
+  [alarm topic](#111-messages-through-sns) is built. Apart from a start that AWS gave up on, no alarm shows that monthly work
+  did not run.
+- **The Email Reader has no time limit for its logs.** Those of BookKeeper are kept for 14 days and those of the ledger for 90.
 - **Some reader checks are missing.** A few credit card layouts are not compared with their printed totals, and
   some card readers accept dates outside the statement period. The [roadmap](roadmap.md#next) names them.
 - **Tests do not use Aurora.** The statement writer and the ledger job are tested on PostgreSQL 16. Aurora runs version 17,
