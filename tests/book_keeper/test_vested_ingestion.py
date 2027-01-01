@@ -16,12 +16,14 @@ from book_keeper.database_writer.aurora_writer import (
 from book_keeper.database_writer.serialization import result_fingerprint
 from book_keeper.ingestion_models import StatementRevision
 from book_keeper.investments.coin import CoinReader
+from book_keeper.notification_readers.models import UnsupportedNotificationPath
 from book_keeper.statement_readers.exceptions import StatementValidationError
 from email_reader.core.errors import (
     EmailReaderError,
     NotificationExcludedError,
 )
 from email_reader.file_processor.vested import export_event
+from tests.book_keeper import test_coin_ingestion as coin
 from tests.book_keeper import vested_samples as samples
 from tests.book_keeper.fake_database import FakeDatabase
 
@@ -253,3 +255,66 @@ def test_fingerprint_covers_every_field_and_no_other_family():
             result_fingerprint(broken)
     (grouped,) = result.to_grouped_dict()["vested_email_v1"]
     assert grouped["record_type"] == "us_transaction"
+
+
+OWN_FOLDER = replace(
+    REVISION, key=f"statements/investments/Vested/2026/Aug/{KEY}.json"
+)
+
+
+def test_an_email_in_the_vested_folder_is_saved_once():
+    keeper, database = service(envelope(samples.order()))
+    assert keeper.coin_reader.accepts(OWN_FOLDER)
+    assert keeper.process_coin(OWN_FOLDER)
+    # The same email in the older folder is the same document.
+    assert not keeper.process_coin(REVISION)
+    assert len(database.investments) == 1
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        f"statements/investments/Vested/{KEY}.json",
+        f"statements/investments/Vested/investments/2026/Aug/{KEY}.json",
+        f"statements/Vested/2026/Aug/{KEY}.json",
+        f"statements/investments/vested/2026/Aug/{KEY}.json",
+        f"statements/investments/Vested2/2026/Aug/{KEY}.json",
+        f"statements/investments/zerodha/{KEY}.json",
+        f"statements/investments/zerodha/unsupported/2026/Aug/{KEY}.json",
+        f"statements/investments/nps/2026/Aug/{KEY}.json",
+    ],
+)
+def test_other_paths_near_the_broker_folders_are_refused(key):
+    keeper, database = service(envelope(samples.order()))
+    with pytest.raises(UnsupportedNotificationPath):
+        keeper.process_coin(replace(REVISION, key=key))
+    assert not database.statements
+
+
+ZERODHA = "statements/investments/zerodha/"
+
+
+def test_a_coin_email_in_the_zerodha_folder_is_saved_once():
+    keeper, database, _ = coin.service(coin.envelope())
+    month = coin.REV.key.removeprefix(coin.PREFIX)
+    own_folder = replace(coin.REV, key=ZERODHA + month)
+    assert keeper.coin_reader.accepts(own_folder)
+    assert keeper.process_coin(own_folder)
+    saved = len(database.orders)
+    assert saved and not keeper.process_coin(coin.REV)
+    assert len(database.orders) == saved
+
+
+@pytest.mark.parametrize(
+    ("data", "revision", "folder"),
+    [
+        (coin.envelope(), coin.REV, "statements/investments/Vested/"),
+        (envelope(samples.order()), REVISION, ZERODHA),
+    ],
+)
+def test_a_broker_folder_holds_no_other_emails(data, revision, folder):
+    keeper, database = service(data)
+    month = revision.key.removeprefix(PREFIX)
+    with pytest.raises(StatementValidationError):
+        keeper.process_coin(replace(revision, key=folder + month))
+    assert not database.orders and not database.investments

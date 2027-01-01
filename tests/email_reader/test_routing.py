@@ -360,3 +360,26 @@ def test_json_key_uses_processing_month_and_checks_the_utf8_byte_boundary():
 
     with pytest.raises(EmailReaderError, match="invalid_statement_s3_prefix"):
         email_json_destination("bucket", prefix + "x", identity, when)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "root",
+        "root/Vested",
+        "root/statements/investments/vested",
+        "root/statements/other",
+        "root/statements/Vested",
+        "root/statements/investements/Vested",
+        "root/statements/investments/Vested/more",
+        "root/statements/investments",
+        "root/statements/investments/nps",
+    ],
+)
+def test_investment_emails_need_a_folder_that_book_keeper_reads(prefix):
+    when = datetime(2026, 8, 12, tzinfo=timezone.utc)
+    identity = {"connection_id": "account", "message_id": "synthetic"}
+    with pytest.raises(EmailReaderError, match="invalid_statement_s3_prefix"):
+        email_json_destination(
+            "bucket", prefix, identity, when, investment=True
+        )

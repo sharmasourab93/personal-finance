@@ -664,8 +664,18 @@ def test_opted_in_pdf_selection(ports, extraction, monkeypatch, caplog):
     assert "other.pdf" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("path", "folder"),
+    [
+        ("root/statements", "root/statements/investments/2026/Jan"),
+        (
+            "root/statements/investments/zerodha",
+            "root/statements/investments/zerodha/2026/Jan",
+        ),
+    ],
+)
 def test_coin_reservation_and_masked_logging(
-    ports, extraction, monkeypatch, caplog
+    ports, extraction, monkeypatch, caplog, path, folder
 ):
     from dataclasses import replace
 
@@ -680,9 +690,7 @@ def test_coin_reservation_and_masked_logging(
         received_at_utc="2025-12-31T23:45:00Z",
         received_at_local="2026-01-01T05:15:00+05:30",
     )
-    ports.settings.get_settings.return_value = StatementSettings(
-        None, "root/statements"
-    )
+    ports.settings.get_settings.return_value = StatementSettings(None, path)
     html = "<p>private-value</p><h1>Allotment success</h1><table><tr><th>Fund</th><th>Amount</th></tr><tr><td>A<br>B</td><td></td></tr></table>"
     content = EmailContent(
         "test" + chr(64) + "qmailer.zerodha.net",
@@ -697,7 +705,7 @@ def test_coin_reservation_and_masked_logging(
     result = extraction.run(**_IDENTITY)
     assert result.status == "COMPLETED"
     exported, target = ports.storage.put_metadata.call_args.args
-    assert target["key"].startswith("root/statements/investments/2026/Jan/")
+    assert target["key"].rsplit("/", 1)[0] == folder
     assert exported["rows"] == [["A\nB", ""]]
     assert "private-value" not in str(exported) + caplog.text
     old = ports.repository.reserve_mail_export.call_args.args[1]
@@ -717,15 +725,26 @@ def test_coin_reservation_and_masked_logging(
 
 
 @pytest.mark.parametrize(
-    ("received", "status"),
+    ("received", "status", "path", "folder"),
     [
-        ("2026-08-12T16:10:30", "COMPLETED"),
+        (
+            "2026-08-12T16:10:30",
+            "COMPLETED",
+            "root/statements",
+            "root/statements/investments/2026/Aug",
+        ),
+        (
+            "2026-08-12T16:10:30",
+            "COMPLETED",
+            "root/statements/investments/Vested",
+            "root/statements/investments/Vested/2026/Aug",
+        ),
         # The older rows are typed by hand.
-        ("2025-03-05T16:10:30", "EXCLUDED"),
+        ("2025-03-05T16:10:30", "EXCLUDED", "root/statements", None),
     ],
 )
-def test_vested_email_uses_the_investments_path(
-    ports, extraction, monkeypatch, caplog, received, status
+def test_vested_email_uses_its_configured_folder(
+    ports, extraction, monkeypatch, caplog, received, status, path, folder
 ):
     from dataclasses import replace
     from datetime import datetime, timedelta
@@ -742,9 +761,7 @@ def test_vested_email_uses_the_investments_path(
         received_at_utc=received + "Z",
         received_at_local=local.isoformat() + "+05:30",
     )
-    ports.settings.get_settings.return_value = StatementSettings(
-        None, "root/statements"
-    )
+    ports.settings.get_settings.return_value = StatementSettings(None, path)
 
     def run(content):
         ports.reader.read_message.return_value = EmailMessage(
@@ -758,7 +775,7 @@ def test_vested_email_uses_the_investments_path(
         ports.storage.put_metadata.assert_not_called()
         return
     exported, target = ports.storage.put_metadata.call_args.args
-    assert target["key"].startswith("root/statements/investments/2026/Aug/")
+    assert target["key"].rsplit("/", 1)[0] == folder
     assert exported["schema_version"] == "vested-v1"
     assert "Person" not in str(exported)
     assert "SMPL" not in caplog.text
