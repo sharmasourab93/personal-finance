@@ -35,6 +35,24 @@ def read_us_account(rows: Iterable[Row]) -> Found:
     """A purchase takes cash and adds units, so one row has two entries."""
     rows = list(rows)
     found = Found()
+    entries = us_entries(rows, found)
+    found.entries = from_the_start(entries, found.problems)
+    old = {
+        (_US, row["source_key"])
+        for row in rows
+        if day(row["transaction_date"]) < FIRST_DAY
+    }
+    found.problems = {
+        source: reason
+        for source, reason in found.problems.items()
+        if source not in old
+    }
+    return found
+
+
+def us_entries(rows: Iterable[Row], found: Found) -> list[Entry]:
+    """Every entry, also from before the ledger starts."""
+    rows = list(rows)
     symbols = _symbols(rows)
     entries = []
     for row in rows:
@@ -91,18 +109,7 @@ def read_us_account(rows: Iterable[Row]) -> Found:
         )
         if from_bank and not rupees:
             found.problems[source] = "payment_missing"
-    found.entries = from_the_start(entries, found.problems)
-    old = {
-        (_US, row["source_key"])
-        for row in rows
-        if day(row["transaction_date"]) < FIRST_DAY
-    }
-    found.problems = {
-        source: reason
-        for source, reason in found.problems.items()
-        if source not in old
-    }
-    return found
+    return entries
 
 
 def read_share_plan(rows: Iterable[Row]) -> Found:

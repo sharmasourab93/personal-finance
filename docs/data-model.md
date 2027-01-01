@@ -239,8 +239,7 @@ the row keeps the typed cells and the reason. The table refuses a row whose unit
 not give its amount. An `opening` is what was held before the first known purchase.
 `v_investment_returns` compares what was paid with what came back. It gives a gain and a return only
 when everything is sold, and takes demergers from `holding_changes`. Bonds and the US account stay in
-their own tables. Until the gains of the [ledger](proposals/ledger.md) are built, nothing else reads
-this table.
+their own tables. [The calculation of gains](#gains) reads it too.
 
 Migration 0063 adds `fund_prices`, the official price of a fund for each day. A person starts the
 loader, which reads the files of AMFI for every fund in the ledger and in `investment_transactions`,
@@ -255,6 +254,21 @@ python -m ledger.load_prices --save
 It reads only what is missing, and saves all funds or none. It stops when a file has another format,
 when a fund has no price for more than ten days, or when a stored price is different. A fund of a new
 fund house needs its AMFI number in `ledger/prices/amfi.py`.
+
+## Gains
+
+A person starts the calculation of the cost and gain of each sale, after a ledger run. From
+`personal_finance/`, with AWS credentials and `AURORA_CONNECTION`:
+
+```shell
+python -m ledger.calculate_gains         # shows the result and saves nothing
+python -m ledger.calculate_gains --save
+```
+
+It needs the accounts in `ledger.holding_accounts`. The name is the same as in
+`investment_transactions`. The identifiers are the account numbers that CDSL prints, `broker:zerodha` for
+the account of the broker, and `us` for the US account. The screen shows private totals, so never run it
+where the output is kept. The [design](proposals/investment-gains.md) explains the rules and each reason.
 
 ## Source checks
 
@@ -349,7 +363,7 @@ Migrations `ledger/0030` to `0050` create the tables, `0052` adds the log of the
 | `assets`, `asset_entries` | What is owned, and each time that it goes up or down. A person adds the assets, and the job adds the entries. |
 | `dues` | Each person or loan that owes money or is owed money |
 | `holding_accounts` | Demat accounts and folios, added by a person |
-| `gain_calculations`, `entry_details`, `gain_lots` | Each calculation of the gains, with the proof of each purchase and sale, and which purchase each sale used. Nothing fills them yet. |
+| `gain_calculations`, `entry_details`, `gain_lots` | Each calculation of the gains, with the proof of each purchase and sale, and which purchase each sale used. [A person starts it](#gains). |
 | `outside_gains`, `year_closes` | Totals of official reports, and the years that a person approved |
 | `links` | Which payment belongs to which card bill, transfer, asset or due |
 | `v_bank_balances` | The last printed balance of each bank and card. It reads only `source`. |

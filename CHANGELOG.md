@@ -8,6 +8,13 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Calculation of gains
+
+- `python -m ledger.calculate_gains` calculates the cost and gain of each sale of funds, shares, bonds and US shares.
+  The units that were bought first in an account are sold first. It compares the units and the cost that are left with
+  CDSL, and gives a reason when something is not proven. It saves nothing without `--save`, and nothing when the result
+  has not changed.
+
 ### Tables for gains
 
 - Migration `0064` adds the tables for the cost and gain of each sale, the accounts that hold units, the totals of

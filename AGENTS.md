@@ -14,7 +14,8 @@ and documentation disagree, trust the code and report the mismatch.
   addresses, credentials, AWS account IDs, resource IDs and endpoints.
 - **Do not deploy or call AWS or Gmail without explicit approval.** This
   includes dispatching workflows and running `deploy.py`,
-  `book_keeper.recover`, `book_keeper.reconcile`, `ledger.load_prices` or `aurora-tunnel.py`.
+  `book_keeper.recover`, `book_keeper.reconcile`, `ledger.load_prices`,
+  `ledger.calculate_gains` or `aurora-tunnel.py`.
 - **Do not commit, push or merge unless asked.** A push to `dev`, `qa` or
   `main` that changes `personal_finance/data-auto-deploy/sql/**/*.sql` runs
   migrations on a live database. A pull request to `dev` that changes
@@ -132,6 +133,8 @@ everything on merges to `dev` and manual runs.
 - Keep `LEDGER_RUN` off in `infra/params/email-discovery-schedules.json` until a person has checked two months.
 - Keep the Lambda timeout below the 20 minutes in `storage/run_log.py`.
 - A person starts `ledger.load_prices`. It must never change a stored price or save an incomplete download.
+- A person starts `ledger.calculate_gains`. An unknown cost has no gain, and is never zero. Change `VERSION` in
+  `storage/gains.py` when the method changes. Old calculations are kept.
 - Log with `log_event` from `ledger/logs.py`: counts, fixed codes and durations only.
 - The ledger ZIP holds only `ledger/`, so never import `book_keeper` there. Its Aurora client,
   `storage/aurora.py`, began as a copy of the one in BookKeeper. Check both when you fix a bug in one.
