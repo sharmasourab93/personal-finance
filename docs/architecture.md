@@ -446,6 +446,8 @@ Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub 
 4. EventBridge, which needs the Email Reader and the ledger
 5. Monitoring
 
+[One workflow](../.github/workflows/deploy-lambda.yml) deploys the Lambdas: one of them, or all.
+
 A person starts each of these workflows. **Only SQL deploys by itself:** merging a changed migration into `dev` applies it. The
 [migration runner](../personal_finance/data-auto-deploy/deploy.py) records checksums, takes a lock, stops at the first
 failure, and rejects statements that would delete stored data.
