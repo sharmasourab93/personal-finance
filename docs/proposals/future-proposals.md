@@ -16,17 +16,18 @@ Never add amounts, names, personal goals, account references or holdings here. T
 | # | Work | Why then |
 |---|---|---|
 | 1 | Money page | Needs only the ledger, and is useful every month |
-| 2 | Taxation for FY2025-26 | Follows the gains, and must be ready before the next return |
-| 3 | Plans, then prices and net worth | Needs targets and prices that are not stored yet |
-| 4 | AI audit that only reads | Needs a few monthly quality reports to compare |
-| 5 | Forecasts, and corrections suggested by the AI audit | Only when the earlier parts are trusted |
+| 2 | Ask your data | Uses the same views as the Money page |
+| 3 | Taxation for FY2025-26 | Follows the gains, and must be ready before the next return |
+| 4 | Plans, then prices and net worth | Needs targets and prices that are not stored yet |
+| 5 | AI audit that only reads | Needs a few monthly quality reports to compare |
+| 6 | Forecasts, and corrections suggested by the AI audit | Only when the earlier parts are trusted |
 
 ## Shared rules
 
 1. **Views calculate, pages show.** Two places can never show different totals.
 2. **Missing is never zero.** Each figure shows if it is confirmed, from alerts only, or missing.
 3. **Private data stays private.** Pages need a sign-in. Logs, tests, emails and AI prompts never contain amounts, names
-   or payment texts.
+   or payment texts. The only exception is [Ask your data](#ask-your-data), which cannot answer without them.
 4. **A person decides.** Every change to the ledger keeps its history in `ledger.decisions`.
 
 ## 1. Analytics
@@ -91,6 +92,50 @@ One page for one month, with a switch for the financial year.
 
 Step 4 is apart, because it is the first time that a page writes to the ledger.
 
+### Ask your data
+
+The owner asks a question in plain words, such as "When did I last buy this fund, and how much?". An agent looks it up
+and shows the proof. It uses the views of the Money page, so both always give the same number.
+
+**The largest risk is a wrong answer that sounds certain.** A query can run without an error and still use a wrong
+method, such as an average cost where the first purchase counts. So the agent looks up a tested number when there is one.
+
+| Question | Can it be answered? |
+|---|---|
+| Last purchase, its amount, and the average price paid | Yes, from `analytics.v_investment_transactions` |
+| Income, spending and investments of a month | Yes, from 1 April 2025, where the ledger starts |
+| The gain of a sale | Yes, after the [calculation of gains](investment-gains.md) was saved for it |
+| Money that is owed | Yes, if it was recorded |
+| Spending before April 2025 | Partly. Some rows are stored, but they have no category. |
+| The value today, or the progress of a goal | Not before [plans](#plans) and [prices](#prices-and-net-worth) exist |
+| What a tax document says | Not before [taxation](#2-taxation) reads it |
+
+#### Rules
+
+1. **It only reads.** It has a database login of its own, which can read approved views and nothing else. It can suggest
+   a correction, but a person makes it.
+2. **Tested answers come first.** Common questions have a fixed query. For any other question it may write its own, and
+   then it says so and shows the query.
+3. **Each answer has its proof:** the view or document, the last date that is covered, and what is missing. "I do not
+   know" is a correct answer.
+4. **Text in the data is never an instruction.** A payment note or an email cannot tell the agent what to do.
+5. **It sends as little as possible.** What it reads goes to the AI provider. It reads only the rows that a question
+   needs, and never account numbers, identity numbers, passwords or documents. Private categories stay hidden until the
+   owner asks for them by name.
+
+It also gets a short guide to the data. For example, a transfer is not spending, and dollars are not added to rupees.
+
+#### Steps
+
+| # | Work | Passed when |
+|---|---|---|
+| 1 | About 30 questions with answers that a person has checked. The real ones stay outside this repository. | Each answer names its source |
+| 2 | Fixed queries for the common questions, the guide, and the login that only reads | Each query gives the checked answer, and the login cannot write |
+| 3 | The agent, tried by the owner | All questions are right, and a question without data gets "I do not know" |
+| 4 | A question box on the Money page | It uses the same sign-in |
+
+The questions of step 1 run again after each change of the views, the guide or the model.
+
 ### Plans
 
 Targets and assumptions are in cells of the spreadsheet today. They move to a table that keeps old values, with the day
@@ -130,7 +175,6 @@ Ideas for later, in no fixed order:
 - **What if:** a higher investment each month, a large purchase, or a change of income.
 - **A short monthly summary** in plain words, made from the views.
 - **Year in review,** next to the yearly figures of [taxation](#2-taxation).
-- **Questions in plain words,** answered only from the views.
 
 ## 2. Taxation
 
@@ -306,6 +350,7 @@ Hand-entered sources need the time when they were loaded before step 1. Most of 
 | Analytics | Which categories start as private? | A person chooses, outside this repository |
 | Analytics | Which source gives the other prices? | One official source for each kind, decided before prices and net worth |
 | Analytics | How long does the spreadsheet stay? | Until two complete months agree with the Money page |
+| Ask your data | Which AI provider may see amounts and payment texts? | The owner decides before step 3, after reading how long it keeps them and if it trains on them |
 | Taxation | In which form does the adviser get it? | One document for the year, made from the views, with the list of proofs |
 | Taxation | Which year comes first? | FY2025-26, because its reports are complete |
 | Taxation | Is the filed return stored? | Only its totals, later, to show what was declared |
