@@ -17,7 +17,7 @@ by merged pull request, newest first. Dates are merge dates.
   the calculation of gains.
 - The architecture page has a section on monitoring and observability, with the plan for emails through SNS.
 - Each module under `personal_finance/` has a README that introduces it.
-- Two finished reports moved to `docs/history/`.
+- Two finished reports of Phase 2B were removed.
 
 ### Calculation of gains
 

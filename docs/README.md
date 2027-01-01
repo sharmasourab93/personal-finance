@@ -10,7 +10,6 @@ Start with the [project README](../README.md) for a one-page introduction.
 | [Architecture decisions](adr/README.md) | Why the main choices were made, and what they cost | 2 minutes each |
 | [Roadmap](roadmap.md) | What has been built, and what comes next | 2 minutes |
 | [Proposals](proposals/README.md) | The design and status of each phase | Optional |
-| [History](history/README.md) | Reports of finished work | Optional |
 
 **Short on time?** Read sections 1 to 7 of the architecture, then
 [decision 0007](adr/0007-evidence-and-meaning-apart.md).

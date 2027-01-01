@@ -18,5 +18,4 @@ One design document for each phase, from email to database.
 | [Future proposals](future-proposals.md) | After Ledger | Proposed | One page for analytics with a Money page and questions in plain words, taxation, and a monthly AI audit |
 
 Update the status here and at the top of the proposal when a phase changes.
-The [roadmap](../roadmap.md) shows how the phases fit the wider plan. Reports of finished work are in
-[history](../history/README.md).
+The [roadmap](../roadmap.md) shows how the phases fit the wider plan.

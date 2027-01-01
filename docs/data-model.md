@@ -231,8 +231,8 @@ units were sold: always the ones that were bought first in that account.
 - **Gain: 1,560 − 1,240 = 320.**
 - 80 units of January are left. They cost 960 and wait for the next sale.
 
-It does the same for funds, shares, bonds and US shares, includes the fees, and compares the units and the cost that are left
-with CDSL. Each gain keeps its proof: the order, contract note or bank row behind it. It does not calculate tax.
+It does the same for funds, shares, bonds and US shares, and includes the fees. For what CDSL holds, it also compares the
+units and the cost that are left. Each gain keeps its proof: the order, contract note or bank row behind it. It does not calculate tax.
 
 ```mermaid
 erDiagram

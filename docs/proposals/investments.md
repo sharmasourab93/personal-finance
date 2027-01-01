@@ -27,9 +27,7 @@ cost basis, capital gains, valuation and dashboards.
 | Contract Note | `zerodha_contract_note` | `trade_source_tracker`, `charge_source_tracker` | 0016, 0017 |
 | CDSL CAS | `cdsl_cas` | `asset_source_tracker` | 0018 |
 
-The labels are set in `PDF_RULES` and `COIN_LABELS`. The
-[validation report](../history/phase-2b-validation.md) lists the checks for each family and
-what is still unverified.
+The labels are set in `PDF_RULES` and `COIN_LABELS`.
 
 ## Slices
 
