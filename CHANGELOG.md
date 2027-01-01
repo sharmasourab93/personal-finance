@@ -4,7 +4,7 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
-### A NAT instance only during the monthly work
+### A NAT instance only during the monthly work (#62)
 
 - A new Lambda, the [NAT switch](personal_finance/nat_switch), creates the NAT instance at 01:30 on the 25th and deletes it from
   04:00, once no work is running. `NAT_ON` and `NAT_OFF` do the same by hand.
