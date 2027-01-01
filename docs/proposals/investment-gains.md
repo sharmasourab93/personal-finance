@@ -224,6 +224,8 @@ and gain. A person types or loads them. A difference above 0.01 rupees needs a r
 - `tax_not_deducted`: the report leaves out the securities tax, as tax rules demand.
 - `rounding`: at most 0.01 for each lot.
 - `cost_unknown_to_broker`: units that arrived from another account can have no cost in the report.
+- `transfer_counted_as_sale`: the report sells units that only moved to another own account.
+- `earlier_sale_missing`: the report does not know a sale at another broker.
 - `report_wrong`: with the proof.
 
 | Report | Proves | Needed for |
@@ -375,7 +377,8 @@ them.
 - **Gains of the US account stay in dollars.**
 - Gold, silver, employer shares, EPF, PPF and NPS have no sale yet. A sale of them stops with a reason until its rules
   are written.
-- Prices of what is held today, and short-term and long-term totals, are not part of these steps.
+- Prices of what is held today are not part of these steps. Short-term and long-term totals belong to
+  [taxation](future-proposals.md#2-taxation).
 
 ## Decisions
 

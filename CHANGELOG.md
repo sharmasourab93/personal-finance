@@ -13,6 +13,11 @@ by merged pull request, newest first. Dates are merge dates.
 - Migration `0064` adds the tables for the cost and gain of each sale, the accounts that hold units, the totals of
   official reports and the closed years. The job can only add to its own three tables. Nothing fills them yet.
 
+### Future proposals
+
+- [One page](docs/proposals/future-proposals.md) describes what can follow the ledger: analytics, which starts with a
+  Money page, the yearly figures for the tax adviser, and a monthly AI audit that changes nothing without an approval.
+
 ### Official fund prices
 
 - Migration `0063` adds `source.fund_prices`. `python -m ledger.load_prices` fills it from the price history of AMFI,
@@ -89,7 +94,7 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### Monthly AI audit proposal
 
-- Documented a [monthly read-only audit and owner-approved corrections](docs/proposals/ai-quality-auditor.md),
+- Documented a [monthly read-only audit and owner-approved corrections](docs/proposals/future-proposals.md#3-monthly-ai-audit),
   including signed email approval and rejection, a pilot with writes disabled, security checks
   and revised monthly AWS cost estimates.
   No audit or correction job has been enabled.
