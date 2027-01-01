@@ -8,6 +8,12 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### One monthly run on the 25th
+
+- The scans of all statements and alerts moved from the 1st to the 25th at 02:00 India time. By then the statements of the
+  month before have normally arrived, and so have the card bills that hold the end of that month.
+- The ledger now starts by itself, on the 25th at 02:45. Before, a person had to start it.
+
 ### Calculation of gains
 
 - `python -m ledger.calculate_gains` calculates the cost and gain of each sale of funds, shares, bonds and US shares.

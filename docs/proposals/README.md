@@ -15,7 +15,7 @@ One design document for each phase, from email to database.
 | [Ledger](ledger.md) | Current | Tables written | Its rules, tables, checks and order of work, and what no statement gives |
 | [Investment gains](investment-gains.md) | After Ledger | Partly built | Cost, gains and fees of each sale, their evidence, and the year-end close |
 | [Tax comparison](tax-comparison.md) | After gains | Proposed | Our gains, the broker reports and the AIS side by side, for a tax adviser |
-| [Monthly quality report](monthly-quality-report.md) | After Ledger | Planned | A scheduled Lambda that saves the check results in S3 on the 15th |
+| [Monthly quality report](monthly-quality-report.md) | After Ledger | Planned | A scheduled Lambda that saves the check results in S3 on the 25th |
 
 Update the status here and at the top of the proposal when a phase changes.
 The [roadmap](../roadmap.md) shows how the phases fit the wider plan.

@@ -1,6 +1,6 @@
 # Monthly quality report
 
-**Planned, after the [Ledger](ledger.md).** On the 15th of each month, a Lambda runs the quality
+**Planned, after the [Ledger](ledger.md).** On the 25th of each month, a Lambda runs the quality
 checks and saves a report in S3. Nothing here is built. See [all proposals](README.md).
 
 Never add amounts, account references or names here.
@@ -27,7 +27,7 @@ FROM quality.v_source_checks WHERE status = 'LOOK';
 ## How it works
 
 ```text
-EventBridge Scheduler, 15th at 09:00 India time
+EventBridge Scheduler, 25th at 09:00 India time
   -> Quality Report Lambda
        -> Aurora: read the checks, never write
        -> S3: read last month's findings, save this month's report
@@ -73,7 +73,7 @@ account's position in a list, which can change, so it needs a fixed ID first.
 | Part | Change |
 |---|---|
 | Lambda | A small package, `personal_finance/quality_report/`, with its own role, tests and deployment workflow |
-| Schedule | One schedule, `cron(0 9 15 * ? *)` in `Asia/Kolkata`, in the existing schedule group. It calls the Lambda directly. |
+| Schedule | One schedule, `cron(0 9 25 * ? *)` in `Asia/Kolkata`, in the existing schedule group. It calls the Lambda directly. |
 | Database login | A `quality_reader` role that can only read the `quality` views |
 | Grants | In the quality SQL file itself. Each deployment drops and creates the views, which removes older grants. |
 | Expected statements | A table of accounts with their start, end and frequency. Today `newest statement` warns only after 65 days. |
@@ -88,16 +88,13 @@ for it.
 ## Collect statements before the report
 
 `ALL_STATEMENTS` in the [discovery schedules](../../infra/params/email-discovery-schedules.json) runs
-only on the 1st. A statement that arrives on the 3rd would wait until the next month, and the report on
-the 15th would call it missing. Run the discovery on the 14th as well, with `cron(0 2 1,14 * ? *)`.
-
-This needs the discovery schedules to be deployed, which the [roadmap](../roadmap.md) lists as a
-separate step.
+on the 25th at 02:00, and the ledger follows at 02:45. The report at 09:00 then covers the whole month
+before. A statement that arrives after the 25th is reported as missing until the next month.
 
 ## If something goes wrong
 
 - **The job fails:** Scheduler tries again, then puts the event in a dead-letter queue. Until emails
-  exist, a missing folder for the month is the sign, so look for the report after the 15th.
+  exist, a missing folder for the month is the sign, so look for the report after the 25th.
 - **Only some checks run:** the report says so at the top. It never shows a clean result.
 - **It runs twice:** the second run replaces the same files. The bucket keeps the older version for
   30 days.
@@ -114,7 +111,7 @@ region before building.
 1. Add the expected statements, fixed finding IDs, the `quality_reader` role and its grants.
 2. Build the report from invented findings, with tests for new, open, solved and failed checks.
 3. Deploy the Lambda without a schedule. Start it by hand and compare it with the query above.
-4. Add the discovery run on the 14th, then turn on the schedule.
+4. Turn on the schedule.
 5. Check the first two reports by hand.
 
 The phase is complete when two reports in a row match a manual check.

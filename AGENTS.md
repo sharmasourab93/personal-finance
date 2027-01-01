@@ -130,7 +130,8 @@ everything on merges to `dev` and manual runs.
 - `ledger/assets/` holds pure readers without SQL. The job never creates an asset. A person adds it with the
   identifiers that the readers use, such as an ISIN, `metal:gold:22` or `bond:CODE`.
 - Do not change the source key of an asset entry. The job cannot delete, so a new key counts the asset twice.
-- Keep `LEDGER_RUN` off in `infra/params/email-discovery-schedules.json` until a person has checked two months.
+- `LEDGER_RUN` starts on the 25th at 02:45, after the email scans of 02:00. Keep it at least 30 minutes after BookKeeper
+  normally finishes. The times are in `infra/params/email-discovery-schedules.json`.
 - Keep the Lambda timeout below the 20 minutes in `storage/run_log.py`.
 - A person starts `ledger.load_prices`. It must never change a stored price or save an incomplete download.
 - A person starts `ledger.calculate_gains`. An unknown cost has no gain, and is never zero. Change `VERSION` in

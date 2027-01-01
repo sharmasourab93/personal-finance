@@ -22,9 +22,10 @@ Never add amounts, names, account references or holdings here.
 
 ### 2. When it runs
 
-- On the 15th at 06:00 India time. Statements are collected on the 14th, and the
-  [monthly report](monthly-quality-report.md) follows at 09:00.
-- The schedule stays **off** until two months are correct. Until then a person starts it.
+- On the 25th at 02:45 India time, for the month before. Statements and alerts are collected at 02:00 on the same day,
+  and the [monthly report](monthly-quality-report.md) follows at 09:00.
+- The 25th is late enough for the slowest bank statements, and for the card bills that hold the end of the month.
+- A statement that arrives later is collected and added in the next month.
 - It has a **check only** mode, which shows the counts and saves nothing.
 
 ### 3. The stages
@@ -316,7 +317,7 @@ How the design principles apply:
 8. The Lambda, its deployment and its schedule, turned off.
 9. **Opening amounts** on 1 April 2025, typed by a person. The transactions must then explain every printed
    balance.
-10. The schedule is turned on after two correct months.
+10. The schedule is turned on.
 
 **Later:** refunds of a part of a purchase.
 
@@ -350,7 +351,7 @@ Alarms have a [stack of their own](../monitoring.md).
 
 | Setting | Value | Why |
 |---|---|---|
-| Schedule | The 15th at 06:00 India time, off | Set `LEDGER_RUN` to `ENABLED` in [the schedule file](../../infra/params/email-discovery-schedules.json) after two correct months |
+| Schedule | The 25th at 02:45 India time, on | Leaves 45 minutes for the scans and BookKeeper, which need about 10. Change it in [the schedule file](../../infra/params/email-discovery-schedules.json). |
 | Time limit | 15 minutes | A run stays locked for 20, so a second one cannot start next to it |
 | Waiting for Aurora | Up to 5 minutes | A paused database needs time to wake up. No run begins before it answers. With a stopped NAT instance the job also ends with `aurora_probe_unavailable`, but its log says `ConnectTimeoutError` instead of `DatabaseResumingException`. |
 | Automatic retries | None | The job tries again itself when that can help. After that, a person looks first. |

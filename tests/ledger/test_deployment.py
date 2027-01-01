@@ -41,9 +41,14 @@ def test_the_job_runs_in_the_private_subnets():
     assert "AWSLambdaVPCAccessExecutionRole" in _TEMPLATE
 
 
-def test_nothing_starts_the_job_by_itself():
-    # Change this test when two months are correct and LEDGER_RUN is on.
-    assert {event["state"] for event in _EVENTS.values()} == {"DISABLED"}
+def test_only_the_monthly_run_starts_by_itself():
+    enabled = {
+        name: event["schedule"]
+        for name, event in _EVENTS.items()
+        if event["state"] == "ENABLED"
+    }
+    # The email scans start at 02:00 on the same day.
+    assert enabled == {"LEDGER_RUN": "cron(45 2 25 * ? *)"}
     assert _setting("MaximumRetryAttempts") == "0"
 
 
