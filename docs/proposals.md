@@ -76,7 +76,8 @@ These are **one group**, because each record says what is earned, saved or owned
 | Record | Comes from |
 |---|---|
 | Salary | Payslips, which a person uploads |
-| NPS, PPF and EPF | Their statements and passbooks |
+| NPS and EPF | Their statements and passbooks |
+| PPF | Typed by a person, with the bank row as proof |
 | Gold, silver, bonds, employer shares and loans | Typed by a person, and compared with a bank row or a slip where one exists |
 
 See the [tables](data-model.md#22-investments-pension-and-salary).

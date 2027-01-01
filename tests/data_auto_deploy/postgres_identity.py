@@ -2954,6 +2954,258 @@ class IdentityTests(unittest.TestCase):
             with self.assertRaises(InsufficientPrivilege):
                 self.db.execute(f"SELECT * FROM source.{table}")
 
+    def passbook(self, rows, member, **printed):
+        """Read an invented passbook. Each print has its own hash."""
+        from book_keeper.statement_readers.readers.epf_passbook import (
+            EpfPassbookReader,
+        )
+        from tests.book_keeper.investment_samples import investment_context
+        from tests.book_keeper.passbook_samples import passbook
+
+        page = passbook(rows, member=f"ABCDE{member:017d}", **printed)
+        result = EpfPassbookReader().read(investment_context([page]))
+        return replace(
+            result, pdf_sha256=sha256(result.document_key.encode()).hexdigest()
+        )
+
+    def provident(self, result):
+        return self.admin.execute(
+            """SELECT transaction_id, kind, share, amount, transaction_date,
+                      salary_month, credited_on, source_row_locator
+               FROM source.retirement_transactions
+               WHERE member_group = %s ORDER BY transaction_id""",
+            (result.metadata["account_group"],),
+        ).fetchall()
+
+    def test_a_newer_passbook_adds_only_the_missing_rows(self):
+        from tests.book_keeper.passbook_samples import FULL, RUNNING, deposit
+
+        later, latest = "05-04-2031 10:00:00", "05-09-2031 10:00:00"
+        running = self.passbook(RUNNING, 1)
+        self.assertTrue(self.save("epf-running", running))
+        first = self.provident(running)
+        self.assertEqual(len(first), 16)
+        self.assertEqual(
+            first[0][1:],
+            (
+                "deposit",
+                "employee",
+                1800,
+                date(2030, 3, 31),
+                date(2030, 3, 1),
+                date(2030, 4, 1),
+                "1",
+            ),
+        )
+        self.assertFalse(self.save("epf-copy", running))
+        full = self.passbook(FULL, 1, printed=later)
+        self.assertTrue(self.save("epf-full", full))
+        second = self.provident(full)
+        # The saved rows keep their ids, and four months are added.
+        self.assertEqual((second[:16], len(second)), (first, 24))
+        closed = self.passbook(FULL, 1, interest=(900, 400, 0), printed=latest)
+        self.assertTrue(self.save("epf-interest", closed))
+        self.assertEqual(
+            [row[1:5] for row in self.provident(closed)[24:]],
+            [
+                ("interest", "employee", 900, date(2031, 3, 31)),
+                ("interest", "employer", 400, date(2031, 3, 31)),
+            ],
+        )
+        # An older copy that arrives late has nothing to add.
+        late = self.passbook(RUNNING[:3], 1, printed="05-07-2030 10:00:00")
+        self.assertTrue(self.save("epf-late", late))
+        saved = self.provident(closed)
+        self.assertEqual(len(saved), 26)
+        other = deposit(2030, 3, (1, 1, 1))
+        for name, rows, printed in (
+            ("changed", [other, *FULL[1:]], "05-10-2031 10:00:00"),
+            ("gone", FULL[1:], "05-10-2031 10:00:00"),
+            ("old", [other], "05-05-2030 10:00:00"),
+        ):
+            claim = self.writer.claim_statement(revision(f"epf-{name}"))
+            with self.subTest(name):
+                with self.assertRaises(StatementRevisionConflict):
+                    self.writer.save_statement(
+                        claim, self.passbook(rows, 1, printed=printed)
+                    )
+                self.assert_rolled_back(claim)
+                self.assertEqual(self.provident(closed), saved)
+
+    def test_passbook_rows_that_look_alike(self):
+        from tests.book_keeper.passbook_samples import (
+            RUNNING,
+            claim,
+            deposit,
+            transfer,
+        )
+
+        row = RUNNING[0]
+        self.assertTrue(self.save("epf-one", self.passbook([row], 2)))
+        # The same salary month again, for example a bonus.
+        twice = self.passbook([row, row], 2, printed="06-12-2030 10:00:00")
+        self.assertTrue(self.save("epf-two", twice))
+        self.assertEqual(
+            [r[7] for r in self.provident(twice)], ["1", "1", "2", "2"]
+        )
+        # Another employer, a pension-only month, and money that moves.
+        other = self.passbook(
+            [
+                deposit(2030, 3, (0, 0, 1250)),
+                transfer("Apr-2030", "01-06-2030", (5000, 3000, 0)),
+                claim("Jun-2030", "21-07-2030", (2000, 0, 0)),
+            ],
+            3,
+        )
+        self.assertTrue(self.save("epf-other", other))
+        self.assertEqual(
+            [r[1:6] for r in self.provident(other)],
+            [
+                ("transfer", "employee", 5000, date(2030, 6, 1), None),
+                ("transfer", "employer", 3000, date(2030, 6, 1), None),
+                ("withdrawal", "employee", 2000, date(2030, 7, 21), None),
+            ],
+        )
+
+    def test_typed_epf_rows_are_linked_before_a_passbook(self):
+        from psycopg.errors import (
+            CheckViolation,
+            InsufficientPrivilege,
+            RaiseException,
+            UniqueViolation,
+        )
+
+        from book_keeper.database_writer.aurora_writer import (
+            PassbookNotLinkedError,
+        )
+        from tests.book_keeper.passbook_samples import RUNNING
+
+        result = self.passbook(RUNNING[:1], 4)
+        member = result.metadata["account_group"]
+        typed = """INSERT INTO source.retirement_transactions
+            (account, transaction_date, salary_month, kind, share, amount)
+            VALUES ('epf', '2030-03-31', '2030-03-01', 'deposit', %s, %s)
+            RETURNING transaction_id"""
+        ids = [
+            self.admin.execute(typed, values).fetchone()[0]
+            for values in (("employee", 1800), ("employer", 550))
+        ]
+        link = """UPDATE source.retirement_transactions
+            SET member_group = %s, passbook_year = %s, credited_on = %s
+            WHERE transaction_id = ANY(%s)"""
+        try:
+            with self.assertRaises(UniqueViolation):
+                self.admin.execute(typed, ("employee", 1))
+            claim = self.writer.claim_statement(revision("epf-typed"))
+            # Without an account, and then without the printed date.
+            for _ in range(2):
+                with self.assertRaises(PassbookNotLinkedError):
+                    self.writer.save_statement(claim, result)
+                self.assert_rolled_back(claim)
+                self.admin.execute(link, (member, 2030, None, ids))
+            for values in (
+                (None, 2030, None),
+                (member, None, None),
+                (member, 2030, "2030-03-31"),
+                ("x", 2030, None),
+            ):
+                with self.subTest(values), self.assertRaises(CheckViolation):
+                    self.admin.execute(link, (*values, ids))
+            self.admin.execute(link, (member, 2030, "2030-04-01", ids))
+            # Nothing is missing any more, so nothing is added.
+            self.assertTrue(self.writer.save_statement(claim, result))
+            self.assertEqual([r[0] for r in self.provident(result)], ids)
+        finally:
+            self.admin.execute(
+                """DELETE FROM source.retirement_transactions
+                   WHERE transaction_id = ANY(%s)""",
+                (ids,),
+            )
+        self.assertTrue(self.save("epf-guard", self.passbook(RUNNING[:1], 5)))
+        for sql in (
+            "SELECT notes FROM source.retirement_transactions",
+            "DELETE FROM source.retirement_transactions",
+            "UPDATE source.retirement_transactions SET amount = 1",
+        ):
+            with self.assertRaises(InsufficientPrivilege):
+                self.db.execute(sql)
+        # A saved passbook cannot gain rows outside a claim.
+        with self.assertRaisesRegex(RaiseException, "active PDF claim"):
+            self.admin.execute("""INSERT INTO source.retirement_transactions
+                    (account, transaction_date, kind, share, amount,
+                     statement_uuid, source_row_locator, member_group,
+                     passbook_year, credited_on)
+                SELECT account, transaction_date, kind, share, amount,
+                       statement_uuid, '99', member_group, passbook_year,
+                       credited_on
+                FROM source.retirement_transactions
+                WHERE statement_uuid IS NOT NULL LIMIT 1""")
+
+    def test_passbook_months_find_their_slip(self):
+        """A slip can arrive later, and a month can have two rows."""
+        from ledger.storage.assets import SOURCES
+        from tests.book_keeper.passbook_samples import deposit
+
+        rows = [
+            deposit(2032, 5, (4000, 550, 0)),
+            deposit(2032, 5, (2000, 9, 0)),
+        ]
+        result = self.passbook(
+            rows, 6, year=2032, printed="05-12-2032 10:00:00"
+        )
+        self.assertTrue(self.save("epf-slip", result))
+        check = """SELECT amount, slip_amount, salary_statement_uuid::text
+            FROM source.v_epf_salary_check
+            WHERE share = 'employee' AND salary_month = '2032-05-01'"""
+        ids = [row[0] for row in self.provident(result)]
+
+        def slips():
+            cursor = self.admin.execute(SOURCES["retirement"])
+            names = [column.name for column in cursor.description]
+            found = [dict(zip(names, row)) for row in cursor]
+            return {
+                str(row["salary_statement_uuid"])
+                for row in found
+                if row["transaction_id"] in ids
+            }
+
+        self.assertEqual(
+            self.admin.execute(check).fetchall(), [(6000, None, None)]
+        )
+        self.assertEqual(slips(), {"None"})
+        slip = self.writer.claim_statement(revision("epf-may-slip"))
+        self.assertTrue(
+            self.writer.save_statement(
+                slip, self.salary("9090909", month="May 2032")
+            )
+        )
+        uuid = str(slip.statement_uuid)
+        self.assertEqual(
+            self.admin.execute(check).fetchall(), [(6000, 6000, uuid)]
+        )
+        self.assertEqual(slips(), {uuid})
+
+    def test_concurrent_passbooks(self):
+        """Two prints of one year at once must not add a row twice."""
+        from tests.book_keeper.passbook_samples import FULL, RUNNING
+
+        prints = [
+            self.passbook(RUNNING, 7),
+            self.passbook(FULL, 7, printed="05-04-2031 10:00:00"),
+        ]
+        barrier = Barrier(2, timeout=10)
+
+        def compete(index):
+            with self.connect() as db:
+                writer = AuroraWriter(LocalClient(db))
+                claim = writer.claim_statement(revision(f"epf-race-{index}"))
+                barrier.wait()
+                return writer.save_statement(claim, prints[index])
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(compete, [0, 1])), [True, True])
+        self.assertEqual(len(self.provident(prints[1])), 24)
+
     def test_investment_failures_leave_no_rows(self):
         """Fail after the trades, and in the last of three asset batches."""
         from psycopg.errors import CheckViolation
@@ -3110,6 +3362,8 @@ class IdentityTests(unittest.TestCase):
                     + (SELECT count(*) FROM source.pension_source_tracker s
                        WHERE s.statement_uuid = b.statement_uuid)
                     + (SELECT count(*) FROM source.salary_source_tracker s
+                       WHERE s.statement_uuid = b.statement_uuid)
+                    + (SELECT count(*) FROM source.retirement_transactions s
                        WHERE s.statement_uuid = b.statement_uuid)
                FROM source.bookkeeper_tracker b WHERE b.statement_uuid = %s""",
             (claim.statement_uuid,),

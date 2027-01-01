@@ -90,7 +90,7 @@ payment is real.
 | Between own bank accounts | 3 days |
 | Bank to card, broker or US account | 5 days |
 | Payslip to salary credit | 10 days from the end of the month |
-| Bank to PPF | 10 days |
+| Bank to PPF | 5 days |
 | Gold bill to its payments | 21 days |
 | Refund to an earlier purchase | 180 days |
 

@@ -13,6 +13,7 @@ from book_keeper.investments.order import FundOrder
 from book_keeper.investments.records import (
     Asset,
     Charge,
+    PassbookEntry,
     PensionEntry,
     SalaryEntry,
     Trade,
@@ -45,6 +46,7 @@ class StatementResult:
     pensions: tuple[PensionEntry, ...] = field(default=(), repr=False)
     salaries: tuple[SalaryEntry, ...] = field(default=(), repr=False)
     us_transactions: tuple[UsTransaction, ...] = field(default=(), repr=False)
+    passbook_entries: tuple[PassbookEntry, ...] = field(default=(), repr=False)
 
     def to_grouped_dict(self) -> dict[str, list[dict[str, Any]]]:
         """Return this result using the API grouping contract."""
@@ -55,6 +57,7 @@ class StatementResult:
             or self.pensions
             or self.salaries
             or self.us_transactions
+            or self.passbook_entries
         ):
             return {
                 self.reader_key: [
@@ -66,6 +69,7 @@ class StatementResult:
                         ("pension", self.pensions),
                         ("salary", self.salaries),
                         ("us_transaction", self.us_transactions),
+                        ("passbook_entry", self.passbook_entries),
                     )
                     for record in rows
                 ]

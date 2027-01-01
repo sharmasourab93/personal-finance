@@ -279,6 +279,7 @@ def test_every_registered_reader_has_a_sample(registry):
         "cdsl_cas",
         "nps_statement",
         "salary_slip",
+        "epf_passbook",
     }
 
 

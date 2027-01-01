@@ -5,8 +5,8 @@ Tests can then check the saved state instead of the order of calls.
 
 It cannot prove that the SQL is valid. It rejects unknown statements, missing
 parameters and claim updates that lost their ownership or lease checks. The
-duplicate rules below follow migration 0014 and must change with it. Alerts
-follow migrations 0009 and 0010.
+duplicate rules below follow migration 0014 and must change with it. Passbook
+rows follow migration 0065, and alerts follow migrations 0009 and 0010.
 """
 
 import json
@@ -81,6 +81,7 @@ _OPERATIONS = (
         (*_OWNED, "document_type = 'NOTIFICATION'"),
     ),
     ("SELECT source.prepare_statement(", "prepare_statement", ()),
+    ("SELECT source.add_passbook_rows(", "add_passbook_rows", ()),
     ("INSERT INTO source.trade_source_tracker", "insert_investment", ()),
     ("INSERT INTO source.charge_source_tracker", "insert_investment", ()),
     ("INSERT INTO source.asset_source_tracker", "insert_investment", ()),
@@ -102,6 +103,7 @@ _OPERATIONS = (
 )
 _TRANSACTIONAL = {
     "prepare_statement",
+    "add_passbook_rows",
     "insert_orders",
     "insert_investment",
     "insert_rows",
@@ -135,6 +137,7 @@ class FakeDatabase:
         self.rows = []
         self.orders = []
         self.investments = []
+        self.provident = []
         self.notifications = {}
         self.calls = Counter()
         self.commits = 0
@@ -191,6 +194,7 @@ class FakeDatabase:
             self.notifications,
             self.orders,
             self.investments,
+            self.provident,
         ) = self._snapshot
         self._finish(transactionId)
         self.rollbacks += 1
@@ -261,6 +265,7 @@ class FakeDatabase:
             self.notifications,
             self.orders,
             self.investments,
+            self.provident,
         )
 
     def _finish(self, transaction):
@@ -436,6 +441,60 @@ class FakeDatabase:
             for row in values
         )
         return _updated(len(values))
+
+    def _add_passbook_rows(
+        self, *, statement_uuid, member, year, printed_at, rows
+    ):
+        owner = self.statements[statement_uuid]
+        assert owner["status"] == "IN_PROGRESS" and owner["leased"]
+        mine = [
+            row
+            for row in self.provident
+            if (row["member_group"], row["passbook_year"]) == (member, year)
+        ]
+        if any(row["member_group"] is None for row in self.provident) or any(
+            row["credited_on"] is None for row in mine
+        ):
+            return _text("UNLINKED")
+
+        def key(row):
+            names = "kind", "wage_month", "credited_on", "share", "amount"
+            return tuple(row[name] for name in names)
+
+        printed = [
+            {
+                "kind": row["kind"],
+                "wage_month": row["wage_month"],
+                "credited_on": row["credited_on"],
+                "share": share,
+                "amount": Decimal(row[share]),
+                "member_group": member,
+                "passbook_year": year,
+                "statement_uuid": statement_uuid,
+                "source_row_locator": row["source_row_locator"],
+            }
+            for row in json.loads(rows)
+            for share in ("employee", "employer")
+            if Decimal(row[share])
+        ]
+        known = Counter(map(key, mine))
+        missing = []
+        for row in printed:
+            if known[key(row)]:
+                known[key(row)] -= 1
+            else:
+                missing.append(row)
+        newer_exists = any(
+            item["status"] == "COMPLETED"
+            and item["metadata"].get("account_group") == member
+            and item["metadata"].get("financial_year") == year
+            and item["metadata"]["printed_at"] > printed_at
+            for item in self.statements.values()
+        )
+        if missing if newer_exists else known.total():
+            return _text("CONFLICT")
+        self.provident.extend(missing)
+        return _text("SAVED")
 
     def _insert_orders(self, *, statement_uuid, rows):
         owner = self.statements[statement_uuid]

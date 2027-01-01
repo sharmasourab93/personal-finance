@@ -54,6 +54,7 @@ from tests.book_keeper.investment_samples import (
     older_cas_pages,
 )
 from tests.book_keeper.ledger_samples import ACTIVE_WEEK, PENDING, ledger_pdf
+from tests.book_keeper.passbook_samples import RUNNING, passbook
 from tests.book_keeper.pension_samples import (
     annual,
     pension_pages,
@@ -215,6 +216,7 @@ SAMPLES = {
         )
         for layout in LAYOUTS
     },
+    "epf_passbook": lambda: from_pages([passbook(RUNNING)]),
     "coin_report_v1, allotment": lambda: from_email(
         coin.REV, coin.envelope(2)
     ),
@@ -254,6 +256,11 @@ def stored(result):
             )
         },
     }
+    # Added later. Without it, the older documents keep their pinned values.
+    if result.passbook_entries:
+        collections["passbook_entries"] = record_batches(
+            result.passbook_entries
+        )
     rows = {
         name: [json.loads(row) for batch in batches for row in batch]
         for name, batches in collections.items()

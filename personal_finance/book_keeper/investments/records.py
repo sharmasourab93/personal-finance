@@ -120,6 +120,25 @@ class SalaryEntry:
 
 
 @dataclass(frozen=True, repr=False, kw_only=True)
+class PassbookEntry:
+    """One printed movement of a provident fund passbook.
+
+    ``kind`` is ``deposit``, ``transfer``, ``withdrawal`` or ``interest``. The
+    amounts are never negative: the kind gives the direction. Only a deposit
+    has a wage month. ``pension`` goes to the pension scheme and is not part
+    of the balance.
+    """
+
+    kind: str
+    wage_month: date | None
+    credited_on: date
+    description: str
+    employee: Decimal
+    employer: Decimal
+    pension: Decimal
+
+
+@dataclass(frozen=True, repr=False, kw_only=True)
 class UsTransaction:
     """One movement in the US investment account.
 

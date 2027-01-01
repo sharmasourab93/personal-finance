@@ -18,6 +18,7 @@ from book_keeper.ingestion_models import (
     StatementClaim,
     StatementRevision,
 )
+from book_keeper.statement_readers.exceptions import StatementValidationError
 from book_keeper.statement_readers.models.statement_result import (
     StatementResult,
 )
@@ -33,6 +34,10 @@ class StatementBusyError(StatementPersistenceError):
 
 class StatementRevisionConflict(ValueError):
     """Changed statement content needs review before replacing an original."""
+
+
+class PassbookNotLinkedError(ValueError):
+    """Typed EPF rows must first say which passbook row they are."""
 
 
 class AuroraWriter:
@@ -214,6 +219,7 @@ class AuroraWriter:
             for table, rows in collections
             for batch in record_batches(rows)
         ]
+        passbook = list(record_batches(result.passbook_entries))
         # Only keyed documents need migration 0014.
         key_argument, key_parameter = "", []
         if result.document_key is not None:
@@ -314,6 +320,11 @@ class AuroraWriter:
                         "Incomplete investment PDF insert"
                     )
 
+            if passbook:
+                self._add_passbook_rows(
+                    claim, result, passbook, transaction_id
+                )
+
             for batch in orders:
                 inserted = self.client.execute_statement(
                     """
@@ -364,6 +375,41 @@ class AuroraWriter:
                     "The statement claim expired during saving"
                 )
         return True
+
+    def _add_passbook_rows(
+        self,
+        claim: StatementClaim,
+        result: StatementResult,
+        batches: list[list[str]],
+        transaction_id: str,
+    ) -> None:
+        """Add only what is missing. The database compares the saved rows."""
+        if len(batches) != 1:
+            raise StatementValidationError("Passbook exceeds one request")
+        response = self.client.execute_statement(
+            """
+            SELECT source.add_passbook_rows(
+                CAST(:statement_uuid AS uuid), :member, CAST(:year AS integer),
+                CAST(:printed_at AS timestamp), CAST(:rows AS jsonb)
+            )
+            """,
+            parameters=_parameters(
+                statement_uuid=claim.statement_uuid,
+                member=result.metadata["account_group"],
+                year=result.metadata["financial_year"],
+                printed_at=result.metadata["printed_at"],
+                rows="[" + ",".join(batches[0]) + "]",
+            ),
+            transaction_id=transaction_id,
+        )
+        records = response.get("records")
+        outcome = records[0][0].get("stringValue") if records else None
+        if outcome == "UNLINKED":
+            raise PassbookNotLinkedError("Link the saved rows first")
+        if outcome == "CONFLICT":
+            raise StatementRevisionConflict("A saved passbook row changed")
+        if outcome != "SAVED":
+            raise StatementPersistenceError("Incomplete passbook insert")
 
     def fail_statement(
         self, claim: StatementClaim, status: str, error_code: str

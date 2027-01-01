@@ -149,7 +149,14 @@ def result_fingerprint(result: StatementResult) -> str | None:
         return _family_fingerprint(result, "salary-v1", "salaries")
     if result.source_type.startswith("vested_"):
         return _family_fingerprint(result, "vested-v1", "us_transactions")
-    if result.pensions or result.salaries or result.us_transactions:
+    if result.source_type == "epf_passbook":
+        return _family_fingerprint(result, "passbook-v1", "passbook_entries")
+    if (
+        result.pensions
+        or result.salaries
+        or result.us_transactions
+        or result.passbook_entries
+    ):
         raise StatementValidationError("Invalid document result")
     if (
         result.trades
@@ -266,6 +273,7 @@ def _family_fingerprint(
         "pensions",
         "salaries",
         "us_transactions",
+        "passbook_entries",
     } - {family}
     if (
         not rows

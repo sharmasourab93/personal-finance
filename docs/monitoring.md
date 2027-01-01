@@ -171,6 +171,7 @@ The queue alarms stay red until the queue is empty.
 | `invalid_message` | The queue message is not a valid S3 notification. |
 | `invalid_notification_payload` | The saved alert has a missing or wrong field. |
 | `notification_conflict` | This alert is already saved with other values. A person must review it. |
+| `passbook_not_linked` | Some saved EPF rows do not say yet which passbook row they are. A person links them first, so that nothing counts twice. Nothing was saved. |
 | `persistence_not_confirmed` | The database did not confirm the save. SQS tries again. |
 | `processing_failed` | An unexpected error. Search the logs of the Lambda at that time. |
 | `running_balance_mismatch` | A printed running balance does not fit its transaction. Nothing was saved. |
