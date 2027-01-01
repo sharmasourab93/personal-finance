@@ -1,6 +1,6 @@
 # Architecture
 
-This is the **high-level design**: what the system does, its parts, how data moves through them, and why. Tables and
+This is the **high-level design**: what the system does, its modules, how data moves through them, and why. Tables and
 columns are in the [data model](data-model.md). The detailed designs of the ledger and the gains are in their
 [plans](proposals/README.md).
 
@@ -14,19 +14,21 @@ then works out what every payment means. It is built for one user, light use and
    - [2.1 Functional](#21-functional)
    - [2.2 Non-functional](#22-non-functional)
    - [2.3 Out of scope](#23-out-of-scope)
-3. [Parts](#3-parts)
-4. [Flows](#4-flows)
-   - [4.1 From an email to the database](#41-from-an-email-to-the-database)
-   - [4.2 Saving a document once](#42-saving-a-document-once)
-   - [4.3 From evidence to the ledger](#43-from-evidence-to-the-ledger)
-   - [4.4 From the ledger to gains](#44-from-the-ledger-to-gains)
-5. [Where it runs](#5-where-it-runs)
-6. [Events and schedules](#6-events-and-schedules)
-   - [6.1 Discovery schedules](#61-discovery-schedules)
-7. [Failure and recovery](#7-failure-and-recovery)
-8. [Deployment](#8-deployment)
-9. [Trade-offs](#9-trade-offs)
-10. [Known limitations](#10-known-limitations)
+3. [Core entities](#3-core-entities)
+4. [Modules](#4-modules)
+5. [Technologies](#5-technologies)
+6. [Flows](#6-flows)
+   - [6.1 From an email to the database](#61-from-an-email-to-the-database)
+   - [6.2 Saving a document once](#62-saving-a-document-once)
+   - [6.3 From evidence to the ledger](#63-from-evidence-to-the-ledger)
+   - [6.4 From the ledger to gains](#64-from-the-ledger-to-gains)
+7. [Where it runs](#7-where-it-runs)
+8. [Events and schedules](#8-events-and-schedules)
+   - [8.1 Discovery schedules](#81-discovery-schedules)
+9. [Failure and recovery](#9-failure-and-recovery)
+10. [Deployment](#10-deployment)
+11. [Trade-offs](#11-trade-offs)
+12. [Known limitations](#12-known-limitations)
 
 ## 1. The system in one picture
 
@@ -63,7 +65,7 @@ The gains command and the summaries also read `source`, which the picture leaves
 |---|---|---|
 | **1. Collect** | Which documents arrived? | On the 1st of each month, or when a person starts it |
 | **2. Save the evidence** | What does each document say? | When a file arrives in S3 |
-| **3. Explain it** | What was each payment for, and what is owned? | The ledger on the 15th of each month, [once its schedule is on](#61-discovery-schedules). The gains when a person starts the command. |
+| **3. Explain it** | What was each payment for, and what is owned? | The ledger on the 15th of each month, [once its schedule is on](#81-discovery-schedules). The gains when a person starts the command. |
 | **4. Show it** | Does everything agree, and where did the money go? | When a person reads a view |
 
 **One rule shapes the whole design:** the evidence is never changed. A wrong category or match is corrected in `ledger`,
@@ -80,7 +82,7 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 | F3 | Read bank account and credit card statements of popular Indian banks | Live |
 | F4 | Read investment, pension and salary documents | Live |
 | F5 | Read transaction alerts, and join each one to its statement row when the statement arrives | Live |
-| F6 | Check what was read against the figures printed on the document | Live, with [some gaps](#10-known-limitations) |
+| F6 | Check what was read against the figures printed on the document | Live, with [some gaps](#12-known-limitations) |
 | F7 | Save each document and its rows once. Detect copies, and hold conflicting versions for review. | Live |
 | F8 | Build a ledger that says what each payment means, and counts nothing twice | Live. Its monthly schedule is not on yet. |
 | F9 | Calculate the cost and gain of each sale | Live, as a command that a person starts |
@@ -109,27 +111,55 @@ the flow stays the same. A layout without a reader is rejected, never guessed.
 
 ### 2.3 Out of scope
 
-Multiple users, real-time processing, moving money, high availability, and calculating the tax.
+Real-time processing, moving money and high availability.
 
-## 3. Parts
+## 3. Core entities
 
-| Part | Its one job | Code |
+An entity is a thing that the system keeps track of.
+
+| Entity | What it is | Identified by |
 |---|---|---|
-| **Email Reader** | Finds emails, unlocks PDFs and turns alert emails into JSON. The only part that reads Gmail or knows PDF passwords. | [email_reader](../personal_finance/email_reader) |
-| **BookKeeper** | Turns a stored document into checked rows, and saves them once | [book_keeper](../personal_finance/book_keeper) |
-| **Ledger job** | Decides what each row means: matches transfers, income, loans, assets and refunds, then applies rules | [ledger](../personal_finance/ledger) |
-| **Gains command** | Calculates the cost and gain of each sale, first bought, first sold | [calculate_gains.py](../personal_finance/ledger/calculate_gains.py) |
-| **Migration runner** | Applies numbered SQL files in order | [data-auto-deploy](../personal_finance/data-auto-deploy) |
-| **Alarms and dashboard** | Show what failed, and why | [monitoring.yml](../infra/cfn/monitoring.yml), [guide](monitoring.md) |
+| **Label** | A Gmail label to scan, with its checkpoint and the folder of its files | Connection and label ID |
+| **Email** | A message that was found, and how far its extraction is | Connection and message ID |
+| **Document** | A stored PDF, or the JSON of one alert or investment email | S3 bucket, key and version |
+| **Document record** | The processing of one document: its claim, its result and its original when it is a copy | Statement ID. Copies are found by file name or document key, content and PDF hash. |
+| **Source row** | One line that a document prints, such as a payment, a trade or a holding | Document record and position |
+| **Alert** | One payment that an email announced, before its statement arrives | Connection and message ID |
+| **Ledger transaction** | One payment with its meaning. It joins a source row and its alert. | Transaction ID, and the rows it points to |
+| **Category and rule** | The name for a kind of payment, and the text that leads to it | Category ID, rule ID |
+| **Link** | What a payment belongs to: a card bill, an own transfer, an asset or a due | The payment and its other side |
+| **Account** | An own bank account or card, with its opening balance | Account ID |
+| **Asset and entry** | Something that is owned, and each time it goes up or down | Asset ID. An entry also has the key of its source row. |
+| **Due** | Money that a person or a loan owes, or is owed | Due ID |
+| **Gain calculation** | One complete result: which purchase each sale used, its cost and its gain | Calculation ID |
 
-| Store or service | Why it exists |
-|---|---|
-| **DynamoDB** | Remembers which emails were seen, how far each label was scanned and where its files go |
-| **S3** | Keeps the unlocked documents, so that one can be read again without Gmail |
-| **Extraction queue** | Retries one email at a time without repeating the scan |
-| **SNS and ingestion queue** | Separate the two Lambdas, so that one can fail without affecting the other |
-| **EventBridge** | Starts the scans. The same bus carries the events of the ledger. |
-| **Aurora PostgreSQL** | Uses transactions, constraints and locks to prevent duplicates |
+```mermaid
+flowchart LR
+    label["Label"] --> email["Email"] --> document["Document"] --> record["Document record"]
+    record --> row["Source row"] --> transaction["Ledger transaction"]
+    record --> alert["Alert"] --> transaction
+    transaction --> category["Category"]
+    transaction --> link["Link"]
+    link --> account["Account"]
+    link --> due["Due"]
+    link --> asset["Asset entry"] --> gain["Gain calculation"]
+```
+
+Labels and emails are in DynamoDB, documents are in S3, and everything else is in Aurora. The [data model](data-model.md) has
+the tables.
+
+## 4. Modules
+
+Each module is one folder under [personal_finance](../personal_finance), and is deployed on its own.
+
+| Module | Its one job | Runs as |
+|---|---|---|
+| [`email_reader`](../personal_finance/email_reader) | Finds emails, unlocks PDFs and turns alert emails into JSON. The only module that reads Gmail or knows PDF passwords. | Lambda |
+| [`book_keeper`](../personal_finance/book_keeper) | Turns a stored document into checked rows, and saves them once | Lambda |
+| [`ledger`](../personal_finance/ledger) | Decides what each row means: matches transfers, income, loans, assets and refunds, then applies rules. It also calculates the gains. | Lambda, and a command for the gains |
+| [`data-auto-deploy`](../personal_finance/data-auto-deploy) | Applies numbered SQL files to the database, in order | GitHub Actions |
+
+**No module calls another one.** They meet only through files, queues and the database, so each can fail and change on its own.
 
 The database has four schemas, and each has one purpose:
 
@@ -140,9 +170,30 @@ The database has four schemas, and each has one purpose:
 | `quality` | Checks of `source` | A person, for accepted findings and card limits |
 | `analytics` | Views for reading | Nothing. They are only views. |
 
-## 4. Flows
+## 5. Technologies
 
-### 4.1 From an email to the database
+| Area | Technology | Used for |
+|---|---|---|
+| **Language** | Python 3.14 | All modules |
+| **Compute** | AWS Lambda | The three modules that run in AWS |
+| **Database** | Aurora PostgreSQL 17, Serverless v2 | Documents, the ledger and the gains. Transactions, constraints and locks prevent duplicates. |
+| | RDS Data API | Sends SQL without a direct connection |
+| | DynamoDB and its Streams | Which emails were seen and how far each label was scanned. A new email starts its extraction. |
+| **Files** | S3, with versions | Keeps the unlocked documents, so that one can be read again without Gmail |
+| **Messages** | SQS | Retries one email or document at a time, and keeps what failed |
+| | SNS | Passes new files from S3 to the queue of BookKeeper |
+| | EventBridge | The schedules, and events that a person sends |
+| **Email** | Gmail API | Reads messages, with read-only access |
+| **PDFs** | pypdf, pdfplumber | pypdf unlocks a file, and pdfplumber reads its text and tables |
+| **Secrets** | SSM Parameter Store, Secrets Manager | Gmail credentials and PDF passwords, and the login of the database |
+| **Network** | VPC, one NAT instance, gateway endpoints | Keeps the Lambdas and the database private |
+| **Monitoring** | CloudWatch | Logs, alarms and the dashboard |
+| **Deployment** | CloudFormation, GitHub Actions | Defines the infrastructure, tests each change and deploys it |
+| **Quality** | pytest, PostgreSQL 16, pglast, Black, isort | Tests, checks of migrations, and formatting |
+
+## 6. Flows
+
+### 6.1 From an email to the database
 
 ```mermaid
 flowchart TD
@@ -165,7 +216,7 @@ flowchart TD
 The path of the file decides what BookKeeper does with it: a statement, a salary slip, an investment email or an alert.
 Some records have no document that can be read, such as gold, bonds and provident funds. A person types them once.
 
-### 4.2 Saving a document once
+### 6.2 Saving a document once
 
 SQS can deliver a message more than once, and the same statement can arrive in several emails. BookKeeper claims a document
 before reading it, then checks its identity in the same transaction that saves the rows.
@@ -205,7 +256,7 @@ sequenceDiagram
 If a worker crashes, its claim expires and the next delivery can take over. If a slow worker loses its claim, its
 transaction rolls back. [Decision 0005](adr/0005-statement-identity.md) explains how copies and conflicts are found.
 
-### 4.3 From evidence to the ledger
+### 6.3 From evidence to the ledger
 
 One run has ten stages in a fixed order. **Matching comes before rules, because the text of a payment can mislead.**
 
@@ -229,7 +280,7 @@ flowchart TD
 
 The [ledger plan](proposals/ledger.md) describes each stage, rule and check.
 
-### 4.4 From the ledger to gains
+### 6.4 From the ledger to gains
 
 ```mermaid
 flowchart LR
@@ -243,7 +294,7 @@ flowchart LR
 An old calculation is never changed. A sale without a known cost gets a reason instead of a gain. The
 [gains design](proposals/investment-gains.md) has the rules.
 
-## 5. Where it runs
+## 7. Where it runs
 
 ```mermaid
 flowchart LR
@@ -276,7 +327,7 @@ Gmail and the person's computer. All Lambdas write their logs to CloudWatch, whi
 
 Security controls and gaps are in the [security policy](../SECURITY.md).
 
-## 6. Events and schedules
+## 8. Events and schedules
 
 There is no public API. The parts communicate through events, which carry references and never the content of a statement.
 
@@ -288,7 +339,7 @@ There is no public API. The parts communicate through events, which carry refere
 | File created | S3 to BookKeeper, through SNS and SQS | S3 bucket, key and version |
 | `LEDGER_JOB` | EventBridge or a person, to the ledger job | `action` and `started_by` |
 
-### 6.1 Discovery schedules
+### 8.1 Discovery schedules
 
 All schedules are in [one file](../infra/params/email-discovery-schedules.json), with their times in India time.
 
@@ -304,7 +355,7 @@ All schedules are in [one file](../infra/params/email-discovery-schedules.json),
   successful run means that the event was sent, so check the logs for the result.
 - **Add an event:** add it to the file and to the list in the invoke workflow. A test checks that they match.
 
-## 7. Failure and recovery
+## 9. Failure and recovery
 
 | Failure | What happens | Where it ends up |
 |---|---|---|
@@ -329,7 +380,7 @@ attempt can take.
 | BookKeeper | 2 minutes: one for Aurora and one for the document | 125 seconds | 2.5 minutes |
 | Ledger job | 15 minutes | 20 minutes | No queue |
 
-## 8. Deployment
+## 10. Deployment
 
 Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub Actions](../.github/workflows), in this order:
 
@@ -346,7 +397,7 @@ failure, and rejects statements that would delete stored data.
 The [test workflow](../.github/workflows/personal-finance-unittests.yml) deploys nothing. It runs the affected tests on each
 pull request, and all of them after a merge to `dev`.
 
-## 9. Trade-offs
+## 11. Trade-offs
 
 The reasoning is in the [decision records](adr/README.md).
 
@@ -362,7 +413,7 @@ The reasoning is in the [decision records](adr/README.md).
 | [Gains started by a person](adr/0008-gains-by-hand.md) | Simple, and a person sees the result before it is saved | Gains are not up to date by themselves |
 | One NAT instance | Cheaper than a managed NAT gateway | A single point of failure |
 
-## 10. Known limitations
+## 12. Known limitations
 
 - **Alarms send no messages.** A person must open the [dashboard](monitoring.md). Work that never started is not detected.
 - **Some reader checks are missing.** A few credit card layouts are not compared with their printed totals, and

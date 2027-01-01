@@ -358,7 +358,7 @@ with the same key is a conflict.
 | A statement and its rows are saved together or not at all | One database transaction |
 | Amounts are finite and not negative | Check constraint; `direction` holds debit or credit |
 | BookKeeper cannot change or delete saved rows | Database permissions for `bookkeeper_writer` |
-| Totals agree with the printed statement | Reader code only, and [not for every layout](architecture.md#10-known-limitations) |
+| Totals agree with the printed statement | Reader code only, and [not for every layout](architecture.md#12-known-limitations) |
 
 Source: [migrations](../personal_finance/data-auto-deploy/sql/source),
 [aurora_writer.py](../personal_finance/book_keeper/database_writer/aurora_writer.py)

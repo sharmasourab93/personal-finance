@@ -179,12 +179,14 @@ Ideas for later, in no fixed order:
 
 ## 2. Taxation
 
-After 31 March, it gives the tax adviser one Excel file for the financial year, with a proof for each number. **The system
-calculates and compares. The adviser decides the tax** and prepares the return.
+After 31 March, it gives the tax adviser one Excel file for the financial year, with a proof for each number. **First the
+system calculates and compares the figures. Calculating the tax itself is the last step.** The adviser confirms the rules
+and prepares the return.
 
 ### What it does not do
 
-- It does not calculate the tax, choose a tax regime or fill in a return.
+- It does not fill in or send a return.
+- It does not calculate the tax before the figures of a year were checked and the adviser confirmed its rules.
 - It does not use the computation that the adviser sends back as a proof. That sheet is a result.
 - It does not change the ledger. A mistake in a record is corrected there, and this phase shows the new figure.
 
@@ -302,6 +304,7 @@ A new schema, `taxation`, holds views that read the ledger and source tables. Th
 | 8 | Go through FY2025-26 with the adviser | Owner | No line is `OPEN` |
 | 9 | The Lambda | Code | It gives the same file as the command |
 | 10 | FY2026-27, after the March statements | Owner | The same list, in April 2027 |
+| 11 | Calculate the tax of a year, for both tax regimes | Code, then adviser | It equals the return of a year that is already filed, or each difference has a reason |
 
 [A guide to the AIS](https://bcasonline.org/wp-content/uploads/2023/05/Annual-Information-StatementAIS.pdf) says that it can
 be downloaded as PDF, JSON and CSV. JSON or CSV is safer to read than a PDF. Which fields it has for a sale must be checked
@@ -400,7 +403,7 @@ Hand-entered sources need the time when they were loaded before step 1. Most of 
 | Analytics | How long does the spreadsheet stay? | Until two complete months agree with the Money page |
 | Ask your data | Which AI provider may see amounts and payment texts? | The owner decides before step 3, after reading how long it keeps them and if it trains on them |
 | Taxation | In which form does the adviser get it? | One Excel file for the year, made from the views, with the list of proofs |
-| Taxation | Does it estimate the tax? | Not at first. Later perhaps as a draft, and only with rules that the adviser confirmed. |
+| Taxation | When does it calculate the tax? | As the last step, and only with rules that the adviser confirmed |
 | Taxation | Command or Lambda first? | The command. Nobody has to wait for new infrastructure. |
 | Taxation | Which year comes first? | FY2025-26, because its reports are complete |
 | Taxation | Is the filed return stored? | Only its totals, later, to show what was declared |

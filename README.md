@@ -82,7 +82,7 @@ requests. There is no local version of the full pipeline.
 ## Limitations
 
 [Alarms](docs/monitoring.md) send no messages yet, and a few credit card layouts are
-not compared with printed totals. See the [full list](docs/architecture.md#10-known-limitations).
+not compared with printed totals. See the [full list](docs/architecture.md#12-known-limitations).
 
 ## License
 
