@@ -5,8 +5,8 @@
 
 ## Context
 
-Database changes need to be applied in order, from GitHub Actions, to a private
-database that holds real financial data.
+Database changes need to be applied in order, from GitHub Actions, without losing
+stored data.
 
 ## Decision
 
@@ -19,7 +19,7 @@ takes a database lock and rejects statements that would delete stored data.
 | Option | Why not |
 |---|---|
 | Alembic | Mature, but built around SQLAlchemy, which this project does not use |
-| Flyway | Mature and SQL-based, but needs a direct database connection, and the database is private |
+| Flyway | Mature and SQL-based, but needs a direct database connection |
 
 ## Consequences
 
@@ -28,8 +28,6 @@ takes a database lock and rejects statements that would delete stored data.
   alternative.
 - **Failures:** the runner stops at the first file that fails. A later push does
   not select the remaining files, so the maintainer must run them manually.
-- **Known gap:** the safety checks do not cover procedural code or dynamic SQL.
-  The runner only requires a comment that records their review.
 
 ## Revisit when
 
