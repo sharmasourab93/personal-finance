@@ -20,6 +20,9 @@ from book_keeper.statement_readers.readers.credit_cards import (
     IciciCreditCardReader,
     SbiCreditCardReader,
 )
+from book_keeper.statement_readers.readers.epf_passbook import (
+    EpfPassbookReader,
+)
 from book_keeper.statement_readers.readers.nps_statement import (
     NpsStatementReader,
 )
@@ -73,6 +76,7 @@ def build_default_service() -> StatementExtractionService:
             CdslCasReader(),
             NpsStatementReader(),
             SalarySlipReader(),
+            EpfPassbookReader(),
         ]
     )
 

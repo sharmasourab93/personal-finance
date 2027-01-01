@@ -32,10 +32,18 @@ SOURCES = {
                tax::text
         FROM source.metal_purchases""",
     "retirement": """
-        SELECT transaction_id, account, share, kind, transaction_date,
-               salary_month, amount::text, bank_record_id,
-               salary_statement_uuid
-        FROM source.retirement_transactions""",
+        SELECT t.transaction_id, t.account, t.share, t.kind,
+               t.transaction_date, t.salary_month, t.amount::text,
+               t.bank_record_id,
+               -- A passbook row has no slip of its own. The slip of its
+               -- month can arrive before or after it.
+               coalesce(t.salary_statement_uuid, (
+                   SELECT s.statement_uuid FROM source.v_salary_by_month AS s
+                   WHERE t.statement_uuid IS NOT NULL
+                     AND s.month = t.salary_month AND s.provident_fund > 0
+                   ORDER BY s.statement_uuid LIMIT 1
+               )) AS salary_statement_uuid
+        FROM source.retirement_transactions AS t""",
     "bonds": "SELECT bond_code, status FROM source.bonds",
     "bond_transactions": """
         SELECT transaction_id, bond_code, transaction_date, kind, units::text,

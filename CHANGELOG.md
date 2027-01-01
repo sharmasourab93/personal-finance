@@ -4,26 +4,34 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
-### One monthly run on the 25th (#57)
+### EPF passbooks (#60)
 
-- The scans of all statements and alerts moved from the 1st to the 25th at 02:00 India time, when the statements and card
-  bills for the month before have normally arrived.
-- The ledger now starts by itself, on the 25th at 02:45. Before, a person had to start it.
+- BookKeeper reads the yearly EPF passbooks. The opening balance, every total and the closing balance must agree.
+- A passbook of a running year can be uploaded again later. Only the missing rows are added. A changed or lost row is refused,
+  and a person reviews it.
+- Migration `0065` keeps the passbook, the employer account and the printed date of each row. EPF rows that were typed before
+  must be linked to their passbook rows first.
 
-### Documentation that matches the system (#54)
+## January 2027
 
-- The [architecture](docs/architecture.md) and the [data model](docs/data-model.md) describe what is live on `dev`, with new
-  diagrams. Each module has a README, and the [ledger](docs/lld/ledger.md) and the [gains](docs/lld/investment-gains.md) have
-  low-level designs.
-- [One page of proposals](docs/proposals.md) replaces the pages of each phase. The dashboard is next.
-
-### One deployment workflow for every Lambda
+### One deployment workflow for every Lambda (#59, 2027-01-02)
 
 - **Deploy Personal Finance Lambda** deploys the Email Reader, BookKeeper, the ledger, or all of them. It can also only
   preview the changes. A new Lambda no longer needs its own workflow.
 - It replaces the three workflows that each deployed one Lambda.
 
-## January 2027
+### One monthly run on the 25th (#57, 2027-01-02)
+
+- The scans of all statements and alerts moved from the 1st to the 25th at 02:00 India time, when the statements and card
+  bills for the month before have normally arrived.
+- The ledger now starts by itself, on the 25th at 02:45. Before, a person had to start it.
+
+### Documentation that matches the system (#54, 2027-01-02)
+
+- The [architecture](docs/architecture.md) and the [data model](docs/data-model.md) describe what is live on `dev`, with new
+  diagrams. Each module has a README, and the [ledger](docs/lld/ledger.md) and the [gains](docs/lld/investment-gains.md) have
+  low-level designs.
+- [One page of proposals](docs/proposals.md) replaces the pages of each phase. The dashboard is next.
 
 ### Investment gains (#50 to #53, #55, 2027-01-01)
 

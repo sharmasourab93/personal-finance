@@ -223,7 +223,7 @@ flowchart TD
 ```
 
 The path of the file decides what BookKeeper does with it: a statement, a salary slip, an investment email or an alert.
-Some records have no document that can be read, such as gold, bonds and provident funds. A person types them once.
+Some records have no document that can be read, such as gold, bonds and PPF. A person types them once.
 
 ### 7.2 Saving a document once
 

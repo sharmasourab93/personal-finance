@@ -22,7 +22,7 @@ the documents, what they mean and the gains. This page covers what is stored, an
 10. [Money](#10-money)
 11. [Schema changes](#11-schema-changes)
 
-Everything here exists on `dev`, up to migration `0064`.
+Everything here exists on `dev`, up to migration `0065`.
 
 ## 1. Layers
 
@@ -125,7 +125,7 @@ the BookKeeper Lambda only adds rows.
 | `charge_source_tracker` | One charge for a segment, with the printed sign | A charge that is not printed is not stored |
 | `asset_source_tracker` | One holding, movement, pledge or fund row in a CDSL statement | A movement is never a purchase. A March statement repeats the whole year, so do not add movements across statements. |
 | `pension_source_tracker` | One contribution (`receipt`), its units (`allotment`), a `charge`, a switch or a `holding` of NPS | An allotment is the split of a receipt. Read `v_pension_movements`, which picks one source for each month. |
-| `retirement_transactions` | One entry of a PPF statement or an EPF passbook: an opening balance, a deposit, interest, a transfer or a withdrawal | A PPF deposit points to its bank row, and an EPF contribution to its salary slip. Interest has neither. `v_retirement_balances` adds up each account. |
+| `retirement_transactions` | One deposit, interest, transfer or withdrawal of EPF or PPF, for each share | EPF comes from passbooks. A newer passbook of the same year adds only the rows that are missing, and a saved row never changes. PPF is typed, and a deposit points to its bank row. `v_retirement_balances` adds up each account. |
 | `salary_source_tracker` | One `earning`, `deduction` or `employer` line of a slip | Net pay is in the document metadata, and is the same money as the bank credit |
 | `us_transactions` | One movement in the US account, in dollars | From an email, or typed. `v_us_cash` is an estimate until the yearly tax is typed in. |
 

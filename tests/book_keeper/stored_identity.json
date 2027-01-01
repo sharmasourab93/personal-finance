@@ -129,6 +129,11 @@
     "document_key": "d8f2f4ebe8164a6d1ede07f6f6855b7cb20eb130b757fe2d16c88a3bcecff04a",
     "stored_values": "df115eed8ba82463469e48c7664d57fa12d9ed80c40edad7f07e694aa2c3d9c9"
   },
+  "epf_passbook": {
+    "fingerprint": "98d8421d52ef682f92f4cd0a3dd704a082b5fa08375b0ff8967162251f66cc62",
+    "document_key": "3464fdf43da7612e26da3f3c54f92d6899b9eb1ff17f6e3cdc795985793561ee",
+    "stored_values": "a109be983082b54da1459f997ffbc0029aa9d30410751af57f35cc469f5e947d"
+  },
   "coin_report_v1, allotment": {
     "fingerprint": "bd5510361fba000c21f2740a0a317382bf4c5f3debc71a8531b80f9ea6739a1f",
     "document_key": "5df0dcf24f160df24d8b32103796cb1cd660853d1d04b6688783f09c6c6638dc",

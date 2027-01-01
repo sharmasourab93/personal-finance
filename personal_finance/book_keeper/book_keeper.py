@@ -7,6 +7,7 @@ from botocore.exceptions import ClientError
 
 from book_keeper.database_writer.aurora_writer import (
     AuroraWriter,
+    PassbookNotLinkedError,
     StatementBusyError,
     StatementPersistenceError,
     StatementRevisionConflict,
@@ -68,6 +69,7 @@ class MessageProcessingError(RuntimeError):
 
 
 PERMANENT_FAILURES = (
+    PassbookNotLinkedError,
     StatementRevisionConflict,
     InvalidStatementMessage,
     ExtractionError,
@@ -345,6 +347,7 @@ def failure_code(error: Exception) -> str:
         cause = cause.__cause__
 
     reasons = (
+        (PassbookNotLinkedError, "passbook_not_linked"),
         (StatementRevisionConflict, "statement_revision_conflict"),
         (NotificationConflict, "notification_conflict"),
         (UnsupportedNotificationPath, "unsupported_notification_path"),
