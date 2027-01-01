@@ -14,6 +14,12 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## January 2027
 
+### One deployment workflow for every Lambda (#59, 2027-01-02)
+
+- **Deploy Personal Finance Lambda** deploys the Email Reader, BookKeeper, the ledger, or all of them. It can also only
+  preview the changes. A new Lambda no longer needs its own workflow.
+- It replaces the three workflows that each deployed one Lambda.
+
 ### One monthly run on the 25th (#57, 2027-01-02)
 
 - The scans of all statements and alerts moved from the 1st to the 25th at 02:00 India time, when the statements and card

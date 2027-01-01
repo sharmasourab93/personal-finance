@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
+# Upload the ZIPs of one Lambda and prepare its parameters: package-lambda.sh <name>.
 # Run from the repository root with the environment supplied by the Lambda workflow.
 { set +xv; } 2>/dev/null
 set -euo pipefail
 umask 077
+NAME="${1:?Name the Lambda to package.}"
+# The settings of each Lambda. Artifact and connection parameters are added below.
+case "$NAME" in
+  book-keeper) SETTINGS="$(<infra/params/lambda-bookkeeper-statement.json)" ;;
+  email-reader) SETTINGS='[{"ParameterKey": "ReservedConcurrentExecutions", "ParameterValue": "0"}]' ;;
+  # Each ledger run stores the commit of its code.
+  ledger) SETTINGS="[{\"ParameterKey\": \"CodeVersion\", \"ParameterValue\": \"$GITHUB_SHA\"}]" ;;
+  *) echo "::error::Unknown Lambda: $NAME" >&2; exit 1 ;;
+esac
 AWS_ERROR_FILE="$(mktemp "$RUNNER_TEMP/lambda-package-error.XXXXXX")"
 trap 'rm -f -- "$AWS_ERROR_FILE"' EXIT
 aws_safe() {
@@ -29,9 +39,9 @@ aws_safe() {
       *AccessDenied*|*UnauthorizedOperation*|*Forbidden*|*"(403)"*)
         case "$operation" in
           PutObject|CreateMultipartUpload|UploadPart|CompleteMultipartUpload)
-            reason="S3 artifact upload denied. Check the deployment role's s3:PutObject permission on lambda-artifacts/book-keeper/* and any explicit denies." ;;
+            reason="S3 artifact upload denied. Check the deployment role's s3:PutObject permission on lambda-artifacts/$NAME/* and any explicit denies." ;;
           HeadObject|GetObject)
-            reason="S3 artifact read/check denied. Check the deployment role's s3:GetObject permission on lambda-artifacts/book-keeper/* and any explicit denies." ;;
+            reason="S3 artifact read/check denied. Check the deployment role's s3:GetObject permission on lambda-artifacts/$NAME/* and any explicit denies." ;;
           DescribeStacks)
               reason="Stack lookup denied. Check the deployment role's cloudformation:DescribeStacks permission." ;;
           ValidateTemplate)
@@ -61,23 +71,22 @@ aws_safe() {
     return "$status"
   fi
 }
-FUNCTION_SUFFIX="$(jq -er '.[] | select(.ParameterKey == "FunctionNameSuffix") | .ParameterValue' "$PARAM_FILE" 2>/dev/null)"
 PREFIX="personal-finance-${ENV_NAME}"
-STACK_NAME="${PREFIX}-${FUNCTION_SUFFIX}-lambda"
-PARAMETERS="$RUNNER_TEMP/book-keeper-lambda-parameters.json"
-TEMPLATE="infra/cfn/book-keeper-lambda.yml"
-CODE_ZIP="$RUNNER_TEMP/book-keeper-lambda.zip"
-DEPENDENCIES_ZIP="$RUNNER_TEMP/book-keeper-dependencies.zip"
+STACK_NAME="${PREFIX}-${NAME}-lambda"
+PARAMETERS="$RUNNER_TEMP/$NAME-lambda-parameters.json"
+TEMPLATE="infra/cfn/$NAME-lambda.yml"
+CODE_ZIP="$RUNNER_TEMP/$NAME-lambda.zip"
+DEPENDENCIES_ZIP="$RUNNER_TEMP/$NAME-dependencies.zip"
 [[ -s "$TEMPLATE" ]] || {
-  echo "::error::The BookKeeper CloudFormation source template is missing or empty." >&2
+  echo "::error::The $NAME CloudFormation source template is missing or empty." >&2
   exit 1
 }
 [[ -s "$CODE_ZIP" && -s "$DEPENDENCIES_ZIP" ]] || {
-  echo "::error::The BookKeeper function or dependency layer ZIP is missing or empty." >&2
+  echo "::error::The $NAME function or dependency layer ZIP is missing or empty." >&2
   exit 1
 }
 AURORA_PARAMETERS='[]'
-if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue == "true")' "$PARAM_FILE" >/dev/null 2>&1; then
+if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue == "true")' <<< "$SETTINGS" >/dev/null 2>&1; then
   AURORA_STACK="$(aws_safe cloudformation describe-stacks --stack-name "${PREFIX}-book-keeper-aurora" \
     --query 'Stacks[0].{StackStatus:StackStatus,Outputs:Outputs}' --output json)"
   AURORA_PARAMETER="$(aws_safe ssm get-parameter --name "/personal-finance/${ENV_NAME}/book-keeper/aurora-connection" \
@@ -113,7 +122,7 @@ BUCKET="$(aws_safe cloudformation describe-stacks --stack-name "${PREFIX}-attach
   echo "::error::The attachment stack must expose a nonempty AttachmentBucketName output." >&2
   exit 1
 }
-ARTIFACT_KEY="lambda-artifacts/book-keeper/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+ARTIFACT_KEY="lambda-artifacts/$NAME/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 CODE_KEY="$ARTIFACT_KEY.zip"
 DEPENDENCIES_KEY="$ARTIFACT_KEY-dependencies.zip"
 
@@ -130,8 +139,8 @@ jq --arg environment "$ENV_NAME" --argjson aurora "$AURORA_PARAMETERS" \
       {ParameterKey: "DependenciesKey", ParameterValue: $dependencies}
     ]
   + $aurora
-' "$PARAM_FILE" > "$PARAMETERS" 2>/dev/null || {
-    echo "::error::Could not prepare Lambda parameters. Check the selected parameter file." >&2
+' <<< "$SETTINGS" > "$PARAMETERS" 2>/dev/null || {
+    echo "::error::Could not prepare Lambda parameters. Check the settings of $NAME." >&2
     exit 1
   }
 mask() {
@@ -141,7 +150,7 @@ mask() {
     printf '::add-mask::%s\n' "$value"
   fi
 }
-for value in "$AWS_ACCOUNT_ID" "$BUCKET" "${PREFIX}-${FUNCTION_SUFFIX}" "${PREFIX}-${FUNCTION_SUFFIX}-lambda-role"; do mask "$value"; done
+for value in "$AWS_ACCOUNT_ID" "$BUCKET" "${PREFIX}-${NAME}" "${PREFIX}-${NAME}-lambda-role"; do mask "$value"; done
 while IFS= read -r value; do mask "$value"; done < <(
   jq -r '.[] | select(.ParameterKey == "AuroraClusterArn" or .ParameterKey == "AuroraSecretArn") |
          .ParameterValue' "$PARAMETERS"
