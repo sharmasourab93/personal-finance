@@ -51,6 +51,32 @@ class SbiCreditCardReaderTests(TestCase):
             result.metadata["summary"]["due_rounding_adjustment"], "-0.05"
         )
 
+    def test_printed_credit_limit_is_stored(self) -> None:
+        limits = (
+            "Credit Limit ( ` ) (including cash) "
+            "Cash Limit ( ` )(as part of credit limit) Statement Date\n"
+            "1,00,000.00 30,000.00 30 Sep 2026\n"
+            "Available Credit Limit ( ` ) Available Cash Limit ( ` ) "
+            "Payment Due Date\n"
+            "90,000.00 20,000.00 20 Oct 2026\n"
+        )
+        reader = SbiCreditCardReader()
+        for printed, expected in (
+            (limits, "100000.00"),
+            # Only what is left of the limit must not be taken for the limit.
+            (limits.split("\n", 2)[2], None),
+            ("", None),
+        ):
+            with self.subTest(expected=expected):
+                result = reader.read(
+                    sbi_card_context(
+                        summary=SBI_CARD_SUMMARY.replace(
+                            "ACCOUNT SUMMARY", printed + "ACCOUNT SUMMARY"
+                        )
+                    )
+                )
+                self.assertEqual(result.metadata.get("credit_limit"), expected)
+
     def test_registry_selects_card_from_content_without_filename(self) -> None:
         service = build_default_service()
         self.assertIsInstance(

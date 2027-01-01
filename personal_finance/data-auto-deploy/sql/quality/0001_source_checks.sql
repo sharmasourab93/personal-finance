@@ -7,8 +7,8 @@ DROP VIEW IF EXISTS quality.v_source_checks;
 DROP VIEW IF EXISTS quality.v_findings;
 DROP VIEW IF EXISTS quality.v_statements;
 
--- Typed by hand, because no reader stores the limit. Add a row when the bank
--- changes it. Never add real rows to this repository.
+-- Typed by hand, for statements that do not store their own limit. Add a row
+-- when the bank changes it. Never add real rows to this repository.
 CREATE TABLE IF NOT EXISTS quality.card_limits (
     reader text NOT NULL,
     account_last4 text NOT NULL CHECK (account_last4 ~ '^[0-9]{4}$'),
@@ -54,7 +54,8 @@ WITH facts AS (
                AS closing,
            -- Some cards print the amount owed in whole rupees.
            coalesce(b.statement_metadata -> 'summary' ->> 'due_rounding_adjustment',
-                    '0')::numeric AS rounding
+                    '0')::numeric AS rounding,
+           (b.statement_metadata ->> 'credit_limit')::numeric AS credit_limit
     FROM source.bookkeeper_tracker AS b
     LEFT JOIN source.source_tracker AS t USING (statement_uuid)
     WHERE b.status = 'COMPLETED' AND b.document_type = 'STATEMENT'
@@ -77,7 +78,7 @@ WITH facts AS (
 )
 SELECT n.statement_uuid, n.reader, n.kind, a.account, n.account_last4,
        n.printed_period, n.first_day, n.last_day, n.debits, n.credits,
-       n.opening, n.closing, n.rounding
+       n.opening, n.closing, n.rounding, n.credit_limit
 FROM named AS n LEFT JOIN accounts AS a USING (reader, account_last4);
 
 -- One row for each thing that was checked. This prints private values.
@@ -273,12 +274,12 @@ WITH scope AS (
     UNION ALL
     SELECT 'card within its limit', c.reader, c.account, c.statement_uuid::text,
            c.last_day,
-           CASE WHEN c.closing IS NULL OR l.credit_limit IS NULL THEN 'NOT CHECKED'
-                WHEN c.closing > l.credit_limit THEN 'LOOK' ELSE 'OK' END,
+           CASE WHEN c.closing IS NULL OR m.credit_limit IS NULL THEN 'NOT CHECKED'
+                WHEN c.closing > m.credit_limit THEN 'LOOK' ELSE 'OK' END,
            CASE WHEN c.closing IS NULL THEN 'the amount owed is not stored'
-                WHEN l.credit_limit IS NULL THEN 'type the limit into card_limits'
+                WHEN m.credit_limit IS NULL THEN 'type the limit into card_limits'
                 ELSE 'amount owed against the limit' END,
-           l.credit_limit, c.closing
+           m.credit_limit, c.closing
     FROM compared AS c
     LEFT JOIN LATERAL (
         SELECT k.credit_limit FROM quality.card_limits AS k
@@ -286,6 +287,10 @@ WITH scope AS (
           AND k.valid_from <= c.last_day
         ORDER BY k.valid_from DESC LIMIT 1
     ) AS l ON true
+    -- The limit that the statement prints comes before a typed one.
+    CROSS JOIN LATERAL (
+        SELECT coalesce(c.credit_limit, l.credit_limit) AS credit_limit
+    ) AS m
     WHERE c.kind = 'credit_card'
 )
 SELECT f.check_name, f.source, f.account, f.finding_date,
