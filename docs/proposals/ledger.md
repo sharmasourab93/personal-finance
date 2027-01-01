@@ -330,7 +330,7 @@ How the design principles apply:
 [One stack](../../infra/cfn/ledger-lambda.yml) holds the Lambda and its dependency layer. It
 exists only on dev. The Lambda runs in the private subnets and reaches the Data API through the NAT instance, like
 BookKeeper. Its schedule is in the [EventBridge stack](../../infra/cfn/eventbridge.yml), with the ones for email.
-Alarms get a stack of their own later. Until then, a failure shows only in the logs and in `ledger.runs`.
+Alarms have a [stack of their own](../monitoring.md).
 
 **The first time**, in this order:
 

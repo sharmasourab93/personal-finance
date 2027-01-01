@@ -13,10 +13,10 @@
   },
   {
     "ParameterKey": "QueueVisibilityTimeout",
-    "ParameterValue": "900"
+    "ParameterValue": "150"
   },
   {
     "ParameterKey": "MaxReceiveCount",
-    "ParameterValue": "5"
+    "ParameterValue": "3"
   }
 ]

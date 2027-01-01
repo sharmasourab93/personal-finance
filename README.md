@@ -84,7 +84,7 @@ to the code.
 
 ## Limitations
 
-There are no alarms for failed messages, and two ICICI card layouts are not
+[Alarms](docs/monitoring.md) send no messages yet, and two ICICI card layouts are not
 compared with printed totals. See the [full list](docs/architecture.md#known-limitations).
 
 ## License

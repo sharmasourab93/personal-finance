@@ -76,12 +76,12 @@ Resources:
       SqsManagedSseEnabled: true
       MessageRetentionPeriod: 345600
       # Lambda rejects a value below its own timeout, so keep this just above it.
-      # It applies after a crash or timeout. The function shortens it to 45
-      # seconds for a task that it reports as failed.
+      # It applies after a crash or timeout. The function shortens it to two
+      # minutes for a task that it reports as failed.
       VisibilityTimeout: 960
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt ExtractionDeadLetterQueue.Arn
-        maxReceiveCount: 2
+        maxReceiveCount: 3
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -277,7 +277,7 @@ Resources:
       FunctionName: !Ref LambdaFunction
       EventSourceArn: !GetAtt ExtractionQueue.Arn
       BatchSize: 1
-      # Throttled tasks would use up their two attempts without running.
+      # Throttled tasks would use up their three attempts without running.
       ScalingConfig:
         MaximumConcurrency: 2
       FunctionResponseTypes: [ReportBatchItemFailures]

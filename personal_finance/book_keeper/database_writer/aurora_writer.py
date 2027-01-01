@@ -152,7 +152,7 @@ class AuroraWriter:
             )
             VALUES (
                 :bucket, :key, :version_id, :document_type, 'IN_PROGRESS', 1,
-                CAST(:token AS uuid), CURRENT_TIMESTAMP + INTERVAL '3 minutes'
+                CAST(:token AS uuid), CURRENT_TIMESTAMP + INTERVAL '125 seconds'
             )
             ON CONFLICT (s3_bucket, s3_key, s3_version_id) DO UPDATE SET
                 status = 'IN_PROGRESS',

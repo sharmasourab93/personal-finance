@@ -37,7 +37,6 @@ import os
 import sys
 from pathlib import Path
 from unittest.mock import Mock, patch
-from botocore.exceptions import ReadTimeoutError
 
 root = Path.cwd().resolve()
 sys.path.insert(0, str(root))
@@ -46,13 +45,15 @@ config = dict(region='ap-south-1', cluster_arn='db', secret_arn='secret', databa
 ssm, api, probe = Mock(), Mock(), Mock()
 ssm.get_parameter.return_value = {'Parameter': {'Type':'SecureString', 'Value':json.dumps(config)}}
 ready = {'records':[[{'longValue':1}]]}
-probe.execute_statement.side_effect = [ReadTimeoutError(endpoint_url='offline'), ready, ready]
+probe.execute_statement.side_effect = [ready, ready]
 with patch('boto3.client', side_effect=[ssm,api,probe]) as clients:
     entry = importlib.import_module(sys.argv[1])
     from book_keeper.book_keeper import BookKeeper
     from book_keeper.statement_readers.statement_extraction_service import StatementExtractionService
     assert entry.BookKeeper is BookKeeper
     assert root in Path(importlib.import_module('book_keeper').__file__).parents
+    clients.assert_not_called()
+    assert entry.handler({}, None) == {'aurora_connected':True}
     assert isinstance(entry.BOOK_KEEPER.statement_reader, StatementExtractionService)
     assert entry.BOOK_KEEPER.database_writer.client is entry.AURORA_CLIENT
     # Lambda leaves the root at WARNING, which hid every successful run.
@@ -64,11 +65,10 @@ with patch('boto3.client', side_effect=[ssm,api,probe]) as clients:
     assert probe.execute_statement.call_args.kwargs['sql'] == 'SELECT 1'
     probe.close.assert_not_called()
     api.execute_statement.assert_not_called()
-    for _ in range(2):
-        assert entry.handler({}, None) == {'aurora_connected':True}
+    assert entry.handler({}, None) == {'aurora_connected':True}
     ssm.get_parameter.assert_called_once_with(Name='/test/connection',WithDecryption=True)
     assert clients.call_count == 3
-    assert probe.execute_statement.call_count == 3
+    assert probe.execute_statement.call_count == 2
     assert all(call.kwargs['sql'] == 'SELECT 1' for call in probe.execute_statement.call_args_list)
     api.execute_statement.assert_not_called()
     api.close.assert_not_called()

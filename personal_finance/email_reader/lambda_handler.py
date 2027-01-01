@@ -6,6 +6,7 @@ Composition of the selected use case and its secrets is invocation scoped.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import Mapping
@@ -155,8 +156,10 @@ def _run_extraction_queue(
             # SQS cannot accept a partial failure without a message ID.
             raise EmailReaderError("invalid_sqs_message_id")
 
+        item = message_id
         try:
             identity = read_extraction_task(record, queue_arn)
+            item = identity["message_id"]
             result = extraction.run(
                 identity["connection_id"], identity["message_id"], context
             )
@@ -170,10 +173,17 @@ def _run_extraction_queue(
                 if isinstance(error, EmailReaderError)
                 else type(error).__name__
             )
-        logger.warning(
-            "Email extraction queue task failed [record_index=%d reason=%s]",
-            record_index,
-            reason,
+        # The alarm in infra/cfn/monitoring.yml looks for this line.
+        attempt = record.get("attributes", {}).get("ApproximateReceiveCount")
+        logger.error(
+            json.dumps(
+                {
+                    "event": "failure",
+                    "reason": reason,
+                    "item": item,
+                    "attempt": int(attempt or 1),
+                }
+            )
         )
         failures.append({"itemIdentifier": message_id})
         if queue is None or not queue.retry_soon(record.get("receiptHandle")):

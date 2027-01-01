@@ -7,7 +7,7 @@
   { "ParameterKey": "SourceQueueName", "ParameterValue": "sqs-attachment-ingestion" },
   { "ParameterKey": "InputObjectPrefix", "ParameterValue": "pfin-sourab/statements/" },
   { "ParameterKey": "UseAuroraConnection", "ParameterValue": "true" },
-  { "ParameterKey": "MemorySize", "ParameterValue": "512" },
+  { "ParameterKey": "MemorySize", "ParameterValue": "1024" },
   { "ParameterKey": "TimeoutSeconds", "ParameterValue": "120" },
   { "ParameterKey": "LogRetentionDays", "ParameterValue": "14" }
 ]

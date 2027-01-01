@@ -74,7 +74,7 @@ def _transient_reason(error: Exception) -> str | None:
 
 
 def _read_parameter(name: str) -> dict[str, Any]:
-    """Resolve configuration at import with one short retry."""
+    """Resolve configuration with one short retry."""
     with closing(boto3.client("ssm", config=_SSM_CONFIG)) as ssm:
         for attempt in range(2):
             try:
@@ -166,12 +166,6 @@ class AuroraClient:
         if response.get("records") != [[{"longValue": 1}]]:
             raise AuroraStartupError("aurora_probe_invalid_result")
         return None
-
-    def verify_connection(self) -> None:
-        """Start a possible resume at import. The handler waits for readiness."""
-        reason = self._probe_once()
-        if reason:
-            logger.warning("Aurora startup probe deferred [reason=%s]", reason)
 
     def wait_until_ready(self, *, timeout_seconds: float) -> None:
         """Retry only SELECT 1, allowing time for each request and backoff."""

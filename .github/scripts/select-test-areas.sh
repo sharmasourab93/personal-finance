@@ -13,6 +13,20 @@ fi
 areas=()
 while IFS= read -r file; do
   case "$file" in
+    # The alarms depend on names in the code and in the other templates.
+    personal_finance/email_reader/lambda_handler.py)
+      areas+=(email_reader monitoring) ;;
+    personal_finance/book_keeper/lambda_handler.py | \
+      personal_finance/book_keeper/database_writer/aurora_writer.py)
+      areas+=(book_keeper monitoring) ;;
+    personal_finance/ledger/lambda_handler.py | \
+      personal_finance/ledger/runner.py)
+      areas+=(ledger monitoring) ;;
+    infra/cfn/monitoring.yml | infra/params/monitoring.json | \
+      infra/cfn/book-keeper-lambda.yml | infra/cfn/email-reader-lambda.yml | \
+      infra/cfn/sqs.yml | infra/params/lambda-bookkeeper-statement.json | \
+      tests/monitoring/*)
+      areas+=(email_reader monitoring) ;;
     personal_finance/book_keeper/* | tests/book_keeper/* | \
       .github/scripts/build-lambda.sh)
       areas+=(book_keeper) ;;
@@ -24,14 +38,14 @@ while IFS= read -r file; do
       .github/workflows/invoke-email-discovery.yml | \
       infra/cfn/eventbridge.yml | \
       infra/params/email-discovery-schedules.json)
-      areas+=(email_reader ledger) ;;
+      areas+=(email_reader ledger monitoring) ;;
     personal_finance/data-auto-deploy/* | tests/data_auto_deploy/* | \
       .github/scripts/select-schema-files.py)
       areas+=(data_auto_deploy) ;;
     personal_finance/ledger/* | tests/ledger/* | \
       .github/scripts/build-ledger-lambda.sh | \
       infra/cfn/ledger-lambda.yml)
-      areas+=(ledger) ;;
+      areas+=(ledger monitoring) ;;
     tests/privacy/* | .githooks/* | .gitignore | \
       .github/scripts/check-sensitive-data.py | \
       .github/sensitive-data-allowlist.txt)
@@ -41,7 +55,7 @@ while IFS= read -r file; do
       .github/scripts/check-lambda-package.py | \
       .github/scripts/select-test-areas.sh | \
       .github/workflows/personal-finance-unittests.yml)
-      areas+=(book_keeper email_reader ledger data_auto_deploy privacy) ;;
+      areas+=(book_keeper email_reader ledger data_auto_deploy monitoring privacy) ;;
   esac
 done <<< "$files"
 
