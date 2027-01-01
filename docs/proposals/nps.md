@@ -159,7 +159,7 @@ statement for each missing year is enough, plus monthly ones for the current yea
 
 ## Go live
 
-The flow is the existing one. The Email Reader unlocks each PDF and stores it in S3. The S3
+The flow is the existing one. The Email Reader collects each PDF in S3. The S3
 event starts BookKeeper, which writes the rows. The permissions and the event already cover
 `statements/investments/`, so no new bucket or trigger is needed.
 

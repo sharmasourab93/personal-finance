@@ -103,7 +103,7 @@ The deployment role needs these permissions for the last step:
 | `dynamodb_throttled` | Too many DynamoDB requests. The next attempt can work. |
 | `dynamodb_transport_failed` | DynamoDB could not be reached. Check the NAT instance or the endpoint. |
 | `empty_pdf` | The PDF has no pages. |
-| `encrypted_pdf_rejected` | The unlocked PDF still has a password. |
+| `encrypted_pdf_rejected` | The PDF still has a password. |
 | `env_requires_external_resolution` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
 | `extraction_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
 | `extraction_queue_initialization_failed` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
@@ -195,7 +195,7 @@ The deployment role needs these permissions for the last step:
 | `pdf_library_unavailable` | The PDF library is missing. Deploy the Email Reader again. |
 | `pdf_password_invalid` | The password does not open the PDF. Correct it in the statement passwords parameter. |
 | `pdf_password_unavailable` | The label has no PDF password. Add it to the statement passwords parameter. |
-| `pdf_rewrite_failed` | The unlocked PDF could not be written. |
+| `pdf_rewrite_failed` | The PDF could not be prepared for BookKeeper. |
 | `persistence_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
 | `processing_type_mismatch` | The email was registered as a statement but is an alert, or the other way round. Check its label. |
 | `provider_routing_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |

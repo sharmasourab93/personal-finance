@@ -81,7 +81,7 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 | ID | The system must | Status |
 |---|---|---|
 | F1 | Find new messages in selected Gmail labels, on a schedule or on request | Live |
-| F2 | Unlock password-protected PDFs and store them. A person can also upload a document by hand. | Live |
+| F2 | Read password-protected PDFs. A person can also upload a document by hand. | Live |
 | F3 | Read bank account and credit card statements of popular Indian banks | Live |
 | F4 | Read investment, pension and salary documents | Live |
 | F5 | Read transaction alerts, and join each one to its statement row when the statement arrives | Live |

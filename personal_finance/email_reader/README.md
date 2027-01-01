@@ -24,7 +24,7 @@ flowchart TD
 
 1. **Discover.** It reads each label from its last checkpoint, and records every new message once.
 2. **Queue.** Each new record becomes one task, so that one failed email can be tried again alone.
-3. **Extract.** A PDF is unlocked and stored. An alert or investment email becomes JSON with only the fields that are needed.
+3. **Extract.** The attached PDF is read and passed on. An alert or investment email becomes JSON with only the fields that are needed.
 
 All three steps are the same Lambda. The kind of event decides which step runs.
 

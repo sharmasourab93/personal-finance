@@ -132,8 +132,7 @@ document.
 [Attachment rules](../../personal_finance/email_reader/core/attachment_selection.py)
 operate at extraction. The proposed routing records a per-attachment outcome
 and sends unknown PDFs under an opted-in label to the `unsupported/` folder
-inside its prefix. BookKeeper acknowledges those files unopened. The normal
-exporter unlocks archived PDFs, which needs a retention and access review.
+inside its prefix. BookKeeper acknowledges those files unopened.
 `PDF_RULES` names the two PDF labels. Nothing is deployed yet.
 
 ## 2B.3 Zerodha Combined Contract Note

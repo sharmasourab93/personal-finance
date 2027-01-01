@@ -99,7 +99,7 @@ rules to the two PDF labels.
 
 Unknown PDFs under an opted-in label go to the `unsupported/` folder inside that
 label's own prefix, so the label needs one settings entry. No password is stored in
-source. The normal exporter unlocks the files first. BookKeeper receives their events and
+source. BookKeeper receives their events and
 acknowledges them without opening the files.
 An unreadable PDF receives a failed outcome and later attachments continue.
 Transport failures remain retryable. No live permissions have been granted.

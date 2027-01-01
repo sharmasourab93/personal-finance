@@ -19,7 +19,7 @@ It runs for one person, in one environment.
 
 ```mermaid
 flowchart LR
-    gmail["Gmail"] --> reader["Email Reader<br/>finds and unlocks"]
+    gmail["Gmail"] --> reader["Email Reader<br/>finds documents"]
     reader --> bucket[("S3<br/>documents")]
     bucket --> keeper["BookKeeper<br/>reads and checks"]
     keeper --> source[("source<br/>what documents say")]
@@ -30,7 +30,7 @@ flowchart LR
     ledger --> views["Views<br/>months, years, holdings"]
 ```
 
-1. **Collect.** The Email Reader finds new messages, unlocks their PDFs and stores them in S3.
+1. **Collect.** The Email Reader finds new messages and collects their documents in S3.
 2. **Save.** Each new file starts BookKeeper, which checks it and saves its rows.
 3. **Explain.** The ledger job matches records with each other, then applies approved rules.
 4. **Calculate.** A command works out the cost and gain of each sale.

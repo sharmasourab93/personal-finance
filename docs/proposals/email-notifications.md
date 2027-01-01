@@ -95,7 +95,7 @@ flowchart TD
     K --> L[Extract and validate one transaction]
     L --> M[Reserve JSON destination and processing time]
     M --> N[Upload version 3 JSON]
-    J --> O[Upload unlocked PDF]
+    J --> O[Upload PDF]
     N --> P[Persist successful outcome]
     O --> P
 ```
