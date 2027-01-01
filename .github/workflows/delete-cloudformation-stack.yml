@@ -4,98 +4,78 @@ on:
   workflow_dispatch:
     inputs:
       stack_name:
-        description: CloudFormation stack name to delete.
+        description: Full name of the stack, such as personal-finance-dev-monitoring.
+        type: string
         required: true
-      aws_region:
-        description: AWS region.
-        required: true
-        default: ap-south-2
+      preview_only:
+        description: List what the stack contains without deleting it.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref_name }}
+  group: delete-stack-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   delete:
     name: Delete stack
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
-
+    env:
+      ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+      STACK_NAME: ${{ inputs.stack_name }}
+      AWS_PAGER: ""
     steps:
-      - name: Configure AWS credentials
+      - name: Check the stack name
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="personal-finance-$ENV_NAME-"
+          if [[ ! "$STACK_NAME" =~ ^"$prefix"[a-z0-9-]+$ ]]; then
+            echo "::error::This branch can only delete stacks that start with $prefix."
+            exit 1
+          fi
+          case "${STACK_NAME#"$prefix"}" in
+            # These hold files, rows or the record of emails.
+            attachments | book-keeper-aurora | email-reader-tables)
+              echo "::error::This stack holds data, so this workflow never deletes it."
+              exit 1 ;;
+          esac
+
+      - name: Configure deployment role
         uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ inputs.aws_region }}
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-${{ env.ENV_NAME }}-deploy
+          role-session-name: personal-finance-delete-${{ github.run_id }}
+          role-duration-seconds: 3600
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
 
-      - name: Resolve deployment environment
-        id: deployment_env
+      # Shows names from the template only, because the logs are public.
+      - name: List what the stack contains
         shell: bash
         run: |
           set -euo pipefail
+          aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].StackStatus' --output text
+          aws cloudformation describe-stack-resources --stack-name "$STACK_NAME" \
+            --query 'StackResources[].[LogicalResourceId,ResourceType]' --output table
 
-          case "${GITHUB_REF_NAME}" in
-            main) ENV_NAME="prod" ;;
-            qa) ENV_NAME="int" ;;
-            *) ENV_NAME="dev" ;;
-          esac
-
-          echo "env_name=${ENV_NAME}" >> "$GITHUB_OUTPUT"
-
-      - name: Validate stack name
+      - name: Delete the stack
+        if: ${{ !inputs.preview_only }}
         shell: bash
         run: |
           set -euo pipefail
-
-          STACK_NAME="${{ inputs.stack_name }}"
-          ENV_NAME="${{ steps.deployment_env.outputs.env_name }}"
-
-          if [[ "$STACK_NAME" != capital-alpha-"${ENV_NAME}"-* ]]; then
-            echo "::error::Branch ${GITHUB_REF_NAME} can only delete capital-alpha-${ENV_NAME}-* stacks."
-            exit 1
-          fi
-
-      - name: Check stack status
-        id: stack_status
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          STACK_NAME="${{ inputs.stack_name }}"
-
-          STACK_STATUS="$(aws cloudformation describe-stacks \
-            --stack-name "$STACK_NAME" \
-            --query 'Stacks[0].StackStatus' \
-            --output text 2>/dev/null || true)"
-
-          if [[ -z "$STACK_STATUS" ]]; then
-            echo "::error::Stack not found: ${STACK_NAME}"
-            exit 1
-          fi
-
-          echo "stack_status=${STACK_STATUS}" >> "$GITHUB_OUTPUT"
-
-      - name: Delete stack
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          STACK_NAME="${{ inputs.stack_name }}"
-          STACK_STATUS="${{ steps.stack_status.outputs.stack_status }}"
-
-          echo "Deleting stack ${STACK_NAME} with current status ${STACK_STATUS}"
           aws cloudformation delete-stack --stack-name "$STACK_NAME"
-
-      - name: Wait for stack deletion
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          STACK_NAME="${{ inputs.stack_name }}"
-
-          aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME"
-          echo "Deleted stack ${STACK_NAME}"
+          if ! aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME"; then
+            echo "::error::The stack was not deleted. Another stack may still use it. See its events in the AWS console."
+            exit 1
+          fi
+          echo "Deleted $STACK_NAME."
