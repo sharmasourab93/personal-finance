@@ -25,6 +25,13 @@ Notable changes to this project, newest first, with the pull request and the mer
   low-level designs.
 - [One page of proposals](docs/proposals.md) replaces the pages of each phase. The dashboard is next.
 
+### Smaller modules for Gmail and the CDSL statement
+
+- The [CDSL reader](personal_finance/book_keeper/statement_readers/readers/cdsl_cas) is now a package with a module for each
+  part of the statement. The [Gmail reader](personal_finance/email_reader/gmail) keeps the Gmail operations, and separate
+  modules send the requests, follow the pages and find the attachments.
+- Nothing changes in what they read, save or refuse.
+
 ### Delete a stack safely
 
 - **Delete CloudFormation Stack** now works for the stacks of this project. It only lists the contents unless the preview
