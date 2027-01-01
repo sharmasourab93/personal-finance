@@ -21,7 +21,7 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 - **Deploy Personal Finance Lambda** deploys the Email Reader, BookKeeper, the ledger, or all of them. It can also only
   preview the changes. A new Lambda no longer needs its own workflow.
-- The three old workflows stay until the new one has deployed each Lambda once.
+- It replaces the three workflows that each deployed one Lambda.
 
 ## January 2027
 
