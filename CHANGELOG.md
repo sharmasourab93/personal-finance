@@ -148,7 +148,6 @@ by merged pull request, newest first. Dates are merge dates.
   a workflow that deploys it. Deploy it before the EventBridge stack, which now needs it.
 - The job has its own Aurora client, which logs every attempt to reach a paused database. A refused
   database login is now reported as `login_failed`.
-- For now the job uses the database login of BookKeeper. Its own login, `ledger_writer`, follows later.
 - The discovery schedules file and **Invoke Scheduled Event**, which was Invoke Email Discovery, also
   hold the events of the ledger. Its monthly schedule is off.
 - Every part of the job logs what it did, with counts and reasons but no private values.

@@ -32,8 +32,6 @@ A later match can replace a rule, but nothing replaces a person's decision. Ever
 - **Good:** every figure can be followed back to a page of a statement.
 - **Cost:** a new record shows up in summaries only after a ledger run.
 - **Cost:** the views depend on columns of `source`, so the type of such a column cannot change freely.
-- **Known gap:** both Lambdas still use the admin login, so the separation is kept by the code and not by the database. The
-  logins `bookkeeper_writer` and `ledger_writer` are ready for it.
 
 ## Revisit when
 

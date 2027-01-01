@@ -3,7 +3,7 @@
 Finds the emails that matter in Gmail, and turns them into files that the rest of the system can read.
 
 - **Takes:** messages in the Gmail labels that a person chose.
-- **Gives:** unlocked PDFs, and one small JSON file for each alert or investment email, all in S3.
+- **Gives:** PDFs, and one small JSON file for each alert or investment email, all in S3.
 - **Runs as:** an AWS Lambda, on the 1st of each month or when a person starts it.
 
 It is the only module that reads Gmail or knows a PDF password. It never opens the database of statements.

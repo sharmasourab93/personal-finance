@@ -188,7 +188,7 @@ The [data model](data-model.md) describes the tables of each schema, and how the
 | **Database** | Aurora PostgreSQL 17, Serverless v2 | Documents, the ledger and the gains. Transactions, constraints and locks prevent duplicates. |
 | | RDS Data API | Sends SQL without a direct connection |
 | | DynamoDB and its Streams | Which emails were seen and how far each label was scanned. A new email starts its extraction. |
-| **Files** | S3, with versions | Keeps the unlocked documents, so that one can be read again without Gmail |
+| **Files** | S3, with versions | Keeps the documents, so that one can be read again without Gmail |
 | **Messages** | SQS | Retries one email or document at a time, and keeps what failed |
 | | SNS | Passes new files from S3 to the queue of BookKeeper. **Planned:** a second topic that emails when an alarm turns red. |
 | | EventBridge | The schedules, and events that a person sends |
@@ -473,6 +473,9 @@ The reasoning is in the [decision records](adr/README.md).
 
 ## 14. Known limitations
 
+- **Built for one user and one mailbox.** The system connects to a single Gmail account through the Gmail API. Its storage
+  paths and tables do not separate users, and some workflows support only `dev`. Growing to many users would be a challenge: each
+  needs an own sign-in and separate data, and the limits of Gmail slow down large scans.
 - **Alarms send no messages yet.** A person must open the [dashboard](monitoring.md), until the
   [alarm topic](#111-messages-through-sns) is built. Apart from a start that AWS gave up on, no alarm shows that monthly work
   did not run.
@@ -481,12 +484,9 @@ The reasoning is in the [decision records](adr/README.md).
   some card readers accept dates outside the statement period. The [roadmap](roadmap.md#next) names them.
 - **Tests do not use Aurora.** The statement writer and the ledger job are tested on PostgreSQL 16. Aurora runs version 17,
   and the Data API and the AWS permissions are not tested.
-- **BookKeeper and the ledger use the admin login of the database.** Logins with fewer rights exist, but are not used yet.
 - **Permanent failures are retried** like temporary ones.
 - **A failed migration stops the run.** Later files must then be run manually.
 - **The NAT instance is a single point of failure.**
-- **One user and one environment.** Storage paths are fixed for one person, and some workflows support only `dev`.
-- **Unlocked PDFs are stored in S3.** Protection depends on encryption and access control.
 - **Typed records depend on the person who types them.** Most are compared with a bank row, a slip or CDSL, but not all.
 
 [architecture.drawio](assets/architecture.drawio) holds older sketches, and the maintainer updates it by hand. Where the two

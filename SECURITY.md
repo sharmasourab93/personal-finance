@@ -40,15 +40,13 @@ These controls are defined in this repository.
 | Lambda logs | Handled failures are reported with fixed reason codes instead of document content or AWS response text. BookKeeper also logs the file name of each statement, which can contain a client code or account number, so treat its logs as private. | [book_keeper.py](personal_finance/book_keeper/book_keeper.py), [errors.py](personal_finance/email_reader/core/errors.py) |
 | Document storage | The S3 bucket blocks public access, encrypts objects at rest and denies requests without TLS. | [s3.yml](infra/cfn/s3.yml) |
 | Queues | SQS queues are encrypted at rest. | [sqs.yml](infra/cfn/sqs.yml), [email-reader-lambda.yml](infra/cfn/email-reader-lambda.yml) |
-| Database | Aurora is encrypted and not publicly accessible. The `bookkeeper_writer` role can add transactions but is not granted update or delete on them. On dev, BookKeeper and the ledger job still use the admin login instead. | [Aurora template](infra/cfn/book-keeper-aurora.yml), [migration 0005](personal_finance/data-auto-deploy/sql/source/0005_grant_bookkeeper_writer.sql) |
+| Database | Aurora is encrypted and not publicly accessible. | [Aurora template](infra/cfn/book-keeper-aurora.yml) |
 | Database access | Local access uses an SSM session through a tunnel instance that has no inbound rules. | [Tunnel template](infra/cfn/book-keeper-aurora-tunnel.yml) |
 | Repository contents | A check on every pull request, and an optional commit hook, reject private file types and values that look like credentials, account numbers or personal identifiers. | [check-sensitive-data.py](.github/scripts/check-sensitive-data.py) |
 | Schema changes | The migration runner rejects edited migrations and direct statements that delete rows, truncate tables, or drop tables or columns. It also requires a recorded review for updates, column type changes and procedural code. | [deploy.py](personal_finance/data-auto-deploy/deploy.py) |
 
 ## Known gaps
 
-- **PDFs are stored unlocked.** The Email Reader removes statement passwords
-  before upload. After that, protection depends on S3 encryption and IAM.
 - **Deployments use long-lived AWS access keys** stored as GitHub secrets, not
   OIDC. Some workflows use the keys directly instead of assuming a role.
 - **The sensitive data check has limits.** It matches patterns, so it cannot

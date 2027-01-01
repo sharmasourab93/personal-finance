@@ -116,8 +116,8 @@ Only the main columns are shown. The dotted line is a reference by S3 identity, 
 
 ### 2.2 Investments, pension and salary
 
-Each row belongs to a document in `bookkeeper_tracker`, apart from typed rows of the US account. A trigger refuses rows without an active claim, and the login
-`bookkeeper_writer` cannot change or delete them.
+Each row belongs to a document in `bookkeeper_tracker`, apart from typed rows of the US account. A trigger refuses rows without an active claim, and
+the BookKeeper Lambda only adds rows.
 
 | Table | One row is | Keep in mind |
 |---|---|---|
@@ -357,7 +357,7 @@ with the same key is a conflict.
 | Only the current claim holder can save | Claim token and lease, checked inside the transaction |
 | A statement and its rows are saved together or not at all | One database transaction |
 | Amounts are finite and not negative | Check constraint; `direction` holds debit or credit |
-| BookKeeper cannot change or delete saved rows | Database permissions for `bookkeeper_writer` |
+| The BookKeeper Lambda does not change or delete saved rows | Its code, which only adds them |
 | Totals agree with the printed statement | Reader code only, and [not for every layout](architecture.md#14-known-limitations) |
 
 Source: [migrations](../personal_finance/data-auto-deploy/sql/source),

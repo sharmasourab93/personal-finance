@@ -293,11 +293,8 @@ How the design principles apply:
 
 ### 12. Safety
 
-- **For now the job uses the login of BookKeeper, which is the admin of the database.** The limits below apply when
-  it gets its own login in a later phase. The code itself never deletes, and never writes to `source`.
-- A new login, `ledger_writer`, reads `source` and writes only to `ledger`. It cannot delete, and it cannot change
-  categories, rules, accounts, assets or dues. BookKeeper has no access to the ledger.
-- A new table needs its own grant. Migration `0056` adds the one for `asset_entries`.
+- The job reads `source` and writes only to `ledger`. It never deletes. BookKeeper never writes to the ledger.
+- A new table needs its own grant for `ledger_writer`. Migration `0056` adds the one for `asset_entries`.
 - A person's choice is never changed.
 - Logs hold counts and reason codes only.
 - Matches start as `suggested`. After a person has checked a sample of one kind, that kind can confirm itself.
