@@ -242,6 +242,20 @@ when everything is sold, and takes demergers from `holding_changes`. Bonds and t
 their own tables. Until the gains of the [ledger](proposals/ledger.md) are built, nothing else reads
 this table.
 
+Migration 0063 adds `fund_prices`, the official price of a fund for each day. A person starts the
+loader, which reads the files of AMFI for every fund in the ledger and in `investment_transactions`,
+from its first trade until it was sold. From `personal_finance/`, with AWS credentials and
+`AURORA_CONNECTION`:
+
+```shell
+python -m ledger.load_prices         # tries everything and saves nothing
+python -m ledger.load_prices --save
+```
+
+It reads only what is missing, and saves all funds or none. It stops when a file has another format,
+when a fund has no price for more than ten days, or when a stored price is different. A fund of a new
+fund house needs its AMFI number in `ledger/prices/amfi.py`.
+
 ## Source checks
 
 The `quality` schema checks the source tables from 1 April 2025. It never changes them. See the
