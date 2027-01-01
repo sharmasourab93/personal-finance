@@ -97,7 +97,7 @@ is missing, and leaves out email alerts. Do not run `0007` after `0013`.
 
 | Table | Key | Holds |
 |---|---|---|
-| `EmailLabels` | Connection and label ID | The labels to scan and their checkpoints |
+| `EmailLabels` | Connection and label ID | The labels to scan, their checkpoints and the S3 folder of each one (`s3_path`). PDF passwords stay in SSM. |
 | `EmailTransactions` | Connection and message ID | Message details and extraction state |
 
 DynamoDB fits here because the lookups are by key, and its stream starts

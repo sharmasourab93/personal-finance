@@ -11,6 +11,7 @@ from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Protocol
 
 from email_reader.core.errors import DiscoveryError, EmailReaderError
+from email_reader.core.routing import label_path
 from email_reader.file_processor.notification_processor import (
     notification_template,
 )
@@ -237,7 +238,8 @@ class EmailDiscovery:
     ) -> None:
         """Bind a reader and store to one connection and distinct tables.
 
-        ``resolve_prefix`` returns a label's S3 prefix. It is called only
+        ``resolve_prefix`` returns the S3 prefix of a label whose row has no
+        ``s3_path``. It is called only
         when a message carries several unrelated notification labels.
         """
         if (
@@ -293,15 +295,17 @@ class EmailDiscovery:
             if any(value is not templates[0] for value in templates):
                 raise EmailReaderError("conflicting_notification_labels")
             prefixes = {
-                (self._prefix(name) or "").rstrip("/")
-                for name in leaves.values()
+                (label_path(present[key]) or self._prefix(name) or "").rstrip(
+                    "/"
+                )
+                for key, name in leaves.items()
             }
             if len(prefixes) != 1 or "" in prefixes:
                 raise EmailReaderError("conflicting_notification_labels")
         return label_id == min(leaves, key=lambda key: (leaves[key], key))
 
     def _prefix(self, label_name: str) -> str | None:
-        """Read a route only when an overlap needs it."""
+        """Read a route from SSM only while the label's row has no path."""
         if self._resolve_prefix is None:
             return None
         return self._resolve_prefix(label_name)

@@ -304,3 +304,28 @@ def test_overlap_route_uses_the_statement_settings(dynamodb, monkeypatch):
 
     assert resolve("label") == "cards/a"
     assert resolve("missing") is None
+
+
+def test_extraction_takes_the_path_from_the_label_table(dynamodb, monkeypatch):
+    constructor = Mock()
+    monkeypatch.setattr(execution_context, "EmailExtraction", constructor)
+    dynamodb.get_items.return_value = [
+        {
+            "connection_id": "connection",
+            "Label_Name": "label",
+            "s3_path": "cards/new",
+        }
+    ]
+    session = Mock(spec=boto3.Session)
+    session.client.side_effect = aws_client
+    build_email_extraction(
+        dynamodb=dynamodb, environment=_SETTINGS, aws_session=session
+    )
+    wired = constructor.call_args.kwargs
+
+    settings = wired["statement_settings"].get_settings(
+        wired["connection"], "label"
+    )
+
+    assert settings.s3_prefix == "cards/new"
+    dynamodb.get_items.assert_called_once_with("labels")

@@ -10,6 +10,7 @@ Resources:
     Metadata:
       NonKeyAttributes:
         Label_Name: { Type: S, Description: Gmail label name }
+        s3_path: { Type: S, Description: S3 folder for the files of this label. Passwords stay in SSM. }
         Processed:
           Type: BOOL
           Description: Seeded as false and set to true after discovery finishes reading the label history.
@@ -32,6 +33,9 @@ Resources:
           KeyType: HASH
         - AttributeName: label_id
           KeyType: RANGE
+      # The paths exist nowhere else once they leave SSM.
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
 
   EmailTransactions:
     Type: AWS::DynamoDB::Table
