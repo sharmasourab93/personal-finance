@@ -72,8 +72,8 @@ python -m ledger.calculate_gains --save
 
 - [Architecture: from evidence to the ledger](../../docs/architecture.md#73-from-evidence-to-the-ledger)
 - [Data model: ledger](../../docs/data-model.md#3-ledger-what-it-means) and [gains](../../docs/data-model.md#4-gains)
-- [Ledger plan](../../docs/proposals/ledger.md), with each stage and rule
-- [Gains design](../../docs/proposals/investment-gains.md)
+- [Low-level design](../../docs/lld/ledger.md): stages, matching, open records and runs
+- [Investment gains](../../docs/proposals/investment-gains.md)
 - [Decision 0006: a job with stages](../../docs/adr/0006-ledger-job.md),
   [0007: evidence and meaning apart](../../docs/adr/0007-evidence-and-meaning-apart.md) and
   [0008: gains by hand](../../docs/adr/0008-gains-by-hand.md)

@@ -11,7 +11,7 @@ each one once in PostgreSQL, and works out what every payment means.
 - **Not on a schedule yet:** the ledger, which will run on the 15th of each month.
 - **Started by hand:** the calculation of investment gains.
 - **Not built:** a dashboard, yearly figures for taxes, and messages when
-  something fails. See the [future proposals](docs/proposals/future-proposals.md).
+  something fails. The dashboard is next. See the [proposals](docs/proposals/README.md).
 
 It runs for one person, in one environment.
 

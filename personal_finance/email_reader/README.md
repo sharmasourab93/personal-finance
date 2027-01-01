@@ -65,7 +65,6 @@ template in [`notification_processor.py`](file_processor/notification_processor.
 
 - [Architecture: from an email to the database](../../docs/architecture.md#71-from-an-email-to-the-database)
 - [Decision 0002: queue each email](../../docs/adr/0002-queued-extraction.md)
-- [Email notifications](../../docs/proposals/email-notifications.md), with the fields of the JSON
 - [Monitoring](../../docs/monitoring.md#email-reader), with every failure reason
 - Infrastructure: [Lambda](../../infra/cfn/email-reader-lambda.yml), [tables](../../infra/cfn/email-reader-tables.yml),
   [secrets](../../infra/cfn/email-reader-secrets.yml)

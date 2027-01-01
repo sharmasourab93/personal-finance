@@ -27,8 +27,10 @@ The [changelog](../CHANGELOG.md) has the details.
 
 **Finish what is running**
 - Check two months of the ledger, then turn on its [schedule](architecture.md#91-schedules).
-- Add the SQL checks and evidence views of the [gains](proposals/investment-gains.md#plan-point-by-point), then close
-  FY2025-26.
+- Add the evidence, the comparison and the yearly close of the [gains](proposals/investment-gains.md#5-what-follows).
+
+**Build the [dashboard](proposals/README.md#4-dashboard)**
+- Design its architecture first. It is the one place to review checks, correct categories, add typed records and plan.
 
 **Make changes safer**
 - Send an email when an alarm turns red, through an [SNS topic for alarms](architecture.md#111-messages-through-sns). Today a
@@ -37,5 +39,5 @@ The [changelog](../CHANGELOG.md) has the details.
 
 ## Later
 
-The [monthly quality report](proposals/monthly-quality-report.md) is designed but not built. Analytics with a dashboard,
-yearly figures for taxes and a monthly AI audit are on the page of [future proposals](proposals/future-proposals.md).
+The [quality report](proposals/README.md#5-quality-report) and [taxation](proposals/README.md#6-taxation) are planned. An agent
+that answers questions is only an idea.

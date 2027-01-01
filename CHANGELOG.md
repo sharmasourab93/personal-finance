@@ -31,11 +31,11 @@ by merged pull request, newest first. Dates are merge dates.
 - Migration `0064` adds the tables for the cost and gain of each sale, the accounts that hold units, the totals of
   official reports and the closed years. The job can only add to its own three tables. Nothing fills them yet.
 
-### Future proposals
+### One page of proposals
 
-- [One page](docs/proposals/future-proposals.md) describes what can follow the ledger: analytics, which starts with a
-  Money page and can answer questions in plain words, the yearly figures for the tax adviser, and a monthly AI audit that
-  changes nothing without an approval. For taxes, our gains, the broker reports and the AIS stand side by side.
+- [One page](docs/proposals/README.md) says what is live, what comes next and what is only an idea. The dashboard is the next
+  phase, and its design is pending. The pages of finished phases were removed.
+- The [low-level design of the ledger](docs/lld/ledger.md) keeps what is needed to run it.
 
 ### Official fund prices
 
@@ -113,7 +113,7 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### Monthly AI audit proposal
 
-- Documented a [monthly read-only audit and owner-approved corrections](docs/proposals/future-proposals.md#3-monthly-ai-audit),
+- Documented a monthly read-only audit and owner-approved corrections,
   including signed email approval and rejection, a pilot with writes disabled, security checks
   and revised monthly AWS cost estimates.
   No audit or correction job has been enabled.
@@ -393,9 +393,8 @@ by merged pull request, newest first. Dates are merge dates.
 - The Aurora tunnel workflow can start the host in one of four sizes, for when
   AWS has no capacity for the usual one.
 - The investments proposal now covers four document families, in six slices.
-- A [plan](docs/proposals/next-sources.md) for the next sources and the asset register,
-  with designs for [NPS statements](docs/proposals/nps.md) and
-  [salary records](docs/proposals/salary.md).
+- A plan for the next sources and the asset register,
+  with designs for NPS statements and salary records.
 - PDF discovery paces its Gmail requests, waits when Gmail limits them and does
   not read registered messages again, so an interrupted scan can be resumed.
 
@@ -495,9 +494,9 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### Documentation
 
-- Split the proposals into [one document for each phase](docs/proposals/README.md),
+- Split the proposals into one document for each phase,
   with the status of each.
-- Added the [email notifications guide](docs/proposals/email-notifications.md) covering
+- Added the email notifications guide covering
   label-specific extraction, the version 3 notification JSON contract,
   S3 routing and offline acceptance checks.
 

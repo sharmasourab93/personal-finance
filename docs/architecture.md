@@ -1,8 +1,8 @@
 # Architecture
 
 This is the **high-level design**: what the system does, its modules, how data moves through them, and why. Tables and
-columns are in the [data model](data-model.md). The detailed designs of the ledger and the gains are in their
-[plans](proposals/README.md).
+columns are in the [data model](data-model.md). The ledger has a
+[low-level design](lld/ledger.md), and the [proposals](proposals/README.md) say what comes next.
 
 The system collects bank, card and investment documents from Gmail, checks them, stores each one once in PostgreSQL, and
 then works out what every payment means. It is built for one user, light use and low running cost.
@@ -287,7 +287,7 @@ flowchart TD
   in `ledger.open_records`.
 - A **check** run does everything and saves nothing.
 
-The [ledger plan](proposals/ledger.md) describes each stage, rule and check.
+The [low-level design](lld/ledger.md) describes each stage, match and check.
 
 ### 7.4 From the ledger to gains
 
@@ -301,7 +301,7 @@ flowchart LR
 ```
 
 An old calculation is never changed. A sale without a known cost gets a reason instead of a gain. The
-[gains design](proposals/investment-gains.md) has the rules.
+[gains page](proposals/investment-gains.md) has the rules.
 
 ## 8. Where it runs
 

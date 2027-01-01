@@ -43,4 +43,4 @@ A run comes close to its 15 minutes, or the ledger must be up to date every day.
 - [Runner](../../personal_finance/ledger/runner.py), [stages](../../personal_finance/ledger/stages) and
   [tests](../../tests/ledger)
 - [Lambda template](../../infra/cfn/ledger-lambda.yml)
-- [Ledger plan](../proposals/ledger.md#6-resuming-after-a-crash)
+- [How runs start and resume](../lld/ledger.md#6-runs)

@@ -188,7 +188,7 @@ The first two tables are in `source`. A ledger row points to them and never chan
 | `runs`, `run_stages` | Each run of the job, which is also its lock and its resume point | Job |
 | `open_records` | Records that failed or wait for their other half | Job |
 
-The [ledger plan](proposals/ledger.md#fields) lists every field. Start reading with these views:
+The [migrations](../personal_finance/data-auto-deploy/sql/ledger) list every field. Start reading with these views:
 
 | View | Shows |
 |---|---|
@@ -268,7 +268,7 @@ python -m ledger.calculate_gains --save
   are the numbers that CDSL prints, `broker:zerodha` for the account of the broker, and `us` for the US account.
 - The screen shows private totals, so never run it where the output is kept.
 
-The [design](proposals/investment-gains.md) explains the rules and each reason.
+The [gains page](proposals/investment-gains.md) explains the rules and each reason.
 
 ## 5. Analytics: views for reading
 
