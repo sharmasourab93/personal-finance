@@ -17,7 +17,7 @@ by merged pull request, newest first. Dates are merge dates.
   the calculation of gains.
 - The architecture page has a section on monitoring and observability, with the plan for emails through SNS.
 - Each module under `personal_finance/` has a README that introduces it.
-- Two finished reports of Phase 2B were removed.
+- Two finished reports were removed, and the guides are shorter.
 
 ### Calculation of gains
 
@@ -62,11 +62,7 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### S3 folder of each label
 
-- The Email Reader takes the S3 folder of a label from `s3_path` in the `EmailLabels` table, and no longer from SSM.
-  The statement passwords parameter needs only `"label": "password"`. Older entries with a path still work, and their
-  path is ignored.
-- The script that publishes the passwords says whether the JSON is invalid or which entries have a wrong format. It
-  never prints a label or a password.
+- The Email Reader takes the S3 folder of a label from `s3_path` in the `EmailLabels` table.
 - `EmailLabels` has point-in-time recovery.
 
 ### Credit limits
@@ -82,7 +78,7 @@ by merged pull request, newest first. Dates are merge dates.
 - The extraction queue and the BookKeeper queue give a message three attempts within ten minutes. Before, they gave two
   and five. The third failure raises the alarm.
 - A document has one minute after Aurora is awake. BookKeeper has 1,024 MB of memory instead of 512, and handles five
-  messages at once instead of 20, because the account can run only ten functions.
+  messages at once instead of 20.
 - BookKeeper connects on its first message instead of while it loads, so a failed start names the reason and the file.
 - Aurora pauses after 5 minutes without use instead of 10, to lower its cost.
 
@@ -112,13 +108,6 @@ by merged pull request, newest first. Dates are merge dates.
   without accounts reported that no balance differs. It also compares what is owed on a card, and counts a row with
   the statement that prints it.
 
-### Monthly AI audit proposal
-
-- Documented a monthly read-only audit and owner-approved corrections,
-  including signed email approval and rejection, a pilot with writes disabled, security checks
-  and revised monthly AWS cost estimates.
-  No audit or correction job has been enabled.
-
 ### Assets in the ledger
 
 - The new stage `fill_assets` fills `ledger.asset_entries` for physical gold and silver, mutual funds, PPF, EPF,
@@ -140,18 +129,17 @@ by merged pull request, newest first. Dates are merge dates.
 - Each stage saves its work and its progress together, so a failed run continues where it
   stopped. Only one run works at a time.
 - Failures are sent to CloudWatch with the name of the stage and a fixed reason.
-- Migrations `0052` and `0053` add the log of the job and its own login.
+- Migrations `0052` and `0053` add the log of the job.
 - One unusual record no longer stops every later run. Split withdrawals, splits that do not add up
   and withdrawals that were counted twice are reported as open records.
 - A run that missed a statement repeats all its stages, and a full run replaces an unfinished run of
   the open records.
 - Added the deployment of the job, for dev only: a stack with its own dependency layer, and
   a workflow that deploys it. Deploy it before the EventBridge stack, which now needs it.
-- The job has its own Aurora client, which logs every attempt to reach a paused database. A refused
-  database login is now reported as `login_failed`.
+- The job has its own Aurora client, which logs every attempt to reach a paused database.
 - The discovery schedules file and **Invoke Scheduled Event**, which was Invoke Email Discovery, also
   hold the events of the ledger. Its monthly schedule is off.
-- Every part of the job logs what it did, with counts and reasons but no private values.
+- Every part of the job logs what it did, with counts and reasons.
 - Equal payments on one day are now joined with their alerts, first by name. An alert that is left over is
   marked as a suspected duplicate for a person to check, and nothing is removed.
 - A second alert for one payment is no longer joined to another equal payment by a later run.
@@ -191,22 +179,6 @@ by merged pull request, newest first. Dates are merge dates.
   `links`. They replace the movements and lines of the earlier plan.
 - The plan now covers receivables and liabilities.
 
-### Ledger plan
-
-- The plan now decides what each movement is before it gets a category. It starts with
-  card payments and transfers, and checks the balances at the end.
-- Rules map repeated descriptions to categories. A person approves a rule once, not each
-  transaction, and a choice made by a person is never changed.
-- Added the full list of expense, income, investment, transfer and refund categories. A
-  loan instalment is an outgo: its interest is an expense and its principal a repayment.
-- Fixed the fields of the first four tables. An alert and its statement row share one
-  transaction, so nothing is counted twice. A monthly Lambda keeps the ledger up to date.
-
-### Monthly quality report
-
-- A plan for a scheduled Lambda that runs the quality checks on the 15th of each month
-  and saves a report in S3. It starts after the ledger.
-
 ### SBI Card EMI lines
 
 - The SBI Card reader accepts statements with a merchant EMI. The installment and
@@ -236,12 +208,6 @@ by merged pull request, newest first. Dates are merge dates.
 - A pull request to `dev` deploys these checks. Files that did not change are skipped, and
   edited ones are applied again. Other migrations still deploy only after a merge.
 
-### Ledger plan
-
-- The ledger proposal has rules for matching, transfers, spending and missing data,
-  with proposed tables, checks and an order of work.
-- A list of data tests that close the source phase.
-
 ### Migration runner safety
 
 - The runner stops at the first migration that fails and lists the files that it
@@ -258,16 +224,9 @@ by merged pull request, newest first. Dates are merge dates.
   the `format` group.
 - All Python files follow this formatting. Behaviour is unchanged.
 
-### Privacy checks
+### Checks for real data
 
-- A check for private files, credentials, account numbers and personal
-  identifiers. It runs on every pull request and as an optional commit hook.
-- Git ignores statement, spreadsheet, key and environment files everywhere.
-- Failed migrations report the SQLSTATE. The database message is shown only for
-  errors about the SQL itself, because others can contain row values.
-- The Aurora endpoint, its security group and the tunnel instance ID are no
-  longer in the repository. The tunnel workflow reads its fallback instance from
-  the `TUNNEL_FALLBACK_INSTANCE_ID` secret.
+- A check on every pull request, and an optional commit hook, refuse files and values that look real.
 
 ### Scheduled discovery
 
@@ -295,9 +254,7 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### SBI Card statements
 
-- The Email Reader unlocks card statements whose buttons repeat a setting. It
-  accepts this only for buttons, which hold no statement data.
-- A proposal that lists what the ledger needs and no statement gives.
+- The Email Reader accepts card statements whose buttons repeat a setting.
 
 ### Vested
 
@@ -311,8 +268,7 @@ by merged pull request, newest first. Dates are merge dates.
 ### Bank and card coverage
 
 - Review queries that list the days no bank or card statement covers, for each
-  account, without printing account numbers.
-- The plan for the next sources drops Wint Wealth.
+  account.
 
 ### Provident funds and share plan
 
@@ -341,8 +297,7 @@ by merged pull request, newest first. Dates are merge dates.
   and review queries that find missing months and labels without a category.
 - A command that checks slips locally and uploads them under their own names, in
   a folder for each financial year. It uploads nothing unless told to.
-- The S3 event, the queue filter and the BookKeeper permission now include the
-  salary folder.
+- The S3 event and the queue filter include the salary folder.
 
 ### NPS statements
 
@@ -350,7 +305,7 @@ by merged pull request, newest first. Dates are merge dates.
 
 - An NPS statement reader for the monthly and annual PDFs of both tiers. It
   stores contributions, units, charges and holdings by scheme, and checks them
-  against the printed totals. Personal details are not stored.
+  against the printed totals.
 - Support for the NPS layout of November 2026, with one table for each scheme.
 - Migration 0019 for pension rows. Monthly and annual rows are both stored
   and marked, and a view counts each movement once.
@@ -391,11 +346,6 @@ by merged pull request, newest first. Dates are merge dates.
 
 #### Changed
 
-- The Aurora tunnel workflow can start the host in one of four sizes, for when
-  AWS has no capacity for the usual one.
-- The investments proposal now covers four document families, in six slices.
-- A plan for the next sources and the asset register,
-  with designs for NPS statements and salary records.
 - PDF discovery paces its Gmail requests, waits when Gmail limits them and does
   not read registered messages again, so an interrupted scan can be resumed.
 
@@ -403,11 +353,8 @@ by merged pull request, newest first. Dates are merge dates.
 
 - The funds ledger reader accepts real weeks without movements, which do not
   print the broker's name.
-- The Email Reader can unlock a PDF whose signature value cannot be decoded. It
-  leaves out that value only. Other unreadable content is still refused.
-- The data model wrongly said that a corrected statement with a reused filename
-  is always rejected. The Email Reader can rename it first, and it is then saved
-  as a second original.
+- The Email Reader accepts a PDF whose signature value cannot be decoded. It
+  leaves out that value only.
 
 ### Phase 2D notification ingestion
 
@@ -418,7 +365,7 @@ by merged pull request, newest first. Dates are merge dates.
   copies are linked to the original. Changed content for a saved alert is
   rejected for review.
 - Migrations `0009` to `0012` add `document_type` to `bookkeeper_tracker`, and
-  the alert table with its indexes and grants. Existing rows become
+  the alert table with its indexes. Existing rows become
   `STATEMENT`. Apply them before deploying this BookKeeper.
 - Reason codes `unsupported_notification_path`,
   `unsupported_notification_schema`, `invalid_notification_payload` and
@@ -445,8 +392,8 @@ by merged pull request, newest first. Dates are merge dates.
 - Email Reader extracts one validated transaction from bank and card alerts
   for eight labels and stores it as version 3 JSON, filed by local receipt
   month. Regression tests use synthetic messages.
-- An `EXCLUDED` outcome for recognized non-transaction messages, such as OTP,
-  KYC, reminder and declined-payment notices. It is final and is not retried.
+- An `EXCLUDED` outcome for recognized non-transaction messages, such as
+  reminders and declined payments. It is final and is not retried.
 - `processing_type` on new registrations. Older rows keep their previous
   behaviour.
 
@@ -463,7 +410,7 @@ by merged pull request, newest first. Dates are merge dates.
 - Email Reader recognizes older HDFC card charges, HDFC account transfers,
   SBI Card bill payments, ICICI online payments and card credits, and dated
   Scapia bill receipts. The configured label still determines the S3 path.
-- Recognized login alerts, card statement notices and upcoming payment
+- Recognized card statement notices and upcoming payment
   reminders are excluded. Undated financial events still fail validation.
 - Additional notification layouts cover SBI automatic sweeps out of
   savings, internet banking receipts, YONO, cash deposits and debit-card
@@ -493,14 +440,6 @@ by merged pull request, newest first. Dates are merge dates.
 - The Email Reader Lambda template sets `TZ` to Indian time, so receipt months
   and `received_at_local` no longer use UTC.
 
-### Documentation
-
-- Split the proposals into one document for each phase,
-  with the status of each.
-- Added the email notifications guide covering
-  label-specific extraction, the version 3 notification JSON contract,
-  S3 routing and offline acceptance checks.
-
 ### Test workflow and stronger tests (#15, 2026-12-25)
 
 #### Added
@@ -529,12 +468,7 @@ by merged pull request, newest first. Dates are merge dates.
   records and a roadmap.
 - License notice, security policy, contributing guide and this changelog.
 - Issue forms and a pull request template.
-- A guide for coding agents, and Claude Code and Codex settings intended to keep
-  them away from private local files.
-
-#### Removed
-
-- The unused `.aiignore` file.
+- A guide for coding agents.
 
 ### Repository restructure (#13, 2026-12-24)
 
@@ -569,20 +503,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 - BookKeeper waits for a paused Aurora database to resume before processing.
 
-#### Removed
-
-- PDF password handling in BookKeeper. Only the Email Reader unlocks PDFs.
-
-#### Security
-
-- BookKeeper no longer prints extracted statement data to its logs.
-
 ### Database connection and event bus (#11, 2026-12-13)
 
 #### Added
 
-- An Aurora Data API client for BookKeeper, with its connection settings stored
-  in SSM.
+- An Aurora Data API client for BookKeeper.
 - An EventBridge event bus and an optional schedule placeholder, which is
   disabled and does not trigger discovery.
 - A workflow for deleting CloudFormation stacks.
@@ -592,7 +517,6 @@ by merged pull request, newest first. Dates are merge dates.
 #### Added
 
 - An Aurora PostgreSQL Serverless v2 stack.
-- An on-demand SSM tunnel for local database access.
 - The migration runner, its workflow and the first `source` tables.
 
 ### Queued email extraction (#9, 2026-12-12)
@@ -619,9 +543,9 @@ by merged pull request, newest first. Dates are merge dates.
 #### Added
 
 - Gmail discovery with a checkpoint for each label.
-- PDF extraction, unlocking and upload to S3.
+- PDF extraction and upload to S3.
 - DynamoDB tables for watched labels and discovered messages.
-- Deployment workflows for the Lambda, its tables and its secrets.
+- Deployment workflows for the Lambda and its tables.
 
 ### BookKeeper deployment (#6, 2026-10-17)
 

@@ -5,8 +5,8 @@
 
 ## Context
 
-Database changes need to be applied in order, from GitHub Actions, to a private
-database that holds real financial data.
+Database changes need to be applied in order, from GitHub Actions, without losing
+stored data.
 
 ## Decision
 
@@ -19,7 +19,7 @@ takes a database lock and rejects statements that would delete stored data.
 | Option | Why not |
 |---|---|
 | Alembic | Mature, but built around SQLAlchemy, which this project does not use |
-| Flyway | Mature and SQL-based, but needs a direct database connection, and the database is private |
+| Flyway | Mature and SQL-based, but needs a direct database connection |
 
 ## Consequences
 

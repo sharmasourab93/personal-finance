@@ -24,13 +24,13 @@ It is not driven by events. A Lambda that a person starts can follow for the yea
 |---|---|
 | An eleventh stage of the ledger job | Gains are needed when somebody looks at a year, not after each run, and nobody would see the result before it is saved |
 | Calculate when a sale arrives | An older purchase can be added or corrected later, so the result would be wrong without notice |
-| Copy the gains of the brokers | Each broker sees only its own side, and two errors were found in their reports |
+| Copy the gains of the brokers | Each broker sees only its own side |
 
 ## Consequences
 
 - **Good:** each calculation can be compared with the one before it, and a closed year keeps the one that was approved.
 - **Cost:** gains are out of date until someone starts the command.
-- **Cost:** it needs a computer with AWS credentials, and shows private totals on the screen.
+- **Cost:** it runs on a person's computer, not in AWS.
 
 ## Revisit when
 

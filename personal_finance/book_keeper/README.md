@@ -32,7 +32,6 @@ a missing row is not. The file stays in S3, so it can be read again after the re
 - **Saved once:** the same document is found again by its file name or document key, its content and its PDF hash.
 - **All or nothing:** a document and its rows are saved in one database transaction.
 - **Exact money:** amounts are `Decimal`, and never pass through a float.
-- **Private:** logs hold reason codes and the file name, never the content.
 
 ## What is in this folder
 
@@ -48,13 +47,13 @@ a missing row is not. The file stays in S3, so it can be read again after the re
 | [`database_writer/`](database_writer) | The Aurora client, claims, duplicates and saving |
 | `receipt_readers/` | Empty. Reading receipts is not built. |
 
-Commands that only the maintainer runs, because they use real data:
+Commands that only the maintainer runs:
 
 | Command | Use |
 |---|---|
-| [`upload_salary.py`](upload_salary.py) | Checks salary slips on a computer, then uploads them |
+| [`upload_salary.py`](upload_salary.py) | Checks salary slips, then uploads them |
 | [`recover.py`](recover.py) | Reads one failed statement again after a review |
-| [`reconcile.py`](reconcile.py) | Was written once, to remove exact copies from before duplicates were detected |
+| [`reconcile.py`](reconcile.py) | Removes exact copies of a statement |
 
 ## Run and test
 

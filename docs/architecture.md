@@ -81,7 +81,7 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 | ID | The system must | Status |
 |---|---|---|
 | F1 | Find new messages in selected Gmail labels, on a schedule or on request | Live |
-| F2 | Read password-protected PDFs. A person can also upload a document by hand. | Live |
+| F2 | Collect the documents of each message. A person can also upload one by hand. | Live |
 | F3 | Read bank account and credit card statements of popular Indian banks | Live |
 | F4 | Read investment, pension and salary documents | Live |
 | F5 | Read transaction alerts, and join each one to its statement row when the statement arrives | Live |
@@ -106,7 +106,7 @@ the flow stays the same. A layout without a reader is rejected, never guessed.
 | N2 | **Idempotency:** repeated work changes nothing | Conditional writes in DynamoDB, claims and unique indexes in Aurora, and ledger stages that skip what exists |
 | N3 | **Reliability:** a failure does not lose work | Queues, three attempts and dead-letter queues. The next start of the ledger continues an unfinished run. |
 | N4 | **Isolation:** one bad document does not block others | One task or message per invocation, and one database transaction per document |
-| N5 | **Security:** protect documents and credentials | Private database, encrypted storage, and only one module that unlocks PDFs |
+| N5 | **Security:** protect documents and data | A private network, encrypted storage and read-only access to Gmail |
 | N6 | **Privacy:** keep financial data out of logs | Fixed reason codes and counts instead of content |
 | N7 | **Traceability:** link every result to its evidence | A ledger row points to its source row, and a source row to its statement, page and S3 file version |
 | N8 | **Explainability:** show who decided what | Each category stores who chose it and why, and every change is kept |
@@ -159,7 +159,7 @@ introduces it.
 
 | Module | Its one job | Runs as |
 |---|---|---|
-| [`email_reader`](../personal_finance/email_reader) | Finds emails, unlocks PDFs and turns alert emails into JSON. The only module that reads Gmail or knows PDF passwords. | Lambda |
+| [`email_reader`](../personal_finance/email_reader) | Finds emails, stores their PDFs and turns alert emails into JSON. The only module that reads Gmail. | Lambda |
 | [`book_keeper`](../personal_finance/book_keeper) | Turns a stored document into checked rows, and saves them once | Lambda |
 | [`ledger`](../personal_finance/ledger) | Decides what each row means: matches transfers, income, loans, assets and refunds, then applies rules. It also calculates the gains. | Lambda, and a command for the gains |
 | [`data-auto-deploy`](../personal_finance/data-auto-deploy) | Applies numbered SQL files to the database, in order | GitHub Actions |
@@ -192,9 +192,9 @@ The [data model](data-model.md) describes the tables of each schema, and how the
 | **Messages** | SQS | Retries one email or document at a time, and keeps what failed |
 | | SNS | Passes new files from S3 to the queue of BookKeeper. **Planned:** a second topic that emails when an alarm turns red. |
 | | EventBridge | The schedules, and events that a person sends |
-| **Email** | Gmail API | Reads messages, with read-only access |
-| **PDFs** | pypdf, pdfplumber | pypdf unlocks a file, and pdfplumber reads its text and tables |
-| **Secrets** | SSM Parameter Store, Secrets Manager | Gmail credentials and PDF passwords, and the login of the database |
+| **Email** | Gmail API | Reads messages |
+| **PDFs** | pypdf, pdfplumber | Open a file, and read its text and tables |
+| **Settings** | SSM Parameter Store, Secrets Manager | Keep settings out of the code |
 | **Network** | VPC, one NAT instance, gateway endpoints | Keeps the Lambdas and the database private |
 | **Monitoring** | CloudWatch | Logs, metrics, alarms and the dashboard |
 | **Deployment** | CloudFormation, GitHub Actions | Defines the infrastructure, tests each change and deploys it |
@@ -211,7 +211,7 @@ flowchart TD
     subgraph reader["Email Reader Lambda"]
         discover["Find new messages"]
         dispatch["Queue each message"]
-        extract["Unlock the PDF, or read the alert"]
+        extract["Store the PDF, or read the alert"]
     end
 
     discover --> emails[("DynamoDB: emails")]
@@ -332,9 +332,6 @@ Gmail and the person's computer. All Lambdas write their logs to CloudWatch, whi
   [decision 0003](adr/0003-aurora-serverless.md).
 - **S3 and DynamoDB use gateway endpoints.** Everything else leaves through one NAT instance. When it stops, the Lambdas
   lose Gmail and the database.
-- **The database is not public.** Local access uses the Data API, or an SSM tunnel that can be stopped.
-
-Security controls are in the [security policy](../SECURITY.md).
 
 ## 9. Events and schedules
 
@@ -423,8 +420,6 @@ flowchart LR
 
 - **An alarm means that retries are over.** An email or a document turns it red at the third attempt, so a problem that fixes
   itself stays quiet.
-- **Logs hold no financial data.** They name a reason, a count, and the file name or message ID that a person needs to find the
-  item.
 - **The code knows nothing about alarms.** It only writes log lines and metrics. The alarms are in
   [monitoring.yml](../infra/cfn/monitoring.yml), and tests check that their names match the code.
 
@@ -434,7 +429,7 @@ flowchart LR
 
 SNS then gets a second role. A new topic receives the alarms and sends an email to the maintainer. It is separate from the topic
 that carries new files, so that an alarm never reaches BookKeeper. The email names the alarm, and so the module that failed. The
-item and its reason stay on the dashboard, which keeps file names out of emails.
+item and its reason are on the dashboard.
 
 The [monitoring guide](monitoring.md) explains each alarm, each reason and what to do.
 
@@ -461,7 +456,7 @@ The reasoning is in the [decision records](adr/README.md).
 
 | Decision | Benefit | Cost |
 |---|---|---|
-| [Separate Lambdas](adr/0001-separate-lambdas.md) | Gmail credentials and PDF passwords stay in one place | More infrastructure to follow |
+| [Separate Lambdas](adr/0001-separate-lambdas.md) | Each can fail and change on its own | More infrastructure to follow |
 | [Extraction through DynamoDB Streams and SQS](adr/0002-queued-extraction.md) | One failed email is retried on its own | More components, and every step must tolerate repeats |
 | [Aurora Serverless v2 that pauses when idle](adr/0003-aurora-serverless.md) | Low cost for light use | The first request after a pause waits |
 | [A small custom migration runner](adr/0004-custom-migration-runner.md) | Checks that are specific to this project | Must be maintained here, and does less than Alembic or Flyway |
@@ -483,7 +478,7 @@ The reasoning is in the [decision records](adr/README.md).
 - **Alarms send no messages yet.** A person must open the [dashboard](monitoring.md), until the
   [alarm topic](#111-messages-through-sns) is built.
 - **The NAT instance is a single point of failure.**
-- **Typed records depend on the person who types them.** Most are compared with a bank row, a slip or CDSL, but not all.
+- **Typed records depend on the person who types them.**
 
 [architecture.drawio](assets/architecture.drawio) holds older sketches, and the maintainer updates it by hand. Where the two
 differ, this page is right.

@@ -17,7 +17,7 @@ starts the job.
 
 - Each stage saves its rows and its `done` mark in one transaction. A run that stopped continues at the next stage.
 - The table `ledger.runs` is the log, the lock and the resume point.
-- The job has its own package, role and Aurora client, and shares no code with BookKeeper.
+- The job has its own package, and shares no code with BookKeeper.
 
 ## Alternatives
 
@@ -25,7 +25,7 @@ starts the job.
 |---|---|
 | Sort each transaction when BookKeeper saves it | The other half of a match is often not there yet, and a mistake in a rule could stop a statement from being saved |
 | SQL views only | No place for a person's decision, and a changed rule would silently change the past |
-| A workflow service, such as Step Functions | Each stage would need its own event and permissions, for a job that takes minutes once a month |
+| A workflow service, such as Step Functions | Each stage would need its own event, for a job that takes minutes once a month |
 
 ## Consequences
 

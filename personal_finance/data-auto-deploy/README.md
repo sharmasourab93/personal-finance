@@ -3,7 +3,7 @@
 Creates and changes the database, one numbered SQL file at a time.
 
 - **Takes:** the SQL files in [`sql/`](sql).
-- **Gives:** the tables, views and permissions in Aurora PostgreSQL.
+- **Gives:** the tables and views in Aurora PostgreSQL.
 - **Runs as:** a GitHub Actions workflow.
 
 > **Merging a changed SQL file into `dev` runs it on the live database.** A changed file in `sql/quality/` already runs when
@@ -40,7 +40,6 @@ that did not run.
 - **Stored data is protected.** Direct statements that delete rows, or drop tables or columns, are refused.
 - **Risky steps need a review.** A file with an update, a changed column type or procedural code must name it in its first
   comment.
-- **Private:** a failure shows the error code, and never the values of a row.
 
 ## What is in this folder
 

@@ -5,22 +5,20 @@
 
 ## Context
 
-Fetching email and reading statements are different jobs. One needs Gmail
-credentials and PDF passwords. The other needs access to the database.
+Fetching email and reading statements are different jobs. One works with
+Gmail, and the other with the database.
 
 ## Decision
 
 Use two Lambdas joined by S3, SNS and SQS. The Email Reader finds messages and
-unlocks PDFs. BookKeeper reads statements and saves transactions.
-
-Each has only the access its job needs. BookKeeper originally handled PDF
-passwords too, and that code was removed in #12.
+stores their files. BookKeeper reads statements and saves transactions. Each has
+only the access that its job needs.
 
 ## Alternatives
 
 | Option | Why not |
 |---|---|
-| One Lambda for everything | Simpler to deploy, but one function would hold every credential and a change to either job would affect both |
+| One Lambda for everything | Simpler to deploy, but a change to either job would affect both |
 | Email Reader calls BookKeeper directly | Fewer parts, but a BookKeeper failure would also become an Email Reader failure |
 
 ## Consequences
@@ -38,5 +36,5 @@ A third Lambda, the [ledger job](0006-ledger-job.md), was added later. It reads 
 
 ## Evidence
 
-- [Email Reader permissions](../../infra/cfn/email-reader-lambda.yml)
-- [BookKeeper permissions](../../infra/cfn/book-keeper-lambda.yml)
+- [Email Reader template](../../infra/cfn/email-reader-lambda.yml)
+- [BookKeeper template](../../infra/cfn/book-keeper-lambda.yml)

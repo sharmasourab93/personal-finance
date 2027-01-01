@@ -33,7 +33,6 @@ flowchart LR
 - **Safe to stop:** each stage is saved as a whole, and the next start continues where a run stopped.
 - **Honest about gaps:** what is unknown says `not_sure`, a sale without a known cost has a reason instead of a gain, and a check
   without data says `NOT CHECKED`.
-- **Private:** logs hold counts, reason codes and durations only.
 
 ## What is in this folder
 
@@ -60,13 +59,7 @@ A second check runs the whole job on a [real PostgreSQL](../../CONTRIBUTING.md#o
 
 **Start the job:** send `LEDGER_CHECK`, which saves nothing, or `LEDGER_RUN` with the workflow **Invoke Scheduled Event**.
 
-**Calculate the gains** after a ledger run, from `personal_finance/`, with AWS credentials and `AURORA_CONNECTION`. The screen
-shows private totals.
-
-```shell
-python -m ledger.calculate_gains         # shows the result and saves nothing
-python -m ledger.calculate_gains --save
-```
+**Calculate the gains** after a ledger run, [with the gains command](../../docs/lld/investment-gains.md#4-run-it).
 
 ## Read more
 

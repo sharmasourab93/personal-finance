@@ -1,7 +1,7 @@
 # Personal Finance
 
-Bank, card and investment documents arrive by email, each with its own layout
-and often a password. This project collects them from Gmail, checks them, saves
+Bank, card and investment documents arrive by email, each with its own layout.
+This project collects them from Gmail, checks them, saves
 each one once in PostgreSQL, and works out what every payment means.
 
 - **Works today, on AWS:** statements and alerts of popular Indian banks and credit

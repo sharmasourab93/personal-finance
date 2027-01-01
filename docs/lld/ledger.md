@@ -214,7 +214,7 @@ Use the [Invoke Scheduled Event](../../.github/workflows/invoke-email-discovery.
 
 ## 9. Read the logs
 
-Each line in `/aws/lambda/personal-finance-dev-ledger` is JSON with an `event`:
+Each line of the log is JSON with an `event`:
 
 | Event | Shows |
 |---|---|
@@ -224,4 +224,4 @@ Each line in `/aws/lambda/personal-finance-dev-ledger` is JSON with an `event`:
 | `ledger_stage_retried`, `ledger_stage_failed`, `ledger_start_failed` | The reason, and the line of code |
 | `ledger_finished` | The counts of the whole run |
 
-Logs never hold descriptions, amounts or source keys. The [monitoring guide](../monitoring.md#ledger) explains each reason.
+The [monitoring guide](../monitoring.md#ledger) explains each reason.

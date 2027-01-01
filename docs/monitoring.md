@@ -6,7 +6,7 @@ Alarms and a dashboard for the Email Reader, BookKeeper and the ledger, all on `
 
 ## How a failure becomes an alarm
 
-1. The code writes one log line: `{"event": "failure", "reason": "encrypted_pdf", "item": "june.pdf", "attempt": 3}`.
+1. The code writes one log line: `{"event": "failure", "reason": "unsupported_statement", "item": "june.pdf", "attempt": 3}`.
 2. SQS gives a message three attempts: about every two minutes in the Email Reader, and every two and a half minutes in
    BookKeeper. Then it moves to the dead-letter queue.
 3. CloudWatch searches the logs every five minutes and takes the highest attempt of each item. **At three, the alarm turns
@@ -18,10 +18,8 @@ An alarm stays red for about an hour after the last failure (`AlarmPeriodSeconds
 
 ## Finding the email, the file or the run
 
-- **Email Reader.** Look up the item as `message_id` in the DynamoDB table of the email transactions. The row has the
-  sender, the subject and the time.
-- **BookKeeper.** A statement has its own file name. The file of an alert is named after a fingerprint. Search for that
-  name in the S3 bucket, and open the file to see the email.
+- **Email Reader.** Look up the item as `message_id` in the DynamoDB table of the emails.
+- **BookKeeper.** The item is the name of the file in S3.
 - **Ledger.** The number is the `run_id` in `ledger.runs`. A check saves nothing, so its number is not in the table.
 
 To narrow down the dashboard, type a part of a Lambda name, a reason or a file name in the search box at the top. A dot
@@ -50,25 +48,14 @@ The queue alarms stay red until the queue is empty.
 3. Run **Deploy Personal Finance Monitoring** with the preview option off. The settings are in
    [monitoring.json](../infra/params/monitoring.json).
 
-The deployment role needs these permissions for the last step:
-
-- `cloudwatch:` `PutMetricAlarm`, `PutLogAlarm`, `DeleteAlarms`, `DescribeAlarms`, `PutDashboard`, `GetDashboard`,
-  `DeleteDashboards`, `TagResource`, `UntagResource` and `ListTagsForResource`
-- `logs:` `CreateScheduledQuery`, `GetScheduledQuery`, `UpdateScheduledQuery`, `DeleteScheduledQuery`, `TagResource`,
-  `UntagResource` and `ListTagsForResource`
-- `iam:` permission to create, change, delete and pass the role that searches the logs
-
 **To test it,** invoke the ledger Lambda with `{"action": "test"}`. It refuses the event, saves nothing, and the alarm
 `ledger-failures` shows `start` and `invalid_event` within about five minutes.
 
-## What it does not cover
+## Good to know
 
-- **A crash or a timeout.** It writes no failure line, so only the dead-letter alarm shows it. The
-  dashboard tables have the details.
-- **Discovery and passing a new email to the queue.** AWS tries these again by itself. Only `email-reader-dlq` shows them,
-  after the last attempt.
-- **Work that never started.** The scans and the ledger are monthly, and an alarm cannot look back that far. Compare
-  **Last finished work** with the schedule.
+- **A crash or a timeout** writes no failure line. It shows in the dead-letter alarm and in the tables of the dashboard.
+- **Discovery** is tried again by AWS. `email-reader-dlq` turns red after the last attempt.
+- **Monthly work:** compare **Last finished work** on the dashboard with the schedule.
 
 ## All reasons
 
@@ -81,94 +68,54 @@ The deployment role needs these permissions for the last step:
 | `configured_label_not_found` | Gmail does not have the label. It was renamed or deleted. |
 | `conflicting_attachment_filters` | The search asks for emails with and without attachments. This is a mistake in the code. |
 | `conflicting_notification_labels` | Two alert labels match the same email. Correct the labels in Gmail. |
-| `credentials_loader_failed` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
-| `credentials_not_configured` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
+| `credentials_loader_failed`, `credentials_not_configured`, `env_requires_external_resolution`, `gmail_access_denied`, `gmail_unauthorized`, `incomplete_credentials_environment`, `invalid_authentication_configuration`, `invalid_credentials_configuration`, `invalid_credentials_environment`, `missing_oauth_credentials_or_refresh_token`, `mixed_credentials_environment`, `oauth_access_denied`, `oauth_invalid_client`, `oauth_invalid_grant`, `oauth_invalid_request`, `oauth_invalid_scope`, `oauth_unauthorized_client` | Gmail cannot be reached with the current settings. Authorize Gmail again and deploy them. |
 | `discovery_failed` | At least one label could not be scanned. |
-| `discovery_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
-| `duplicate_email_provider` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
+| `discovery_not_configured`, `duplicate_email_provider`, `dynamodb_client_not_configured`, `extraction_not_configured`, `extraction_queue_initialization_failed`, `extraction_queue_not_configured`, `invalid_discovery_configuration`, `invalid_extraction_configuration`, `invalid_secret_configuration`, `invalid_secret_reference`, `invalid_ssm_path`, `persistence_not_configured`, `provider_routing_not_configured`, `s3_configuration_missing`, `ssm_reference_not_configured`, `transaction_stream_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
 | `dynamodb_access_denied` | DynamoDB denied access. Check the role of the Lambda. |
-| `dynamodb_client_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
 | `dynamodb_condition_failed` | The row was changed by another run. The next attempt reads it again. |
 | `dynamodb_conflict` | Two writes met at the same moment. The next attempt can work. |
-| `dynamodb_credentials_unavailable` | The Lambda has no AWS credentials for DynamoDB. |
+| `dynamodb_credentials_unavailable` | The Lambda could not reach DynamoDB. |
 | `dynamodb_initialization_failed` | The DynamoDB client could not be created. Check the settings and the layer. |
-| `dynamodb_invalid_pagination` | DynamoDB gave an answer that the code does not expect. |
-| `dynamodb_invalid_request` | The code sent DynamoDB a request that is not valid. This is a mistake in the code. |
-| `dynamodb_invalid_response` | DynamoDB gave an answer that the code does not expect. |
+| `dynamodb_invalid_pagination`, `dynamodb_invalid_response` | DynamoDB gave an answer that the code does not expect. |
+| `dynamodb_invalid_request`, `dynamodb_serialization_failed` | The code sent DynamoDB a request that is not valid. This is a mistake in the code. |
 | `dynamodb_invalid_timestamp` | A saved date is not valid. |
 | `dynamodb_request_failed` | A DynamoDB request failed. See the cause. |
 | `dynamodb_resource_not_found` | The DynamoDB table does not exist. Check the table names. |
-| `dynamodb_serialization_failed` | The code sent DynamoDB a request that is not valid. This is a mistake in the code. |
 | `dynamodb_temporarily_unavailable` | DynamoDB was not available for a moment. The next attempt can work. |
 | `dynamodb_throttled` | Too many DynamoDB requests. The next attempt can work. |
 | `dynamodb_transport_failed` | DynamoDB could not be reached. Check the NAT instance or the endpoint. |
 | `empty_pdf` | The PDF has no pages. |
-| `encrypted_pdf_rejected` | The PDF still has a password. |
-| `env_requires_external_resolution` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
-| `extraction_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
-| `extraction_queue_initialization_failed` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
-| `extraction_queue_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
+| `encrypted_pdf_rejected` | The PDF is still protected. |
 | `extraction_task_enqueue_failed` | A new email could not be sent to the extraction queue. Lambda tries again. |
-| `gmail_access_denied` | Gmail denied access. Authorize Gmail again. |
 | `gmail_access_denied_or_rate_limited` | Gmail refused the request: no access, or too many requests. |
-| `gmail_client_initialization_failed` | The Gmail client could not be created. Check the credentials and the dependency layer. |
-| `gmail_dependencies_unavailable` | The Gmail client could not be created. Check the credentials and the dependency layer. |
+| `gmail_client_initialization_failed`, `gmail_dependencies_unavailable` | The Gmail client could not be created. Check the settings and the dependency layer. |
 | `gmail_rate_limited` | Too many Gmail requests in a minute. The next attempt can work. |
 | `gmail_request_failed` | A Gmail request failed. Check the NAT instance if this repeats. |
 | `gmail_resource_not_found` | Gmail does not have the requested item. |
 | `gmail_temporarily_unavailable` | Gmail was not available for a moment. The next attempt can work. |
-| `gmail_unauthorized` | Gmail does not accept the login. Authorize Gmail again. |
-| `incomplete_credentials_environment` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
 | `insufficient_execution_time` | The Lambda had too little time left. The next attempt continues with the remaining emails. |
 | `invalid_attachment_encoding` | The content of the attachment is damaged. |
 | `invalid_attachment_filename` | The file name of the attachment is not valid. |
-| `invalid_attachment_reference` | Gmail gave an answer that the code does not expect. |
-| `invalid_authentication_configuration` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
+| `invalid_attachment_reference`, `invalid_gmail_pagination`, `invalid_gmail_response`, `invalid_message_id`, `invalid_response_context`, `invalid_response_method` | Gmail gave an answer that the code does not expect. |
 | `invalid_connection` | The event is for a Gmail connection that is not configured. |
-| `invalid_credentials_configuration` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
-| `invalid_credentials_environment` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
-| `invalid_destination` | The place for the file in S3 could not be built from the email. |
-| `invalid_destination_snapshot` | The place for the file in S3 could not be built from the email. |
-| `invalid_discovery_configuration` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
+| `invalid_destination`, `invalid_destination_snapshot`, `invalid_email_metadata`, `invalid_key_component`, `invalid_metadata` | The place for the file in S3 could not be built from the email. |
 | `invalid_discovery_selection` | The discovery event has a wrong or missing field. |
-| `invalid_email_metadata` | The place for the file in S3 could not be built from the email. |
 | `invalid_email_provider` | The email has no known mail provider. |
-| `invalid_extraction_configuration` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
 | `invalid_extraction_connection` | The email belongs to a Gmail connection that is not configured. |
 | `invalid_extraction_status` | The saved status of the email is not known. |
-| `invalid_extraction_task` | An event has a wrong format or comes from an unknown source. |
-| `invalid_folder_configuration` | The folder or password settings of a label are not valid. Correct the statement passwords parameter. |
-| `invalid_gmail_pagination` | Gmail gave an answer that the code does not expect. |
-| `invalid_gmail_response` | Gmail gave an answer that the code does not expect. |
-| `invalid_key_component` | The place for the file in S3 could not be built from the email. |
-| `invalid_label_configuration` | A row of the label table is not valid. Correct the label. |
-| `invalid_label_priority` | A row of the label table is not valid. Correct the label. |
+| `invalid_extraction_task`, `invalid_sqs_message_id`, `invalid_stream_record`, `invalid_stream_sequence_number`, `unexpected_extraction_queue_source`, `unexpected_stream_source` | An event has a wrong format or comes from an unknown source. |
+| `invalid_folder_configuration`, `invalid_password_alias`, `invalid_statement_configuration`, `overlapping_s3_prefixes` | The settings of a label are not valid. Correct them. |
+| `invalid_label_configuration`, `invalid_label_priority` | A row of the label table is not valid. Correct the label. |
 | `invalid_mail_export` | The result of the email could not be saved. This is a mistake in the code. |
 | `invalid_message_body` | The text of the email could not be decoded. |
-| `invalid_message_id` | Gmail gave an answer that the code does not expect. |
 | `invalid_message_query` | The Gmail search is not valid. This is a mistake in the code. |
 | `invalid_message_timestamp` | The email has no valid date. |
-| `invalid_metadata` | The place for the file in S3 could not be built from the email. |
-| `invalid_notification_amount` | A field of the alert could not be read. The template needs an update. |
-| `invalid_notification_date` | A field of the alert could not be read. The template needs an update. |
-| `invalid_notification_field` | A field of the alert could not be read. The template needs an update. |
+| `invalid_notification_amount`, `invalid_notification_date`, `invalid_notification_field`, `invalid_notification_time` | A field of the alert could not be read. The template needs an update. |
 | `invalid_notification_registration` | The email was registered as an alert without a valid label. |
-| `invalid_notification_time` | A field of the alert could not be read. The template needs an update. |
-| `invalid_password_alias` | The folder or password settings of a label are not valid. Correct the statement passwords parameter. |
 | `invalid_pdf` | The attachment is not a valid PDF. |
 | `invalid_processing_type` | The saved kind of the email is not known. |
-| `invalid_response_context` | Gmail gave an answer that the code does not expect. |
-| `invalid_response_method` | Gmail gave an answer that the code does not expect. |
-| `invalid_secret_configuration` | A setting that names an SSM parameter is not valid. Deploy the Email Reader again. |
-| `invalid_secret_reference` | A setting that names an SSM parameter is not valid. Deploy the Email Reader again. |
-| `invalid_sqs_message_id` | An event has a wrong format or comes from an unknown source. |
-| `invalid_ssm_pagination` | A parameter could not be read from SSM. Check the NAT instance first, then the role. |
-| `invalid_ssm_path` | A setting that names an SSM parameter is not valid. Deploy the Email Reader again. |
-| `invalid_ssm_response` | A parameter could not be read from SSM. Check the NAT instance first, then the role. |
-| `invalid_statement_configuration` | The folder or password settings of a label are not valid. Correct the statement passwords parameter. |
+| `invalid_ssm_pagination`, `invalid_ssm_response`, `ssm_parameter_unavailable`, `ssm_parameters_unavailable` | A parameter could not be read from SSM. Check the NAT instance first, then the role. |
 | `invalid_statement_s3_prefix` | The folder of a label is not valid, or two rows of the label table have different folders for it. Correct `s3_path` in the label table. |
-| `invalid_stream_record` | An event has a wrong format or comes from an unknown source. |
-| `invalid_stream_sequence_number` | An event has a wrong format or comes from an unknown source. |
 | `investment_reservation_mismatch` | The investment email does not fit its label. |
 | `label_not_configured` | The label of the event is not in the label table. Check the schedule and the label. |
 | `label_not_eligible` | The label is switched off for this kind of scan. |
@@ -178,46 +125,23 @@ The deployment role needs these permissions for the last step:
 | `message_not_found` | The email is no longer in Gmail. |
 | `message_structure_too_deep` | The email has too many nested parts. |
 | `missing_notification_date` | The alert has no date. The template needs an update. |
-| `missing_oauth_credentials_or_refresh_token` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
-| `mixed_credentials_environment` | The Gmail credentials are missing or incomplete. Deploy the Email Reader secrets again. |
 | `no_configured_label` | The email has none of the configured labels any more. |
-| `oauth_access_denied` | Google denied access to the mailbox. Authorize Gmail again. |
-| `oauth_invalid_client` | Google does not accept the OAuth client. Check the client ID and the client secret. |
-| `oauth_invalid_grant` | The Gmail login has expired or was withdrawn. Authorize Gmail again and deploy the secrets. |
-| `oauth_invalid_request` | Google did not accept the login request. Authorize Gmail again. |
-| `oauth_invalid_scope` | The Gmail login does not have the right to read mail. Authorize Gmail again. |
 | `oauth_refresh_failed` | The Gmail login could not be renewed. Authorize Gmail again if this repeats. |
 | `oauth_service_unavailable` | The Google login service was not available. The next attempt can work. |
 | `oauth_transport_failed` | Google could not be reached for the login. Check the NAT instance. |
-| `oauth_unauthorized_client` | The OAuth client may not use this login. Authorize Gmail again with the same client. |
-| `overlapping_s3_prefixes` | The folder or password settings of a label are not valid. Correct the statement passwords parameter. |
-| `pdf_decryption_failed` | The PDF could not be unlocked, although the password is known. |
+| `pdf_decryption_failed` | The PDF could not be opened. |
 | `pdf_library_unavailable` | The PDF library is missing. Deploy the Email Reader again. |
-| `pdf_password_invalid` | The password does not open the PDF. Correct it in the statement passwords parameter. |
-| `pdf_password_unavailable` | The label has no PDF password. Add it to the statement passwords parameter. |
+| `pdf_password_invalid`, `pdf_password_unavailable` | The PDF could not be opened. Correct the settings of its label. |
 | `pdf_rewrite_failed` | The PDF could not be prepared for BookKeeper. |
-| `persistence_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
 | `processing_type_mismatch` | The email was registered as a statement but is an alert, or the other way round. Check its label. |
-| `provider_routing_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
-| `s3_configuration_missing` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
-| `s3_existing_object_check_failed` | S3 could not say if the file exists. The next attempt can work. |
-| `s3_head_failed` | S3 could not say if the file exists. The next attempt can work. |
-| `s3_object_conflict` | S3 already has a file with this name and other content. A person must review it. |
-| `s3_object_name_conflict` | S3 already has a file with this name and other content. A person must review it. |
+| `s3_existing_object_check_failed`, `s3_head_failed` | S3 could not say if the file exists. The next attempt can work. |
+| `s3_object_conflict`, `s3_object_name_conflict` | S3 already has a file with this name and other content. A person must review it. |
 | `s3_upload_failed` | The file could not be stored in S3. Check the role and the NAT instance. |
 | `single_label_required` | The search needs exactly one label. This is a mistake in the code. |
-| `ssm_parameter_unavailable` | A parameter could not be read from SSM. Check the NAT instance first, then the role. |
-| `ssm_parameters_unavailable` | A parameter could not be read from SSM. Check the NAT instance first, then the role. |
-| `ssm_reference_not_configured` | A setting that names an SSM parameter is not valid. Deploy the Email Reader again. |
 | `statement_route_not_configured` | The label has no folder. Add `s3_path` to its row in the label table. |
 | `stream_batch_failed` | At least one new email could not be passed on. |
-| `transaction_stream_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
-| `unexpected_extraction_queue_source` | An event has a wrong format or comes from an unknown source. |
-| `unexpected_stream_source` | An event has a wrong format or comes from an unknown source. |
 | `unreadable_pdf` | The PDF is damaged and cannot be read. |
-| `unrecognized_coin_layout` | The bank changed the text of this email, or it is a new kind. The template needs an update. |
-| `unrecognized_notification_layout` | The bank changed the text of this email, or it is a new kind. The template needs an update. |
-| `unrecognized_vested_layout` | The bank changed the text of this email, or it is a new kind. The template needs an update. |
+| `unrecognized_coin_layout`, `unrecognized_notification_layout`, `unrecognized_vested_layout` | The bank changed the text of this email, or it is a new kind. The template needs an update. |
 | `unsupported_email_provider` | The email has a mail provider that is not supported. |
 | `unsupported_notification_attachment` | An alert email has an attachment. Alerts are read from the text only. |
 | `unsupported_notification_issuer` | The alert comes from a sender that is not expected for its label. |
@@ -229,22 +153,18 @@ The deployment role needs these permissions for the last step:
 | Reason | Meaning |
 |---|---|
 | `ambiguous_statement_reader` | More than one reader accepts this document. The readers must be made stricter. |
-| `aurora_connection_invalid_json` | The database settings are not valid JSON. Correct the SSM parameter aurora-connection. |
-| `aurora_connection_missing_fields` | The database settings have a missing field. Correct the SSM parameter aurora-connection. |
-| `aurora_parameter_not_found` | The SSM parameter aurora-connection does not exist. Deploy the Aurora stack. |
-| `aurora_parameter_not_secure` | The SSM parameter aurora-connection is not a SecureString. |
-| `aurora_parameter_unavailable` | The database settings could not be read from SSM. Check the NAT instance first. |
+| `aurora_connection_invalid_json`, `aurora_connection_missing_fields`, `aurora_parameter_not_found`, `aurora_parameter_not_secure`, `database_not_configured` | The database settings are missing or not valid. Correct them. |
+| `aurora_parameter_unavailable` | The database settings could not be read. Check the NAT instance first. |
 | `aurora_probe_invalid_result` | The database gave an unexpected answer to a test query. |
 | `aurora_probe_unavailable` | The database did not wake up or could not be reached in time. Check the NAT instance and Aurora. |
 | `aurora_resuming` | The database was still waking up. SQS tries again. |
 | `aurora_statement_failed` | The database refused a statement. The cause has the SQL state. |
-| `aws_access_denied` | AWS denied access. Check the role of the Lambda, or the permissions of the KMS key. |
-| `aws_credentials_expired` | The temporary AWS credentials expired. A new start corrects this. |
+| `aws_access_denied` | AWS denied access. Check the role of the Lambda. |
+| `aws_credentials_expired` | The session of the Lambda expired. A new start corrects this. |
 | `closing_balance_mismatch` | The transactions do not add up to the printed closing balance. Nothing was saved. |
-| `database_not_configured` | AURORA_CONNECTION is missing. Deploy BookKeeper with UseAuroraConnection on. |
 | `document_not_found` | The document is not in S3 any more. |
 | `document_read_failed` | The document could not be read from S3. SQS tries again. |
-| `encrypted_pdf` | The PDF still has a password. Only the Email Reader unlocks PDFs, so do not upload it directly. |
+| `encrypted_pdf` | The PDF is still protected. |
 | `extraction_failed` | A row or a field of the document could not be read. |
 | `invalid_document_location` | The location of the document is not allowed. Check the bucket and the folder. |
 | `invalid_event` | The Lambda received an event that it does not know. Nothing was processed. |
@@ -272,7 +192,7 @@ The deployment role needs these permissions for the last step:
 
 | Reason | Meaning |
 |---|---|
-| `access_denied` | AWS or the database denied access. Check the role of the Lambda and the secret. |
+| `access_denied` | AWS or the database denied access. Check the settings of the Lambda. |
 | `aurora_connection_invalid_json` | The database settings of the Lambda are not valid JSON. Deploy the ledger again. |
 | `aurora_connection_missing_fields` | The database settings of the Lambda have a missing field. Deploy the ledger again. |
 | `aurora_probe_invalid_result` | The database gave an unexpected answer to a test query. |
@@ -291,7 +211,7 @@ The deployment role needs these permissions for the last step:
 | `interest_unclear` | The interest of a deposit could not be separated from its amount. |
 | `invalid_event` | The Lambda received an event that it does not know. Nothing was started. |
 | `invalid_rule_pattern` | A rule in ledger.category_rules has a pattern that is not valid. Correct the rule. |
-| `login_failed` | The database refused the user name or the password. Check the secret. |
+| `login_failed` | The database refused the connection. Check the settings of the Lambda. |
 | `out_of_memory` | The run needed more memory than the Lambda has. |
 | `out_of_time` | The Lambda had too little time left for the next stage. Run the ledger again to continue. |
 | `parts_do_not_add_up` | The parts of a payment do not add up to its amount. |

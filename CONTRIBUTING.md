@@ -7,25 +7,18 @@ an issue to agree on the change before you write or submit any code.
 Report security problems through the [security policy](SECURITY.md), not a
 public issue.
 
-## Protect financial data
+## Use made-up data only
 
-Never put real statements, email content, account references, balances,
-credentials, AWS account IDs or endpoints in a commit, issue, pull request or
-log. Use synthetic data in tests and examples.
+Never put real data into a commit, issue, pull request or log. Tests and examples use invented values.
 
-[`check-sensitive-data.py`](.github/scripts/check-sensitive-data.py) looks for
-private files, credentials, long numbers and personal identifiers. It runs on
-every pull request. To also run it before each commit, turn on the hook once in
-each clone:
+[`check-sensitive-data.py`](.github/scripts/check-sensitive-data.py) checks every pull request. To also run it before each
+commit, turn on the hook once in each clone:
 
 ```shell
 git config core.hooksPath .githooks
 ```
 
-It reports the file, line and rule, but never the value. If an invented value is
-reported, add it to the
-[allowlist](.github/sensitive-data-allowlist.txt). It cannot recognise names,
-balances or transaction text, so review your changes as well.
+If it reports an invented value, add it to the [allowlist](.github/sensitive-data-allowlist.txt).
 
 ## Set up
 
@@ -55,35 +48,22 @@ python -m pytest                      # everything
 python -m pytest tests/book_keeper    # one area
 ```
 
-- **Not in a fresh clone:** `test_gmail_cli.py` tests two local Gmail helpers
-  that Git ignores. It is left out automatically when they are missing.
-- **Expected skips:** tests in `test_private_statements.py` that read real
-  statements are off by default. Leave them off.
+- **Expected skips:** a few tests only run on the maintainer's computer. Leave them off.
 - **Migration checks:** these are skipped if `pglast` is missing. The
   `schema-test` group installs it.
 
 ### Offline document identity integration check
 
-Run this separately from pytest on Linux as a non-root user with Python
-3.14, the project dependencies, Psycopg 3 and PostgreSQL 16 server tools
-already installed. Put the PostgreSQL 16 bin directory on PATH.
+This check runs the database writer on a temporary PostgreSQL. It needs Linux, a non-root user, Psycopg 3 and the PostgreSQL 16
+server tools on the PATH.
 
 ```shell
 python tests/data_auto_deploy/postgres_identity.py
 ```
 
-The check creates a temporary cluster under /tmp with TCP disabled. It
-applies migrations 0001 through 0013, saves a synthetic legacy statement,
-applies the later source, ledger and quality files, and exercises the writer as the
-database writer role. It checks both investment review queries.
-It uses a private Unix socket and accepts no connection string. It stops
-the server on exit. This tests PostgreSQL behaviour only. The Aurora Data
-API and deployment permissions still need separate verification.
-
 ### Offline ledger check
 
-The ledger job has a check of the same kind, with the same requirements. It applies every migration and runs the
-job on invented rows as the `ledger_writer` login.
+The same for the ledger job, with every migration and invented rows:
 
 ```shell
 python tests/ledger/postgres_ledger.py
@@ -91,8 +71,7 @@ python tests/ledger/postgres_ledger.py
 
 ### On GitHub
 
-The [test workflow](.github/workflows/personal-finance-unittests.yml) uses no AWS
-credentials and deploys nothing.
+The [test workflow](.github/workflows/personal-finance-unittests.yml) deploys nothing.
 
 | When | What runs |
 |---|---|
@@ -110,8 +89,7 @@ their area changes.
 - Use `Decimal` for money, never `float`. Parse statement amounts with
   [`parse_money`](personal_finance/book_keeper/statement_readers/utils/money.py).
 - Raise an error when a document is unclear. Do not guess or skip a row.
-- Log fixed reason codes, not document content or exception messages. The one exception is
-  the file name of a statement in BookKeeper, without its bucket or folder.
+- Log fixed reason codes, not document content or exception messages.
 - Format Python with isort and then Black. Both are configured in
   [`pyproject.toml`](pyproject.toml), and pull requests must pass both checks.
 
@@ -125,9 +103,7 @@ contain characters such as the rupee sign, and only prints a warning.
 
 ## Add a statement reader
 
-To describe a private document, replace its digits and personal details, and
-check the result before sharing it. Never post the original file or password
-settings.
+Describe a layout with invented values, and never post the original file.
 
 1. Add a reader under
    [`readers/bank_accounts/`](personal_finance/book_keeper/statement_readers/readers/bank_accounts)
@@ -171,9 +147,7 @@ is part of the transaction hash.
   rejects changed files. Add a new file with the next number instead.
 - Do not include `BEGIN` or `COMMIT`. The runner wraps each file in one
   transaction.
-- Do not delete rows, truncate tables, or drop tables or columns. The runner
-  rejects direct statements that do this, but it cannot check procedural code
-  or dynamic SQL.
+- Do not delete rows, truncate tables, or drop tables or columns.
 - Review anything that can change stored data or hide a change, then name it in
   the opening comment. Tests and the runner refuse the file if this comment does
   not match its contents:
@@ -186,7 +160,7 @@ is part of the transaction hash.
   |---|---|---|
   | `update` | `UPDATE`, `MERGE` updates and `ON CONFLICT DO UPDATE` | Only the intended rows change, and their old values are not needed |
   | `column type` | `ALTER COLUMN ... TYPE` | Every stored value converts without losing precision |
-  | `procedural code` | `DO`, `CALL`, functions and procedures | The body does not delete or overwrite data, because the runner cannot read it |
+  | `procedural code` | `DO`, `CALL`, functions and procedures | The body does not delete or overwrite data |
 
 - Submit one migration per pull request. If a file fails, the runner stops and
   lists the files that it did not run.

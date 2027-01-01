@@ -5,7 +5,7 @@
 
 ## Context
 
-Discovery can find many emails at once. Downloading and unlocking all of them in
+Discovery can find many emails at once. Downloading all of them in
 the same run could exceed Lambda's 15-minute limit. Failed emails also needed a
 simple way to be retried after a fix.
 

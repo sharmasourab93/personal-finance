@@ -65,13 +65,12 @@ purchase or sale.
 
 ## 4. Run it
 
-After a ledger run, from `personal_finance/`, with AWS credentials and `AURORA_CONNECTION`:
+After a ledger run, from `personal_finance/`, with access to AWS:
 
 ```shell
 python -m ledger.calculate_gains         # shows the result and saves nothing
 python -m ledger.calculate_gains --save
 ```
 
-- It needs the accounts in `holding_accounts`, with the same names as in `investment_transactions`. Their identifiers are the
-  numbers that CDSL prints, `broker:zerodha` for the account of the broker, and `us` for the US account.
-- The screen shows private totals, so never run it where the output is kept.
+It needs the accounts in `holding_accounts`, with the same names as in `investment_transactions`. Their identifiers are the
+numbers that CDSL prints, `broker:zerodha` for the account of the broker, and `us` for the US account.

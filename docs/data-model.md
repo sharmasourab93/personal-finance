@@ -134,7 +134,7 @@ the BookKeeper Lambda only adds rows.
 
 ### 2.3 Typed by a person
 
-These records have no document that the system can read. They are loaded from private files.
+These records have no document that the system can read.
 
 | Table | One row is | Compared with |
 |---|---|---|
@@ -199,8 +199,7 @@ The [migrations](../personal_finance/data-auto-deploy/sql/ledger) list every fie
 | `v_dues`, `v_due_payments`, `v_written_off` | What is still owed, the payments behind it, and what was given up |
 | `v_descriptions` | Every description, with how often it was seen |
 
-A linked source row cannot be deleted. Adding a column to `source` works, but the type of a column that a view uses cannot
-change until the view is replaced. BookKeeper does not use this schema.
+A linked source row cannot be deleted. The type of a `source` column that a view uses cannot change until the view is replaced.
 
 ### 3.1 Alerts and statements
 
@@ -281,9 +280,9 @@ The `quality` schema shows whether the saved records agree with each other. It n
 | Object | Use |
 |---|---|
 | `v_source_checks` | One line for each check and account, without amounts. Start here. |
-| `v_findings` | Every item behind those lines, with private values |
+| `v_findings` | Every item behind those lines |
 | `v_statements` | The printed balances of each bank and card statement |
-| `card_limits` | Credit limits, typed by hand for statements that do not store their own. The HDFC, ICICI and SBI Card readers store it as `credit_limit` in the statement metadata. A limit that a person supplied for an old statement also has `credit_limit_source`. |
+| `card_limits` | Credit limits that a person typed, for statements that do not store their own |
 | `accepted_findings` | Findings that a person explained |
 
 | Status | Meaning |
@@ -298,7 +297,7 @@ The `quality` schema shows whether the saved records agree with each other. It n
 
 | Table | Key | Holds |
 |---|---|---|
-| `EmailLabels` | Connection and label ID | The labels to scan, their checkpoints and the S3 folder of each one (`s3_path`). PDF passwords stay in SSM. |
+| `EmailLabels` | Connection and label ID | The labels to scan, their checkpoints and the S3 folder of each one (`s3_path`). |
 | `EmailTransactions` | Connection and message ID | Message details and extraction state |
 
 DynamoDB fits here because the lookups are by key, and its stream starts extraction for each new email.
@@ -326,11 +325,6 @@ When a statement matches one already saved:
 | Same transactions and statement details | Linked as a duplicate |
 | Same filename or transactions, but something else differs | Rejected as a conflict for review |
 
-The Email Reader changes some filenames before this check. When a different email
-brings a PDF whose name is already used in the same folder, it adds a suffix to the
-new file. BookKeeper then sees a new filename, so a corrected statement with changed
-transactions is saved as a **second original**, not rejected.
-
 An alert with a saved message key is linked as a duplicate if its content is the
 same, and rejected as a conflict if it differs.
 
@@ -353,7 +347,6 @@ with the same key is a conflict.
 | Only the current claim holder can save | Claim token and lease, checked inside the transaction |
 | A statement and its rows are saved together or not at all | One database transaction |
 | Amounts are finite and not negative | Check constraint; `direction` holds debit or credit |
-| The BookKeeper Lambda does not change or delete saved rows | Its code, which only adds them |
 | Totals agree with the printed statement | Reader code, where the layout supports it |
 
 Source: [migrations](../personal_finance/data-auto-deploy/sql/source),

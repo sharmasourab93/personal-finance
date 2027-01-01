@@ -3,7 +3,7 @@
 What is built, what comes next, and what is only an idea. The [architecture](architecture.md) describes how the built parts
 work.
 
-Never add amounts, names, personal goals, account references or holdings here. The examples are made up.
+All examples are made up.
 
 ## Contents
 
@@ -139,7 +139,7 @@ flowchart LR
 | DN2 | **Evidence** | A document's own rows are never changed. A correction is saved next to them. |
 | DN3 | **One truth** | Views calculate and pages only show, so two places never disagree |
 | DN4 | **Honesty** | A missing figure is shown as missing, and never as zero. An unfinished month is marked. |
-| DN5 | **Privacy** | It needs a sign-in. Amounts are hidden at first, and a category can be marked as private. |
+| DN5 | **Privacy** | Only its owner can open it, and amounts can be hidden |
 | DN6 | **Cost** | Almost nothing while nobody uses it |
 
 ### 4.3 To be decided
@@ -191,4 +191,4 @@ It does not file a return, and a person starts it. Documents arrive only a few t
 **Only an idea.** A person asks in plain words, such as "When did I last buy this fund?", and an agent answers from the data.
 
 If it is ever built, it only reads, shows the proof of each answer, and says "I do not know" when data is missing. Which AI
-provider may see private data must be decided first.
+provider to use must be decided first.
