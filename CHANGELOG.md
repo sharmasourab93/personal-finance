@@ -8,6 +8,7 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 - The [README](README.md) starts with the problem, and shows how the design handles failures, what each decision costs and what
   would change at a larger scale.
+- Badges show the test result on `dev`, the versions, the code style and the license.
 
 ### One monthly run on the 25th (#57)
 

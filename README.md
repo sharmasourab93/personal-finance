@@ -1,5 +1,13 @@
 # Personal Finance
 
+[![Tests](https://img.shields.io/github/actions/workflow/status/sharmasourab93/personal-finance/personal-finance-unittests.yml?branch=dev&label=tests&logo=github)](https://github.com/sharmasourab93/personal-finance/actions/workflows/personal-finance-unittests.yml?query=branch%3Adev)
+[![Python 3.14](https://img.shields.io/badge/python-3.14-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)](docs/data-model.md)
+[![AWS serverless](https://img.shields.io/badge/AWS-serverless-FF9900)](docs/architecture.md#8-where-it-runs)
+[![Code style: Black](https://img.shields.io/badge/code%20style-black-000000)](https://github.com/psf/black)
+[![Imports: isort](https://img.shields.io/badge/imports-isort-1674B1)](https://pycqa.github.io/isort/)
+[![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey)](LICENSE)
+
 **You spend ₹4,000 on a credit card, then pay the card bill from your bank. That is two documents and two debits, but only
 one expense.**
 
