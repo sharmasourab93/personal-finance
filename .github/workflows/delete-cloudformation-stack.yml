@@ -44,6 +44,9 @@ jobs:
             attachments | book-keeper-aurora | email-reader-tables)
               echo "::error::This stack holds data, so this workflow never deletes it."
               exit 1 ;;
+            access)
+              echo "::error::This stack holds the roles of the workflows. Only an administrator deletes it."
+              exit 1 ;;
           esac
 
       - name: Configure deployment role

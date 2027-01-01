@@ -1,0 +1,953 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: The user and the roles that deploy and operate Personal Finance, with only the rights that this needs.
+
+# An administrator deploys this stack by hand. No workflow does, and its own
+# roles may not change it, because they could then give themselves more rights:
+#
+#   aws cloudformation deploy --stack-name personal-finance-dev-access \
+#     --template-file infra/cfn/access.yml --capabilities CAPABILITY_NAMED_IAM
+#
+# Create the access key of the user in the console. A key made here would show
+# up in the stack.
+#
+# The user can only take on a role. The deployment role changes stacks, and
+# CloudFormation creates what is in them with a role of its own. A new kind of
+# resource in a template needs its rights below.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, int, prod]
+  FallbackTunnelInstanceId:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^i-[a-f0-9]+$'
+    Description: Optional tunnel instance that was made without its stack. Supply it when deploying, and never commit it.
+
+Conditions:
+  HasFallbackTunnel: !Not [!Equals [!Ref FallbackTunnelInstanceId, ""]]
+
+Resources:
+  User:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub "${ProjectName}-${EnvironmentName}-access-user"
+      Policies:
+        - PolicyName: take-on-a-role
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-access-deploy"
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-access-operator"
+                  # From email-reader-secrets.yml. It can only write the secrets.
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-email-reader-secret-writer"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # For the workflows.
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${EnvironmentName}-access-deploy"
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt User.Arn
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref DeployPolicy
+        - !Ref DatabasePolicy
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # For the commands that a person runs.
+  OperatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${EnvironmentName}-access-operator"
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt User.Arn
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref OperatorPolicy
+        - !Ref DatabasePolicy
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # Only CloudFormation can use it.
+  CloudFormationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${EnvironmentName}-access-cloudformation"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref ResourceNetworkPolicy
+        - !Ref ResourceDataPolicy
+        - !Ref ResourceComputePolicy
+        - !Ref ResourceRolePolicy
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  DeployPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${ProjectName}-${EnvironmentName}-access-deploy"
+      Description: Change the stacks of the project, and run its workflows.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ChangeStacks
+            Effect: Allow
+            Action:
+              - cloudformation:CreateChangeSet
+              - cloudformation:DeleteChangeSet
+              - cloudformation:DeleteStack
+              - cloudformation:DescribeChangeSet
+              - cloudformation:DescribeStackEvents
+              - cloudformation:DescribeStackResources
+              - cloudformation:DescribeStacks
+              - cloudformation:ExecuteChangeSet
+              - cloudformation:GetTemplate
+              - cloudformation:TagResource
+            Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-${EnvironmentName}-*/*"
+          - Sid: NeverChangeThisStack
+            Effect: Deny
+            Action: cloudformation:*
+            Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-${EnvironmentName}-access/*"
+          - Sid: LetCloudFormationUseItsRole
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt CloudFormationRole.Arn
+            Condition:
+              StringEquals:
+                iam:PassedToService: cloudformation.amazonaws.com
+          # AWS cannot limit these to one resource.
+          - Sid: ReadBeforeDeploying
+            Effect: Allow
+            Action:
+              - cloudformation:GetTemplateSummary
+              - cloudformation:ValidateTemplate
+              - ec2:DescribeAvailabilityZones
+              - ec2:DescribeImages
+              - ec2:DescribeInstanceTypes
+              - ec2:DescribePrefixLists
+              - ec2:DescribeRouteTables
+              - ec2:DescribeSecurityGroups
+              - ec2:DescribeSubnets
+              - ec2:DescribeVpcs
+              - rds:DescribeOrderableDBInstanceOptions
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          - Sid: ReadPublicImageNames
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:GetParameters
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/ami-amazon-linux-latest/*"
+          # The network workflow removes the routes to an old NAT itself.
+          - Sid: RemoveOldRoutes
+            Effect: Allow
+            Action: ec2:DeleteRoute
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/aws:cloudformation:stack-name: !Sub "${ProjectName}-${EnvironmentName}-network"
+          - Sid: StoreLambdaPackages
+            Effect: Allow
+            Action:
+              - s3:AbortMultipartUpload
+              - s3:GetObject
+              - s3:PutObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${ProjectName}-${EnvironmentName}-attachments-${AWS::AccountId}-${AWS::Region}/lambda-artifacts/*"
+          - Sid: FindTopic
+            Effect: Allow
+            Action: sns:GetTopicAttributes
+            Resource: !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-*"
+          - Sid: CheckSecretWriter
+            Effect: Allow
+            Action: iam:GetRolePolicy
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-email-reader-secret-writer"
+          - Sid: ReadSchedules
+            Effect: Allow
+            Action: scheduler:GetSchedule
+            Resource: !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${ProjectName}-${EnvironmentName}-schedules/*"
+          - Sid: StartScheduledWork
+            Effect: Allow
+            Action: events:PutEvents
+            Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${ProjectName}-${EnvironmentName}-events"
+
+  # The migrations, the local commands and the switch of the tunnel.
+  DatabasePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${ProjectName}-${EnvironmentName}-access-database"
+      Description: Use the database, and start or stop its tunnel.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: RunSql
+            Effect: Allow
+            Action:
+              - rds-data:BeginTransaction
+              - rds-data:CommitTransaction
+              - rds-data:ExecuteStatement
+              - rds-data:RollbackTransaction
+            Resource: !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${ProjectName}-${EnvironmentName}-book-keeper"
+          # AWS chooses the rest of this name when it creates the cluster.
+          - Sid: ReadDatabaseLogin
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rds!cluster-*"
+          - Sid: ReadDatabaseConnection
+            Effect: Allow
+            Action: ssm:GetParameter
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${EnvironmentName}/book-keeper/aurora-connection"
+          - Sid: FindTunnel
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-${EnvironmentName}-book-keeper-aurora-tunnel/*"
+          - Sid: ReadTunnelState
+            Effect: Allow
+            Action:
+              - ec2:DescribeInstances
+              - ssm:GetConnectionStatus
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          - Sid: SwitchTunnel
+            Effect: Allow
+            Action:
+              - ec2:ModifyInstanceAttribute
+              - ec2:StartInstances
+              - ec2:StopInstances
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/aws:cloudformation:stack-name: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora-tunnel"
+          - !If
+            - HasFallbackTunnel
+            - Sid: SwitchFallbackTunnel
+              Effect: Allow
+              Action:
+                - ec2:ModifyInstanceAttribute
+                - ec2:StartInstances
+                - ec2:StopInstances
+              Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${FallbackTunnelInstanceId}"
+            - !Ref AWS::NoValue
+
+  OperatorPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${ProjectName}-${EnvironmentName}-access-operator"
+      Description: Connect through the tunnel, read a stored document again, and upload salary slips.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # The recover command reads the document of a failed message.
+          - Sid: ReadDocuments
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:GetObjectVersion
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${ProjectName}-${EnvironmentName}-attachments-${AWS::AccountId}-${AWS::Region}/pfin-sourab/*"
+          - Sid: UploadSalarySlips
+            Effect: Allow
+            Action: s3:PutObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${ProjectName}-${EnvironmentName}-attachments-${AWS::AccountId}-${AWS::Region}/pfin-sourab/salary/*"
+          # The name of the role session must start with pfin-aurora-local-.
+          - Sid: OpenTunnel
+            Effect: Allow
+            Action: ssm:StartSession
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                ssm:resourceTag/Project: !Ref ProjectName
+                ssm:resourceTag/Environment: !Ref EnvironmentName
+              StringLike:
+                aws:userid: "*:pfin-aurora-local-*"
+              BoolIfExists:
+                ssm:SessionDocumentAccessCheck: "true"
+          - Sid: OpenOnlyTheTunnel
+            Effect: Allow
+            Action: ssm:StartSession
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${ProjectName}-${EnvironmentName}-book-keeper-aurora-tunnel-*"
+            Condition:
+              StringLike:
+                aws:userid: "*:pfin-aurora-local-*"
+          - !If
+            - HasFallbackTunnel
+            - Sid: OpenFallbackTunnel
+              Effect: Allow
+              Action: ssm:StartSession
+              Resource:
+                - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${FallbackTunnelInstanceId}"
+                - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-StartPortForwardingSessionToRemoteHost"
+              Condition:
+                StringLike:
+                  aws:userid: "*:pfin-aurora-local-*"
+                BoolIfExists:
+                  ssm:SessionDocumentAccessCheck: "true"
+            - !Ref AWS::NoValue
+          - Sid: UseOwnSessions
+            Effect: Allow
+            Action:
+              - ssm:ResumeSession
+              - ssm:TerminateSession
+              - ssmmessages:OpenDataChannel
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:session/pfin-aurora-local-*"
+            Condition:
+              StringLike:
+                aws:userid: "*:pfin-aurora-local-*"
+
+  # The next four belong to the role of CloudFormation, one for each area. AWS
+  # limits the size of a policy.
+  ResourceNetworkPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${ProjectName}-${EnvironmentName}-access-network"
+      Description: Create the network and the two small instances.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadNetwork
+            Effect: Allow
+            Action:
+              - ec2:Describe*
+              - ec2:GetSecurityGroupsForVpc
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          # A new resource has no tag yet that could be checked.
+          - Sid: CreateNetwork
+            Effect: Allow
+            Action:
+              - ec2:AllocateAddress
+              - ec2:CreateInternetGateway
+              - ec2:CreateNatGateway
+              - ec2:CreateRouteTable
+              - ec2:CreateSecurityGroup
+              - ec2:CreateSubnet
+              - ec2:CreateTags
+              - ec2:CreateVpc
+              - ec2:CreateVpcEndpoint
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          - Sid: CreateSmallInstances
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+              StringEqualsIfExists:
+                ec2:InstanceType: [t3.micro, t3a.nano, t4g.micro, t4g.nano, t4g.small]
+          # CloudFormation sets this tag, and nobody else can.
+          - Sid: ChangeOwnNetwork
+            Effect: Allow
+            Action:
+              - ec2:AssociateAddress
+              - ec2:AssociateIamInstanceProfile
+              - ec2:AssociateRouteTable
+              - ec2:AttachInternetGateway
+              - ec2:AuthorizeSecurityGroupEgress
+              - ec2:AuthorizeSecurityGroupIngress
+              - ec2:CreateRoute
+              - ec2:DeleteInternetGateway
+              - ec2:DeleteNatGateway
+              - ec2:DeleteRoute
+              - ec2:DeleteRouteTable
+              - ec2:DeleteSecurityGroup
+              - ec2:DeleteSubnet
+              - ec2:DeleteTags
+              - ec2:DeleteVpc
+              - ec2:DeleteVpcEndpoints
+              - ec2:DetachInternetGateway
+              - ec2:DisassociateAddress
+              - ec2:DisassociateIamInstanceProfile
+              - ec2:DisassociateRouteTable
+              - ec2:ModifyInstanceAttribute
+              - ec2:ModifyInstanceCreditSpecification
+              - ec2:ModifyInstanceMetadataOptions
+              - ec2:ModifySubnetAttribute
+              - ec2:ModifyVpcAttribute
+              - ec2:ModifyVpcEndpoint
+              - ec2:ReleaseAddress
+              - ec2:ReplaceIamInstanceProfileAssociation
+              - ec2:ReplaceRoute
+              - ec2:ReplaceRouteTableAssociation
+              - ec2:RevokeSecurityGroupEgress
+              - ec2:RevokeSecurityGroupIngress
+              - ec2:StartInstances
+              - ec2:StopInstances
+              - ec2:TerminateInstances
+              - ec2:UpdateSecurityGroupRuleDescriptionsEgress
+              - ec2:UpdateSecurityGroupRuleDescriptionsIngress
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+              StringLike:
+                aws:ResourceTag/aws:cloudformation:stack-name: !Sub "${ProjectName}-${EnvironmentName}-*"
+          - Sid: ReadInstanceAssociations
+            Effect: Allow
+            Action:
+              - ssm:DescribeAssociation
+              - ssm:ListAssociations
+            Resource: "*"
+          - Sid: ReadPublicImageNames
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:GetParameters
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/ami-amazon-linux-latest/*"
+          - Sid: ManageTunnelDocument
+            Effect: Allow
+            Action:
+              - ssm:AddTagsToResource
+              - ssm:CreateDocument
+              - ssm:DeleteDocument
+              - ssm:DescribeDocument
+              - ssm:GetDocument
+              - ssm:ListTagsForResource
+              - ssm:RemoveTagsFromResource
+              - ssm:UpdateDocument
+              - ssm:UpdateDocumentDefaultVersion
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${ProjectName}-${EnvironmentName}-*"
+
+  ResourceDataPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${ProjectName}-${EnvironmentName}-access-data"
+      Description: Create the bucket, the tables and the database, and never delete them.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # Only an administrator can delete what holds financial data.
+          - Sid: NeverDeleteData
+            Effect: Deny
+            Action:
+              - dynamodb:DeleteTable
+              - rds:DeleteDBCluster
+              - s3:DeleteBucket
+              - s3:DeleteObject
+              - s3:DeleteObjectVersion
+            Resource: "*"
+          - Sid: ManageBucket
+            Effect: Allow
+            Action:
+              - s3:CreateBucket
+              - s3:DeleteBucketPolicy
+              - s3:GetBucket*
+              - s3:Get*Configuration
+              - s3:ListBucket
+              - s3:ListTagsForResource
+              - s3:PutBucketNotification
+              - s3:PutBucketOwnershipControls
+              - s3:PutBucketPolicy
+              - s3:PutBucketPublicAccessBlock
+              - s3:PutBucketTagging
+              - s3:PutBucketVersioning
+              - s3:PutEncryptionConfiguration
+              - s3:PutLifecycleConfiguration
+              - s3:TagResource
+              - s3:UntagResource
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${ProjectName}-${EnvironmentName}-attachments-${AWS::AccountId}-${AWS::Region}"
+          - Sid: ReadLambdaPackages
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:GetObjectVersion
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${ProjectName}-${EnvironmentName}-attachments-${AWS::AccountId}-${AWS::Region}/lambda-artifacts/*"
+          - Sid: ManageTables
+            Effect: Allow
+            Action:
+              - dynamodb:CreateTable
+              - dynamodb:Describe*
+              - dynamodb:GetResourcePolicy
+              - dynamodb:ListTagsOfResource
+              - dynamodb:TagResource
+              - dynamodb:UntagResource
+              - dynamodb:UpdateContinuousBackups
+              - dynamodb:UpdateTable
+            Resource:
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/EmailLabels"
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/EmailTransactions"
+          - Sid: ReadDatabases
+            Effect: Allow
+            Action: rds:Describe*
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          - Sid: ManageDatabase
+            Effect: Allow
+            Action:
+              - rds:AddTagsToResource
+              - rds:CreateDBCluster
+              - rds:CreateDBInstance
+              - rds:CreateDBSubnetGroup
+              - rds:DeleteDBInstance
+              - rds:DeleteDBSubnetGroup
+              - rds:DisableHttpEndpoint
+              - rds:EnableHttpEndpoint
+              - rds:ListTagsForResource
+              - rds:ModifyDBCluster
+              - rds:ModifyDBInstance
+              - rds:ModifyDBSubnetGroup
+              - rds:RebootDBInstance
+              - rds:RemoveTagsFromResource
+            Resource:
+              - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${ProjectName}-${EnvironmentName}-*"
+              - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:db:${ProjectName}-${EnvironmentName}-*"
+              - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:subgrp:${ProjectName}-${EnvironmentName}-*"
+              - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster-pg:default.*"
+              - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:pg:default.*"
+              - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:og:default:*"
+          # Aurora looks up the key that encrypts its storage.
+          - Sid: ReadEncryptionKey
+            Effect: Allow
+            Action: kms:DescribeKey
+            Resource: !Sub "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+          # Aurora makes its own login, and keeps it in this secret.
+          - Sid: CreateDatabaseLogin
+            Effect: Allow
+            Action:
+              - secretsmanager:CreateSecret
+              - secretsmanager:TagResource
+            Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rds!cluster-*"
+
+  ResourceComputePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${ProjectName}-${EnvironmentName}-access-compute"
+      Description: Create the Lambdas, queues, topics, schedules, logs and alarms.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ManageLambdas
+            Effect: Allow
+            Action:
+              - lambda:AddPermission
+              - lambda:CreateFunction
+              - lambda:DeleteFunction
+              - lambda:DeleteFunctionConcurrency
+              - lambda:DeleteFunctionEventInvokeConfig
+              - lambda:DeleteLayerVersion
+              - lambda:Get*
+              - lambda:ListFunctionEventInvokeConfigs
+              - lambda:ListLayerVersions
+              - lambda:ListTags
+              - lambda:PublishLayerVersion
+              - lambda:PutFunctionConcurrency
+              - lambda:PutFunctionEventInvokeConfig
+              - lambda:RemovePermission
+              - lambda:TagResource
+              - lambda:UntagResource
+              - lambda:UpdateFunctionCode
+              - lambda:UpdateFunctionConfiguration
+              - lambda:UpdateFunctionEventInvokeConfig
+            Resource:
+              - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-${EnvironmentName}-*"
+              - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${ProjectName}-${EnvironmentName}-*"
+          - Sid: ConnectLambdas
+            Effect: Allow
+            Action:
+              - lambda:CreateEventSourceMapping
+              - lambda:DeleteEventSourceMapping
+              - lambda:UpdateEventSourceMapping
+            Resource: "*"
+            Condition:
+              ArnLike:
+                lambda:FunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-${EnvironmentName}-*"
+          # AWS cannot limit these to one project.
+          - Sid: ReadSharedLists
+            Effect: Allow
+            Action:
+              - cloudformation:ListExports
+              - cloudwatch:DescribeAlarms
+              - lambda:GetEventSourceMapping
+              - lambda:ListEventSourceMappings
+              - lambda:ListFunctions
+              - logs:DescribeIndexPolicies
+              - logs:DescribeLogGroups
+              - logs:DescribeResourcePolicies
+              - sns:ListSubscriptions
+              - sns:ListTopics
+              - sqs:ListQueues
+            Resource: "*"
+          # Fn::GetStackOutput reads the other stacks.
+          - Sid: ReadOutputsOfOtherStacks
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-${EnvironmentName}-*/*"
+          - Sid: ManageQueues
+            Effect: Allow
+            Action:
+              - sqs:CreateQueue
+              - sqs:DeleteQueue
+              - sqs:GetQueueAttributes
+              - sqs:GetQueueUrl
+              - sqs:ListQueueTags
+              - sqs:SetQueueAttributes
+              - sqs:TagQueue
+              - sqs:UntagQueue
+            Resource: !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-*"
+          - Sid: ManageTopics
+            Effect: Allow
+            Action:
+              - sns:CreateTopic
+              - sns:DeleteTopic
+              - sns:GetDataProtectionPolicy
+              - sns:GetTopicAttributes
+              - sns:ListSubscriptionsByTopic
+              - sns:ListTagsForResource
+              - sns:SetTopicAttributes
+              - sns:Subscribe
+              - sns:TagResource
+              - sns:UntagResource
+            Resource: !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-*"
+          # AWS cannot limit these to one topic.
+          - Sid: ManageSubscriptions
+            Effect: Allow
+            Action:
+              - sns:GetSubscriptionAttributes
+              - sns:SetSubscriptionAttributes
+              - sns:Unsubscribe
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          - Sid: ManageEvents
+            Effect: Allow
+            Action:
+              - events:CreateEventBus
+              - events:DeleteEventBus
+              - events:DeleteRule
+              - events:DescribeEventBus
+              - events:DescribeRule
+              - events:ListTagsForResource
+              - events:ListTargetsByRule
+              - events:PutRule
+              - events:PutTargets
+              - events:RemoveTargets
+              - events:TagResource
+              - events:UntagResource
+              - events:UpdateEventBus
+            Resource:
+              - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${ProjectName}-${EnvironmentName}-*"
+              - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${ProjectName}-${EnvironmentName}-*"
+          - Sid: ManageSchedules
+            Effect: Allow
+            Action:
+              - scheduler:CreateSchedule
+              - scheduler:CreateScheduleGroup
+              - scheduler:DeleteSchedule
+              - scheduler:DeleteScheduleGroup
+              - scheduler:GetSchedule
+              - scheduler:GetScheduleGroup
+              - scheduler:ListTagsForResource
+              - scheduler:TagResource
+              - scheduler:UntagResource
+              - scheduler:UpdateSchedule
+            Resource:
+              - !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${ProjectName}-${EnvironmentName}-*/*"
+              - !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/${ProjectName}-${EnvironmentName}-*"
+          - Sid: ManageLogGroups
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:DeleteLogGroup
+              - logs:DeleteRetentionPolicy
+              - logs:GetDataProtectionPolicy
+              - logs:ListTagsForResource
+              - logs:PutRetentionPolicy
+              - logs:TagResource
+              - logs:UntagResource
+            Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${EnvironmentName}-*"
+          - Sid: ManageAlarms
+            Effect: Allow
+            Action:
+              - cloudwatch:DeleteAlarms
+              - cloudwatch:DeleteDashboards
+              - cloudwatch:GetDashboard
+              - cloudwatch:ListTagsForResource
+              - cloudwatch:PutDashboard
+              - cloudwatch:PutLogAlarm
+              - cloudwatch:PutMetricAlarm
+              - cloudwatch:TagResource
+              - cloudwatch:UntagResource
+            Resource:
+              - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${ProjectName}-${EnvironmentName}-*"
+              - !Sub "arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/${ProjectName}-${EnvironmentName}"
+          # CloudWatch chooses the names of the searches behind a log alarm.
+          - Sid: ManageLogSearches
+            Effect: Allow
+            Action:
+              - logs:CreateScheduledQuery
+              - logs:DeleteScheduledQuery
+              - logs:GetScheduledQuery
+              - logs:ListTagsForResource
+              - logs:TagResource
+              - logs:UntagResource
+              - logs:UpdateScheduledQuery
+            Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:scheduled-query:*"
+
+  ResourceRolePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${ProjectName}-${EnvironmentName}-access-roles"
+      Description: Create the roles of the Lambdas and other services, and only with the boundary.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: NeverChangeTheseRoles
+            Effect: Deny
+            Action: iam:*
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-access-*"
+          # The role before this stack. Remove this when it is deleted.
+          - Sid: NeverUseTheOldDeployRole
+            Effect: Deny
+            Action:
+              - iam:AttachRolePolicy
+              - iam:PassRole
+              - iam:PutRolePolicy
+              - iam:UpdateAssumeRolePolicy
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-deploy"
+          - Sid: WriteRolesWithBoundary
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:PutRolePermissionsBoundary
+              - iam:PutRolePolicy
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-*"
+            Condition:
+              StringEquals:
+                iam:PermissionsBoundary: !Ref WorkloadBoundary
+          - Sid: AttachKnownPoliciesWithBoundary
+            Effect: Allow
+            Action: iam:AttachRolePolicy
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-*"
+            Condition:
+              StringEquals:
+                iam:PermissionsBoundary: !Ref WorkloadBoundary
+              ArnEquals:
+                iam:PolicyARN:
+                  - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+                  - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+          - Sid: ManageRoles
+            Effect: Allow
+            Action:
+              - iam:DeleteRole
+              - iam:DeleteRolePolicy
+              - iam:DetachRolePolicy
+              - iam:GetRole
+              - iam:GetRolePolicy
+              - iam:ListAttachedRolePolicies
+              - iam:ListInstanceProfilesForRole
+              - iam:ListRolePolicies
+              - iam:ListRoleTags
+              - iam:TagRole
+              - iam:UntagRole
+              - iam:UpdateAssumeRolePolicy
+              - iam:UpdateRole
+              - iam:UpdateRoleDescription
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-*"
+          - Sid: ManageInstanceProfiles
+            Effect: Allow
+            Action:
+              - iam:AddRoleToInstanceProfile
+              - iam:CreateInstanceProfile
+              - iam:DeleteInstanceProfile
+              - iam:GetInstanceProfile
+              - iam:RemoveRoleFromInstanceProfile
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/${ProjectName}-${EnvironmentName}-*"
+          - Sid: GiveRolesToServices
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-*"
+            Condition:
+              StringEquals:
+                iam:PassedToService:
+                  - ec2.amazonaws.com
+                  - lambda.amazonaws.com
+                  - scheduler.amazonaws.com
+          # Its trust policy lets only CloudWatch Logs use it.
+          - Sid: GiveLogSearchRole
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-${EnvironmentName}-monitoring-*"
+          - Sid: CreateDatabaseServiceRole
+            Effect: Allow
+            Action: iam:CreateServiceLinkedRole
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/rds.amazonaws.com/*"
+            Condition:
+              StringEquals:
+                iam:AWSServiceName: rds.amazonaws.com
+
+  # The most that a role in another template can ever do. It gives no rights by
+  # itself. Without it, a template could create a role that can do everything.
+  WorkloadBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${ProjectName}-${EnvironmentName}-access-boundary"
+      Description: The upper limit of every role that the templates of the project create.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: Documents
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:GetObjectVersion
+              - s3:PutObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${ProjectName}-${EnvironmentName}-attachments-${AWS::AccountId}-${AWS::Region}/pfin-sourab/*"
+          - Sid: EmailTables
+            Effect: Allow
+            Action:
+              - dynamodb:DescribeStream
+              - dynamodb:GetItem
+              - dynamodb:GetRecords
+              - dynamodb:GetShardIterator
+              - dynamodb:PutItem
+              - dynamodb:Scan
+              - dynamodb:UpdateItem
+            Resource:
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/EmailLabels"
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/EmailTransactions"
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/EmailTransactions/stream/*"
+          - Sid: FindStreams
+            Effect: Allow
+            Action: dynamodb:ListStreams
+            Resource: "*"
+          - Sid: Queues
+            Effect: Allow
+            Action:
+              - sqs:ChangeMessageVisibility
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+              - sqs:ReceiveMessage
+              - sqs:SendMessage
+            Resource: !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-*"
+          - Sid: Events
+            Effect: Allow
+            Action: events:PutEvents
+            Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${ProjectName}-${EnvironmentName}-events"
+          - Sid: Secrets
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:PutParameter
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${EnvironmentName}/*"
+          - Sid: Database
+            Effect: Allow
+            Action:
+              - rds-data:BeginTransaction
+              - rds-data:CommitTransaction
+              - rds-data:ExecuteStatement
+              - rds-data:RollbackTransaction
+            Resource: !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${ProjectName}-${EnvironmentName}-book-keeper"
+          - Sid: DatabaseLogin
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rds!cluster-*"
+          - Sid: Logs
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+              - logs:StartQuery
+            Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${EnvironmentName}-*"
+          - Sid: LogSearches
+            Effect: Allow
+            Action:
+              - logs:DescribeLogGroups
+              - logs:GetQueryResults
+              - logs:StopQuery
+            Resource: "*"
+          # AWSLambdaVPCAccessExecutionRole.
+          - Sid: NetworkInterfacesOfLambdas
+            Effect: Allow
+            Action:
+              - ec2:AssignPrivateIpAddresses
+              - ec2:CreateNetworkInterface
+              - ec2:DeleteNetworkInterface
+              - ec2:DescribeNetworkInterfaces
+              - ec2:DescribeSecurityGroups
+              - ec2:DescribeSubnets
+              - ec2:DescribeVpcs
+              - ec2:GetSecurityGroupsForVpc
+              - ec2:UnassignPrivateIpAddresses
+            Resource: "*"
+          # AmazonSSMManagedInstanceCore, without reading parameters.
+          - Sid: SessionManagerOnTheTunnel
+            Effect: Allow
+            Action:
+              - ec2messages:*
+              - ssm:DescribeAssociation
+              - ssm:DescribeDocument
+              - ssm:GetDeployablePatchSnapshotForInstance
+              - ssm:GetDocument
+              - ssm:GetManifest
+              - ssm:ListAssociations
+              - ssm:ListInstanceAssociations
+              - ssm:PutComplianceItems
+              - ssm:PutConfigurePackageResult
+              - ssm:PutInventory
+              - ssm:UpdateAssociationStatus
+              - ssm:UpdateInstanceAssociationStatus
+              - ssm:UpdateInstanceInformation
+              - ssmmessages:*
+            Resource: "*"
+
+Outputs:
+  UserName:
+    Value: !Ref User
+  DeployRoleArn:
+    Value: !GetAtt DeployRole.Arn
+  OperatorRoleArn:
+    Value: !GetAtt OperatorRole.Arn
+  CloudFormationRoleArn:
+    Value: !GetAtt CloudFormationRole.Arn
+  WorkloadBoundaryArn:
+    Value: !Ref WorkloadBoundary

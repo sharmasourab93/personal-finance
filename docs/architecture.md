@@ -449,6 +449,9 @@ Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub 
 [One workflow](../.github/workflows/deploy-lambda.yml) deploys the Lambdas: one of them, or all.
 [Another](../.github/workflows/delete-cloudformation-stack.yml) deletes a stack, but never one that holds data.
 
+[One more stack](../infra/cfn/access.yml) defines a user and the roles that deploy and operate all this, with only the rights
+that this needs. An administrator deploys it by hand, and its roles cannot change it. The workflows do not use it yet.
+
 A person starts each of these workflows. **Only SQL deploys by itself:** merging a changed migration into `dev` applies it. The
 [migration runner](../personal_finance/data-auto-deploy/deploy.py) records checksums, takes a lock, stops at the first
 failure, and rejects statements that would delete stored data.
