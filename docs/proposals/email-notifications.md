@@ -308,13 +308,10 @@ a notification to a PDF exporter or vice versa.
 
 ### 6. Resolve the prefix and persist exactly one object
 
-Use the exact selected label in the SSM `statement-passwords` mapping.
-The [settings loader](../../personal_finance/email_reader/core/secrets.py) and
-[publishing script](../../.github/scripts/deploy-email-reader-secrets.sh)
-already accept `[password, s3_prefix]`, `["", s3_prefix]` for passwordless
-routes, and named settings containing only `s3_prefix`. Keep an existing
-PDF password on a dual-purpose label. Never use it for JSON extraction.
-Keep business-specific prefixes in SSM and supply the base folder only.
+Use `s3_path` in the row of the selected label in the `EmailLabels` table, and
+supply the base folder only. Keep an existing PDF password on a dual-purpose
+label in the SSM `statement-passwords` mapping. Never use it for JSON
+extraction.
 
 Update [core/routing.py](../../personal_finance/email_reader/core/routing.py)
 and [email_extraction.py](../../personal_finance/email_reader/email_extraction.py)

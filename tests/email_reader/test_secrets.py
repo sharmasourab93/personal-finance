@@ -216,15 +216,17 @@ def test_bad_path_pages_are_not_cached_and_can_be_retried(ssm, pages, reason):
         ({"selected": "legacy"}, StatementSettings(password="legacy")),
         (
             {"selected": ["pass", "bucket/path"]},
-            StatementSettings("pass", "bucket/path"),
+            StatementSettings("pass"),
         ),
+        ({"selected": ["", "bucket/path"]}, StatementSettings()),
+        ({"selected": {"password": "pass"}}, StatementSettings("pass")),
         (
             {"selected": {"s3_prefix": "bucket/path"}},
-            StatementSettings(None, "bucket/path"),
+            StatementSettings(),
         ),
         (
             {"selected": {"password": "pass", "s3_prefix": "bucket/path"}},
-            StatementSettings("pass", "bucket/path"),
+            StatementSettings("pass"),
         ),
     ],
 )
@@ -250,8 +252,7 @@ def test_statement_settings_accept_supported_formats(payload, expected):
         ["secret"],
         ["secret", "prefix", 2],
         {},
-        {"s3_prefix": " "},
-        {"s3_prefix": "p", "password": ""},
+        [7, "prefix"],
         {"s3_prefix": "p", "password": None},
         {"s3_prefix": "p", "password": 7},
         {"s3_prefix": "p", "unknown": "extra"},

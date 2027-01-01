@@ -867,6 +867,7 @@ def test_only_a_disabled_child_yields_to_its_parent(
     [
         ("updates", {}, None),
         ("updates", {"cards": "cards/a", "updates": "cards/b"}, None),
+        ("updates", {"cards": "cards/a"}, None),
         ("updates", {"cards": "cards/a/", "updates": "cards/a"}, "cards"),
         ("bank", {"cards": "cards/a", "bank": "cards/a"}, None),
     ],
@@ -874,15 +875,16 @@ def test_only_a_disabled_child_yields_to_its_parent(
 def test_unrelated_labels_need_one_template_and_route(
     store, reader, other, routes, winner
 ):
-    store.get_items.return_value = [label(other), label("cards")]
+    store.get_items.return_value = [
+        {**label(key), "s3_path": routes.get(key)} for key in (other, "cards")
+    ]
     reader.iter_messages.side_effect = lambda *args, **kwargs: iter(
         [{"id": "message-1"}]
     )
     reader.get_message_metadata.return_value = message(
         "message-1", 3000, "cards", other
     )
-    prefixes = {_NAMES[key]: value for key, value in routes.items()}
-    discovery = build_discovery(store, reader, resolve_prefix=prefixes.get)
+    discovery = build_discovery(store, reader)
 
     if winner is None:
         with pytest.raises(DiscoveryError) as raised:

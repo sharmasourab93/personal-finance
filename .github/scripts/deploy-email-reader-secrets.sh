@@ -67,6 +67,34 @@ deploy_writer() {
   fi
 }
 
+STATEMENT_ENTRY_RULE='
+def valid_statement_entry:
+  # The S3 path is in the EmailLabels table. Older entries still have one.
+  (if type == "array" and length == 2 then .[0]
+   elif type == "object" and length > 0
+     and all(keys_unsorted[]; . == "s3_prefix" or . == "password") then
+     if has("password") then .password else "" end
+   else . end)
+  | type == "string";
+'
+
+# Name the mistake. Print positions only, never a label or a password.
+check_statement_passwords() {
+  local wrong
+  if ! jq -e 'type == "object"' <<< "$STATEMENT_PASSWORDS" >/dev/null 2>&1; then
+    echo "::error::STATEMENT_PASSWORDS is not a valid JSON object. Look for a missing comma, a comma after the last entry, or curly quotes."
+    return 1
+  fi
+  wrong="$(jq -r "$STATEMENT_ENTRY_RULE"'
+    [to_entries | to_entries[]
+      | select(.value.value | valid_statement_entry | not) | .key + 1]
+    | join(", ")' <<< "$STATEMENT_PASSWORDS")"
+  if [[ -n "$wrong" ]]; then
+    echo "::error::STATEMENT_PASSWORDS has a wrong format in entry $wrong, counted from the top. Write each one as \"label\": \"password\"."
+    return 1
+  fi
+}
+
 # Scope the restrictive umask and request-file cleanup to this operation.
 publish_secure_string() (
   case "$SECRET_TARGET" in
@@ -76,7 +104,7 @@ publish_secure_string() (
       ;;
     statement-passwords)
       parameter_name="$STATEMENT_PASSWORDS_SSM_PARAMETER_NAME"
-      requirement='STATEMENT_PASSWORDS must map labels to [password, s3_prefix] pairs, named settings objects, or legacy password strings.'
+      requirement='STATEMENT_PASSWORDS must map each label to its PDF password, or to an empty string. Older entries with a path are still accepted.'
       ;;
     aurora-connection)
       parameter_name="${AURORA_CONNECTION_SSM_PARAMETER_NAME:-}"
@@ -89,6 +117,9 @@ publish_secure_string() (
       ;;
     *) echo "::error::Unknown secret target."; exit 1 ;;
   esac
+  if [[ "$SECRET_TARGET" == statement-passwords ]]; then
+    check_statement_passwords || exit 1
+  fi
   umask 077
   request="$(mktemp "$RUNNER_TEMP/email-reader-ssm-request.XXXXXX")"
   aws_error="$(mktemp "$RUNNER_TEMP/email-reader-ssm-error.XXXXXX")"
@@ -96,20 +127,7 @@ publish_secure_string() (
 
   overwrite=false
   if [[ "$OPERATION" == create-or-update ]]; then overwrite=true; fi
-  if ! jq -n --arg name "$parameter_name" --arg target "$SECRET_TARGET" --argjson overwrite "$overwrite" '
-    def valid_statement_entry:
-      (if type == "array" and length == 2 then
-         if .[0] == "" then {s3_prefix: .[1]}
-         else {password: .[0], s3_prefix: .[1]} end
-       else . end)
-      | if type == "string" then true
-      elif type == "object" then
-        all(keys_unsorted[]; . == "s3_prefix" or . == "password")
-        and (.s3_prefix | if type == "string" then test("\\S") else false end)
-        and (if has("password") then
-               (.password | if type == "string" then length > 0 else false end)
-             else true end)
-      else false end;
+  if ! jq -n --arg name "$parameter_name" --arg target "$SECRET_TARGET" --argjson overwrite "$overwrite" "$STATEMENT_ENTRY_RULE"'
     def valid_aurora_connection:
       env.AWS_REGION as $region
       | env.AWS_ACCOUNT_ID as $account

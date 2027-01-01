@@ -166,7 +166,7 @@ The deployment role needs these permissions for the last step:
 | `invalid_ssm_path` | A setting that names an SSM parameter is not valid. Deploy the Email Reader again. |
 | `invalid_ssm_response` | A parameter could not be read from SSM. Check the NAT instance first, then the role. |
 | `invalid_statement_configuration` | The folder or password settings of a label are not valid. Correct the statement passwords parameter. |
-| `invalid_statement_s3_prefix` | The folder or password settings of a label are not valid. Correct the statement passwords parameter. |
+| `invalid_statement_s3_prefix` | The folder of a label is not valid, or two rows of the label table have different folders for it. Correct `s3_path` in the label table. |
 | `invalid_stream_record` | An event has a wrong format or comes from an unknown source. |
 | `invalid_stream_sequence_number` | An event has a wrong format or comes from an unknown source. |
 | `investment_reservation_mismatch` | The investment email does not fit its label. |
@@ -209,7 +209,7 @@ The deployment role needs these permissions for the last step:
 | `ssm_parameter_unavailable` | A parameter could not be read from SSM. Check the NAT instance first, then the role. |
 | `ssm_parameters_unavailable` | A parameter could not be read from SSM. Check the NAT instance first, then the role. |
 | `ssm_reference_not_configured` | A setting that names an SSM parameter is not valid. Deploy the Email Reader again. |
-| `statement_route_not_configured` | The label has no folder or password. Add it to the statement passwords parameter. |
+| `statement_route_not_configured` | The label has no folder. Add `s3_path` to its row in the label table. |
 | `stream_batch_failed` | At least one new email could not be passed on. |
 | `transaction_stream_not_configured` | The Lambda has a missing or wrong setting. Deploy the Email Reader again. |
 | `unexpected_extraction_queue_source` | An event has a wrong format or comes from an unknown source. |

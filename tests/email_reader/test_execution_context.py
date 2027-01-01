@@ -282,25 +282,26 @@ def test_discovery_bound_reader_rejects_other_connections_before_secret_lookup(
     mock_gmail.assert_not_called()
 
 
-def test_overlap_route_uses_the_statement_settings(dynamodb, monkeypatch):
+def test_extraction_takes_the_path_from_the_label_table(dynamodb, monkeypatch):
     constructor = Mock()
-    monkeypatch.setattr(execution_context, "EmailDiscovery", constructor)
+    monkeypatch.setattr(execution_context, "EmailExtraction", constructor)
+    dynamodb.get_items.return_value = [
+        {
+            "connection_id": "connection",
+            "Label_Name": "label",
+            "s3_path": "cards/new",
+        }
+    ]
     session = Mock(spec=boto3.Session)
-    ssm = session.client.return_value = aws_client("ssm")
-    ssm.get_parameter.return_value = {
-        "Parameter": {"Value": json.dumps({"label": ["", "cards/a"]})}
-    }
-    build_email_discovery(
-        dynamodb=dynamodb,
-        environment={
-            **_SETTINGS,
-            "STATEMENT_PASSWORDS_REFERENCE": "/test/statements",
-        },
-        aws_session=session,
+    session.client.side_effect = aws_client
+    build_email_extraction(
+        dynamodb=dynamodb, environment=_SETTINGS, aws_session=session
     )
-    session.client.assert_not_called()
+    wired = constructor.call_args.kwargs
 
-    resolve = constructor.call_args.kwargs["resolve_prefix"]
+    settings = wired["statement_settings"].get_settings(
+        wired["connection"], "label"
+    )
 
-    assert resolve("label") == "cards/a"
-    assert resolve("missing") is None
+    assert settings.s3_prefix == "cards/new"
+    dynamodb.get_items.assert_called_once_with("labels")

@@ -70,6 +70,17 @@ def _pdf_stem(filename: str) -> str:
     return filename
 
 
+def label_path(row: Mapping[str, Any]) -> str | None:
+    """Return the S3 path of a label table row, or None if it has none."""
+    path = row.get("s3_path")
+    if path is None:
+        return None
+    if not isinstance(path, str):
+        raise EmailReaderError("invalid_statement_s3_prefix")
+    _statement_prefix(path)
+    return path
+
+
 def _statement_prefix(prefix: str | None) -> str:
     """Validate the configured prefix without changing its bytes."""
     if prefix is None:

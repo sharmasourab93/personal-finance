@@ -165,7 +165,7 @@ class SsmParameterSecretResolver:
 
 
 class ReferencedStatementSettingsProvider:
-    """Read one label's settings from the connection's secret parameter."""
+    """Read one label's password from the connection's secret parameter."""
 
     def __init__(self, secrets: SecretResolver) -> None:
         """Use the supplied resolver for connection-specific settings."""
@@ -174,7 +174,7 @@ class ReferencedStatementSettingsProvider:
     def get_settings(
         self, connection: Connection, label: str
     ) -> StatementSettings:
-        """Accept pairs, named settings, and legacy password strings."""
+        """Return the password only. The label table holds the S3 path."""
         reference = connection.get("password_reference")
         if reference is None:
             return StatementSettings()
@@ -183,36 +183,25 @@ class ReferencedStatementSettingsProvider:
         if label not in payload:
             return StatementSettings()
 
-        return self.parse_entry(payload[label])
+        return StatementSettings(password=self.parse_entry(payload[label]))
 
     @staticmethod
-    def parse_entry(entry: Any) -> StatementSettings:
-        """Normalize one configured label without additional SSM reads."""
-        if isinstance(entry, str):
-            return StatementSettings(password=entry or None)
-        if isinstance(entry, list):
-            if len(entry) != 2:
-                raise EmailReaderError("invalid_statement_configuration")
-            password, prefix = entry
-            # An empty first slot is a passwordless notification route.
-            entry = {"s3_prefix": prefix}
-            if password != "":
-                entry["password"] = password
-        if not isinstance(entry, Mapping) or entry.keys() - {
-            "password",
-            "s3_prefix",
-        }:
-            raise EmailReaderError("invalid_statement_configuration")
+    def parse_entry(entry: Any) -> str | None:
+        """Accept a password, or an older entry that also has a path.
 
-        prefix = entry.get("s3_prefix")
-        password = entry.get("password")
-        if not isinstance(prefix, str) or not prefix.strip():
-            raise EmailReaderError("invalid_statement_configuration")
-        if "password" in entry and (
-            not isinstance(password, str) or not password
+        An empty password means that the label has none.
+        """
+        if isinstance(entry, list) and len(entry) == 2:
+            entry = entry[0]
+        elif (
+            isinstance(entry, Mapping)
+            and entry
+            and not entry.keys() - {"password", "s3_prefix"}
         ):
+            entry = entry.get("password", "")
+        if not isinstance(entry, str):
             raise EmailReaderError("invalid_statement_configuration")
-        return StatementSettings(password=password, s3_prefix=prefix)
+        return entry or None
 
 
 class ReferencedPasswordProvider(ReferencedStatementSettingsProvider):

@@ -8,6 +8,15 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### S3 folder of each label
+
+- The Email Reader takes the S3 folder of a label from `s3_path` in the `EmailLabels` table, and no longer from SSM.
+  The statement passwords parameter needs only `"label": "password"`. Older entries with a path still work, and their
+  path is ignored.
+- The script that publishes the passwords says whether the JSON is invalid or which entries have a wrong format. It
+  never prints a label or a password.
+- `EmailLabels` has point-in-time recovery.
+
 ### Credit limits
 
 - The HDFC, ICICI and SBI Card readers store the printed credit limit of each statement. `quality.v_findings` uses it

@@ -11,8 +11,9 @@ The Lambda reuses its DynamoDB client across invocations.
 ``core`` defines contracts, shared models, secret resolution, and routing.
 The provider, DynamoDB, S3, and ``file_processor`` adapters can also be
 used independently. The composition root injects them into the use cases.
-Exports use the configured bucket and the selected label's ``s3_prefix``
-from the statement settings parameter. Only PDFs use the label's password.
+Exports use the configured bucket and the selected label's ``s3_prefix``. It
+comes from ``s3_path`` in the label table. Only PDFs use the label's password,
+which comes from the statement passwords parameter in SSM.
 
 Notification JSON
 -----------------
