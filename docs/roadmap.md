@@ -26,7 +26,7 @@ The [changelog](../CHANGELOG.md) has the details.
 ## Next
 
 **Finish what is running**
-- Check two months of the ledger, then turn on its [schedule](architecture.md#91-discovery-schedules).
+- Check two months of the ledger, then turn on its [schedule](architecture.md#91-schedules).
 - Add the SQL checks and evidence views of the [gains](proposals/investment-gains.md#plan-point-by-point), then close
   FY2025-26.
 

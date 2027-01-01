@@ -25,7 +25,7 @@ then works out what every payment means. It is built for one user, light use and
    - [7.4 From the ledger to gains](#74-from-the-ledger-to-gains)
 8. [Where it runs](#8-where-it-runs)
 9. [Events and schedules](#9-events-and-schedules)
-   - [9.1 Discovery schedules](#91-discovery-schedules)
+   - [9.1 Schedules](#91-schedules)
 10. [Failure and recovery](#10-failure-and-recovery)
 11. [Monitoring and observability](#11-monitoring-and-observability)
    - [11.1 Messages through SNS](#111-messages-through-sns)
@@ -68,7 +68,7 @@ The gains command and the summaries also read `source`, which the picture leaves
 |---|---|---|
 | **1. Collect** | Which documents arrived? | On the 1st of each month, or when a person starts it |
 | **2. Save the evidence** | What does each document say? | When a file arrives in S3 |
-| **3. Explain it** | What was each payment for, and what is owned? | The ledger on the 15th of each month, [once its schedule is on](#91-discovery-schedules). The gains when a person starts the command. |
+| **3. Explain it** | What was each payment for, and what is owned? | The ledger on the 15th of each month, [once its schedule is on](#91-schedules). The gains when a person starts the command. |
 | **4. Show it** | Does everything agree, and where did the money go? | When a person reads a view |
 
 **One rule shapes the whole design:** the evidence is never changed. A wrong category or match is corrected in `ledger`,
@@ -104,9 +104,9 @@ the flow stays the same. A layout without a reader is rejected, never guessed.
 |---|---|---|
 | N1 | **Correctness:** reject data that looks wrong | Exactly one reader must match. One unclear row refuses the whole document, so nothing is saved in part and no row is skipped silently. Totals are compared where the reader supports it. Amounts are exact decimals. |
 | N2 | **Idempotency:** repeated work changes nothing | Conditional writes in DynamoDB, claims and unique indexes in Aurora, and ledger stages that skip what exists |
-| N3 | **Reliability:** a failure does not lose work | Queues, three attempts and dead-letter queues. A ledger run continues where it stopped. |
+| N3 | **Reliability:** a failure does not lose work | Queues, three attempts and dead-letter queues. The next start of the ledger continues an unfinished run. |
 | N4 | **Isolation:** one bad document does not block others | One task or message per invocation, and one database transaction per document |
-| N5 | **Security:** protect documents and credentials | Private database, encrypted storage, and only one part that unlocks PDFs |
+| N5 | **Security:** protect documents and credentials | Private database, encrypted storage, and only one module that unlocks PDFs |
 | N6 | **Privacy:** keep financial data out of logs | Fixed reason codes and counts instead of content |
 | N7 | **Traceability:** link every result to its evidence | A ledger row points to its source row, and a source row to its statement, page and S3 file version |
 | N8 | **Explainability:** show who decided what | Each category stores who chose it and why, and every change is kept |
@@ -338,7 +338,7 @@ Security controls and gaps are in the [security policy](../SECURITY.md).
 
 ## 9. Events and schedules
 
-There is no public API. The parts communicate through events, which carry references and never the content of a statement.
+There is no public API. The modules communicate through events, which carry references and never the content of a statement.
 
 | Event | From and to | Contains |
 |---|---|---|
@@ -348,20 +348,21 @@ There is no public API. The parts communicate through events, which carry refere
 | File created | S3 to BookKeeper, through SNS and SQS | S3 bucket, key and version |
 | `LEDGER_JOB` | EventBridge or a person, to the ledger job | `action` and `started_by` |
 
-### 9.1 Discovery schedules
+### 9.1 Schedules
 
-All schedules are in [one file](../infra/params/email-discovery-schedules.json), with their times in India time.
+All schedules are in [one file](../infra/params/email-discovery-schedules.json), with their times in India time. A
+person can also start any of them, on or off, with the [Invoke Scheduled Event](../.github/workflows/invoke-email-discovery.yml) pipeline.
 
 | Event | When | State |
 |---|---|---|
 | `ALL_STATEMENTS`, `ALL_ALERTS` | The 1st of each month at 02:00 | On |
-| One event for each label | | Off. A person can start each one. |
+| One event for each label | Only through the pipeline | Off |
 | `LEDGER_RUN` | The 15th of each month at 06:00 | Ready, but not on yet. It is turned on after two months are checked. |
-| `LEDGER_CHECK`, `LEDGER_OPEN_RECORDS`, `LEDGER_ABANDON` | | Off. A person can start each one. |
+| `LEDGER_CHECK`, `LEDGER_OPEN_RECORDS`, `LEDGER_ABANDON` | Only through the pipeline | Off |
 
 - **Change a schedule:** edit the file and run **Deploy Personal Finance EventBridge** with the preview option off.
-- **Run an event now:** run **Invoke Scheduled Event** and choose its name. This also works for a schedule that is off. A
-  successful run means that the event was sent, so check the logs for the result.
+- **Run an event now:** run the **Invoke Scheduled Event** pipeline and choose its name. A successful run means that the event
+  was sent, so check the logs for the result.
 - **Add an event:** add it to the file and to the list in the invoke workflow. A test checks that they match.
 
 ## 10. Failure and recovery
@@ -374,6 +375,7 @@ All schedules are in [one file](../infra/params/email-discovery-schedules.json),
 | The database is paused | BookKeeper waits up to one minute, then fails the message for retry. The ledger waits up to five. | Ingestion queue, or a failed start |
 | A document cannot be read or saved | The message has three attempts, about two and a half minutes apart, even if the cause is permanent. | Ingestion dead-letter queue |
 | A ledger stage fails | It is tried up to three times if the cause can go away by itself. Then the run stops, and the next start continues it. | `ledger.runs`, with a reason |
+| The ledger job crashes or times out | The stage that was running leaves nothing behind, and earlier stages stay saved. The job does not restart by itself. The next start, at least 20 minutes after that stage began, continues the run. | `ledger.runs` |
 | One ledger record cannot be used | The others continue. Each run tries it again. | `ledger.open_records` |
 
 Dead-letter queues keep messages for 14 days, and a person returns them to the queue after the cause is fixed. Every final
@@ -387,6 +389,11 @@ attempt can take.
 | Email Reader | 15 minutes | None | 16 minutes, or two minutes after a reported failure |
 | BookKeeper | 2 minutes: one for Aurora and one for the document | 125 seconds | 2.5 minutes |
 | Ledger job | 15 minutes | 20 minutes | No queue |
+
+**Why the Email Reader has such a long limit:** one Lambda both scans Gmail and extracts emails. A scan pauses about 1.6
+seconds for each new message to respect the limits of Gmail, so a large one takes minutes. Lambda does not accept a queue whose
+visibility timeout is shorter than its own timeout. The 16 minutes only matter after a crash, because a reported failure is
+tried again after two.
 
 ## 11. Monitoring and observability
 
