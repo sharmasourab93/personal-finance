@@ -1,0 +1,106 @@
+name: Deploy Personal Finance Lambda
+
+# One workflow for every Lambda. To add one:
+# 1. Add infra/cfn/<name>-lambda.yml and the package with its requirements.txt.
+# 2. Add the name to both lists below, to HANDLERS in check-lambda-package.py,
+#    and to build-lambda.sh and package-lambda.sh.
+# tests/deployment compares these lists.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lambda:
+        description: Lambda to deploy.
+        type: choice
+        required: true
+        options:
+          - email-reader
+          - book-keeper
+          - ledger
+          - all
+      preview_only:
+        description: Create a CloudFormation change set without executing it.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy ${{ matrix.lambda }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+    strategy:
+      # The stacks do not depend on each other, so one failure stops no other.
+      fail-fast: false
+      matrix:
+        lambda: ${{ fromJSON(inputs.lambda == 'all' && '["email-reader", "book-keeper", "ledger"]' || format('["{0}"]', inputs.lambda)) }}
+    concurrency:
+      group: personal-finance-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-${{ matrix.lambda }}-lambda-ap-south-1
+      cancel-in-progress: false
+    env:
+      LAMBDA: ${{ matrix.lambda }}
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}
+      AWS_REGION: ap-south-1
+      AWS_DEFAULT_REGION: ap-south-1
+      AWS_PAGER: ""
+      AWS_CLI_AUTO_PROMPT: "off"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Build Linux Lambda and dependency layer ZIPs
+        run: bash .github/scripts/build-lambda.sh "$LAMBDA"
+
+      - name: Verify isolated handler and dependency layer
+        run: python -I -S .github/scripts/check-lambda-package.py "$LAMBDA"
+
+      - name: Configure deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-${{ env.ENV_NAME }}-deploy
+          role-session-name: personal-finance-${{ github.run_id }}
+          role-duration-seconds: 3600
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Upload ZIPs and prepare deployment parameters
+        id: package
+        run: bash .github/scripts/package-lambda.sh "$LAMBDA"
+
+      - name: Deploy stack
+        shell: bash
+        env:
+          PREVIEW_ONLY: ${{ inputs.preview_only }}
+          STACK_NAME: ${{ steps.package.outputs.stack_name }}
+          PARAMETERS_FILE: ${{ steps.package.outputs.parameters_file }}
+        run: |
+          set -euo pipefail
+          deploy_args=(
+            --stack-name "$STACK_NAME"
+            --template-file "infra/cfn/$LAMBDA-lambda.yml"
+            --capabilities CAPABILITY_NAMED_IAM
+            --parameter-overrides "file://$PARAMETERS_FILE"
+            --tags Project=personal-finance "Environment=$ENV_NAME"
+            --no-fail-on-empty-changeset
+          )
+          if [[ "$PREVIEW_ONLY" == true ]]; then
+            deploy_args+=(--no-execute-changeset)
+          fi
+          aws cloudformation deploy "${deploy_args[@]}"
+
+      - name: Remove temporary deployment files
+        if: always()
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/$LAMBDA"-*.zip "$RUNNER_TEMP/$LAMBDA-lambda-parameters.json"

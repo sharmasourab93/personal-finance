@@ -51,7 +51,7 @@ jobs:
 
       - name: Build Linux Lambda and dependency layer ZIPs
         shell: bash
-        run: bash .github/scripts/build-lambda.sh
+        run: bash .github/scripts/build-lambda.sh book-keeper
 
       - name: Verify isolated handler and dependency layer
         run: python -I -S .github/scripts/check-lambda-package.py book-keeper
@@ -71,7 +71,7 @@ jobs:
       - name: Upload ZIPs and prepare deployment parameters
         id: package
         shell: bash
-        run: bash .github/scripts/package-lambda.sh
+        run: bash .github/scripts/package-lambda.sh book-keeper
 
       - name: Deploy Lambda CloudFormation stack
         id: deploy

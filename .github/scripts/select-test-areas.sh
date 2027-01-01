@@ -27,11 +27,9 @@ while IFS= read -r file; do
       infra/cfn/sqs.yml | infra/params/lambda-bookkeeper-statement.json | \
       tests/monitoring/*)
       areas+=(email_reader monitoring) ;;
-    personal_finance/book_keeper/* | tests/book_keeper/* | \
-      .github/scripts/build-lambda.sh)
+    personal_finance/book_keeper/* | tests/book_keeper/*)
       areas+=(book_keeper) ;;
-    personal_finance/email_reader/* | tests/email_reader/* | \
-      .github/scripts/build-email-reader-lambda.sh)
+    personal_finance/email_reader/* | tests/email_reader/*)
       areas+=(email_reader) ;;
     # The schedules start both the Email Reader and the ledger.
     .github/scripts/render-discovery-schedules.py | \
@@ -43,9 +41,14 @@ while IFS= read -r file; do
       .github/scripts/select-schema-files.py)
       areas+=(data_auto_deploy) ;;
     personal_finance/ledger/* | tests/ledger/* | \
-      .github/scripts/build-ledger-lambda.sh | \
       infra/cfn/ledger-lambda.yml)
       areas+=(ledger monitoring) ;;
+    # These areas also build and check their package.
+    .github/scripts/build-lambda.sh)
+      areas+=(book_keeper email_reader ledger deployment) ;;
+    tests/deployment/* | .github/scripts/package-lambda.sh | \
+      .github/workflows/deploy-lambda.yml)
+      areas+=(deployment) ;;
     tests/privacy/* | .githooks/* | .gitignore | \
       .github/scripts/check-sensitive-data.py | \
       .github/sensitive-data-allowlist.txt)
@@ -55,7 +58,7 @@ while IFS= read -r file; do
       .github/scripts/check-lambda-package.py | \
       .github/scripts/select-test-areas.sh | \
       .github/workflows/personal-finance-unittests.yml)
-      areas+=(book_keeper email_reader ledger data_auto_deploy monitoring privacy) ;;
+      areas+=(book_keeper email_reader ledger data_auto_deploy deployment monitoring privacy) ;;
   esac
 done <<< "$files"
 
