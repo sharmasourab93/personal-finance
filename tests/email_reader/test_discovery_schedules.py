@@ -18,6 +18,7 @@ SCRIPT = runpy.run_path(
 CONFIG = SCRIPT["load"]()
 EVENTS = CONFIG["events"]
 LEDGER_EVENTS = CONFIG["ledger_events"]
+NAT_EVENTS = CONFIG["nat_events"]
 
 
 def rendered():
@@ -51,7 +52,7 @@ def test_only_the_two_monthly_scans_are_enabled():
 
 def test_each_event_becomes_one_schedule():
     schedules = rendered()
-    assert list(schedules) == [*EVENTS, *LEDGER_EVENTS]
+    assert list(schedules) == [*EVENTS, *LEDGER_EVENTS, *NAT_EVENTS]
     for name, event in EVENTS.items():
         properties = schedules[name]["Properties"]
         assert properties["State"] == event["state"]
@@ -92,7 +93,7 @@ def test_pipeline_offers_every_event():
     options = re.findall(
         r"^          - (\w+)$", workflow.read_text("utf-8"), re.MULTILINE
     )
-    assert sorted(options) == sorted([*EVENTS, *LEDGER_EVENTS])
+    assert sorted(options) == sorted([*EVENTS, *LEDGER_EVENTS, *NAT_EVENTS])
 
 
 @pytest.mark.parametrize(
@@ -118,9 +119,13 @@ def test_invalid_settings_stop_the_deployment(tmp_path, change):
         del event["label"]
     path = tmp_path / "schedules.json"
     events = {"ALL": base, "ONE": event}
-    path.write_text(
-        json.dumps({"timezone": "UTC", "events": events, "ledger_events": {}})
-    )
+    config = {
+        "timezone": "UTC",
+        "events": events,
+        "ledger_events": {},
+        "nat_events": {},
+    }
+    path.write_text(json.dumps(config))
     with pytest.raises(ValueError):
         SCRIPT["load"](path)
 
@@ -148,6 +153,7 @@ def test_invalid_ledger_events_stop_the_deployment(tmp_path, ledger_events):
             name: {**base, "action": "run", **change}
             for name, change in ledger_events.items()
         },
+        "nat_events": {},
     }
     path = tmp_path / "schedules.json"
     path.write_text(json.dumps(config))

@@ -4,6 +4,14 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
+### A NAT instance only during the monthly work
+
+- A new Lambda, the [NAT switch](personal_finance/nat_switch), creates the NAT instance at 01:30 on the 25th and deletes it from
+  04:00, once no work is running. `NAT_ON` and `NAT_OFF` do the same by hand.
+- On other days there is no NAT, so send `NAT_ON` before an upload, a scan or a ledger run.
+- The NAT instance now reports that it forwards traffic. If it does not, CloudFormation undoes the change.
+- Two new alarms show a switch that failed and a NAT that is left on.
+
 ### README for engineers
 
 - The [README](README.md) starts with the problem, and shows how the design handles failures, what each decision costs and what

@@ -17,6 +17,7 @@ on:
           - email-reader
           - book-keeper
           - ledger
+          - nat-switch
           - all
       preview_only:
         description: Create a CloudFormation change set without executing it.
@@ -36,7 +37,7 @@ jobs:
       # The stacks do not depend on each other, so one failure stops no other.
       fail-fast: false
       matrix:
-        lambda: ${{ fromJSON(inputs.lambda == 'all' && '["email-reader", "book-keeper", "ledger"]' || format('["{0}"]', inputs.lambda)) }}
+        lambda: ${{ fromJSON(inputs.lambda == 'all' && '["email-reader", "book-keeper", "ledger", "nat-switch"]' || format('["{0}"]', inputs.lambda)) }}
     concurrency:
       group: personal-finance-${{ github.ref_name == 'main' && 'prod' || github.ref_name == 'qa' && 'int' || 'dev' }}-${{ matrix.lambda }}-lambda-ap-south-1
       cancel-in-progress: false

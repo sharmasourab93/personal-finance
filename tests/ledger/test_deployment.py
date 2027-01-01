@@ -54,7 +54,7 @@ def test_only_the_monthly_run_starts_by_itself():
 
 def test_there_is_an_event_for_every_action_that_the_job_accepts():
     actions = [
-        lambda_handler._read(_SCHEDULES["ledger_event"](event))
+        lambda_handler._read(_SCHEDULES["action_event"](event))
         for event in _EVENTS.values()
     ]
     assert sorted(actions) == sorted(

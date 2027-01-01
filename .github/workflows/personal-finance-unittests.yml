@@ -128,7 +128,7 @@ jobs:
           fi
 
       - name: Build and verify the Lambda package
-        if: contains(fromJSON('["book_keeper", "email_reader", "ledger"]'), matrix.area)
+        if: contains(fromJSON('["book_keeper", "email_reader", "ledger", "nat_switch"]'), matrix.area)
         env:
           AREA: ${{ matrix.area }}
         run: |

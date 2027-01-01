@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Personal Finance event bus, the rules for email discovery and the ledger job, and their schedules.
+Description: Personal Finance event bus, the rules for email discovery, the ledger job and the NAT, and their schedules.
 
 Parameters:
   ProjectName:
@@ -74,6 +74,38 @@ Resources:
           OutputName: LambdaFunctionArn
       Principal: events.amazonaws.com
       SourceArn: !GetAtt LedgerRule.Arn
+
+  NatRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${ProjectName}-${EnvironmentName}-nat-switch"
+      EventBusName: !Ref EventBus
+      EventPattern:
+        source: [!Sub "${ProjectName}.${EnvironmentName}.scheduler"]
+        detail-type: [NAT_SWITCH]
+      Targets:
+        - Id: nat-switch
+          # Deploy the stack of the NAT switch before this one.
+          Arn:
+            Fn::GetStackOutput:
+              StackName: !Sub "${ProjectName}-${EnvironmentName}-nat-switch-lambda"
+              OutputName: LambdaFunctionArn
+          InputPath: $.detail
+          # A late event could create a NAT that nothing deletes again.
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 600
+            MaximumRetryAttempts: 10
+
+  NatPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName:
+        Fn::GetStackOutput:
+          StackName: !Sub "${ProjectName}-${EnvironmentName}-nat-switch-lambda"
+          OutputName: LambdaFunctionArn
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt NatRule.Arn
 
   ScheduleGroup:
     Type: AWS::Scheduler::ScheduleGroup

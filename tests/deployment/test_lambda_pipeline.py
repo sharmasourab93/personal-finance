@@ -40,5 +40,5 @@ def test_the_scripts_know_the_lambda(name):
     assert (package / "requirements.txt").is_file()
     build = (_SCRIPTS / "build-lambda.sh").read_text("utf-8")
     prepare = (_SCRIPTS / "package-lambda.sh").read_text("utf-8")
-    assert re.search(rf"^  {name}\)$", build, re.MULTILINE)
+    assert re.search(rf"^  (\S+ \| )*{name}( \| \S+)*\)$", build, re.MULTILINE)
     assert re.search(rf"^  {name}\) SETTINGS=", prepare, re.MULTILINE)

@@ -26,6 +26,7 @@ The [architecture](docs/architecture.md) explains the design, and each module ha
 | `personal_finance/email_reader/` | Lambda that finds emails and stores their files |
 | `personal_finance/book_keeper/` | Lambda that reads the files and saves their rows |
 | `personal_finance/ledger/` | Lambda job that fills the ledger, and the gains command. A person starts both today. |
+| `personal_finance/nat_switch/` | Lambda that creates the NAT instance before the monthly work, and deletes it after |
 | `personal_finance/data-auto-deploy/` | Migration runner and numbered SQL |
 | `infra/` | CloudFormation templates and their parameters |
 | `.github/` | Workflows and their scripts |
@@ -85,6 +86,13 @@ Report skipped tests. Without `pglast`, the migration checks do not run.
 - Keep the Lambda timeout below the 20 minutes in `storage/run_log.py`.
 - A gain with an unknown cost stays empty, never zero. Change `VERSION` in `storage/gains.py` when the method changes.
 - `load_prices` never changes a stored price or saves an incomplete download.
+
+**NAT switch**
+- It stays outside the VPC and imports no other package of this repository.
+- An event names the wanted state. Never add a toggle, because events can arrive twice.
+- `NatInstance` in `network.yml` must keep its signal, and the stack its `ActiveEgressMode` output.
+- A new queue or Lambda that needs the NAT belongs in `work.py`. Otherwise the NAT can go while it works.
+- A new kind of NAT resource needs its rights in `nat-switch-lambda.yml`, because CloudFormation uses the role of the Lambda.
 
 **Monitoring**
 - Log a failure as one line: the event `failure`, a fixed reason, the item and the attempt. The ledger uses `log_event`.

@@ -1,0 +1,227 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Personal Finance NAT switch. Its schedules are in eventbridge.yml.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    # The Lambdas that need the NAT exist only on dev.
+    AllowedValues: [dev]
+  CodeBucket:
+    Type: String
+    Description: S3 bucket in the deployment region containing both Lambda ZIPs.
+  CodeKey:
+    Type: String
+    Description: S3 key for the function ZIP. Use a new key for each build.
+  DependenciesKey:
+    Type: String
+    Description: S3 key for the Linux x86_64 Python 3.14 dependency layer ZIP.
+
+Resources:
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-${EnvironmentName}-nat-switch"
+      # It runs once a month, so keep a few runs to compare.
+      RetentionInDays: 90
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # CloudFormation creates and deletes the NAT with the rights of this role.
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      Policies:
+        - PolicyName: switch-nat
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: UpdateNetworkStack
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:DescribeStacks
+                  - cloudformation:UpdateStack
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-${EnvironmentName}-network/*"
+              # EC2 cannot limit these to one resource. CloudFormation reads
+              # many kinds while it creates an instance.
+              - Sid: ReadNetwork
+                Effect: Allow
+                Action: ec2:Describe*
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+              - Sid: ReadInstanceAssociations
+                Effect: Allow
+                Action:
+                  - ssm:DescribeAssociation
+                  - ssm:ListAssociations
+                Resource: "*"
+              - Sid: ReadPublicImageName
+                Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/ami-amazon-linux-latest/*"
+              - Sid: LaunchSmallInstance
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals:
+                    ec2:InstanceType: [t3a.nano, t3.micro]
+                    aws:RequestTag/Name: !Sub "${ProjectName}-${EnvironmentName}-nat-instance"
+              - Sid: LaunchInNetwork
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/Name:
+                      - !Sub "${ProjectName}-${EnvironmentName}-public-a"
+                      - !Sub "${ProjectName}-${EnvironmentName}-nat-instance-sg"
+              - Sid: LaunchWithImageAndDisk
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+              - Sid: TagOnlyWhatItCreates
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:*/*"
+                Condition:
+                  StringEquals:
+                    ec2:CreateAction: [CreateSecurityGroup, RunInstances]
+              - Sid: ChangeNatInstance
+                Effect: Allow
+                Action:
+                  - ec2:ModifyInstanceAttribute
+                  - ec2:StartInstances
+                  - ec2:TerminateInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/Name: !Sub "${ProjectName}-${EnvironmentName}-nat-instance"
+              - Sid: CreateNatSecurityGroup
+                Effect: Allow
+                Action: ec2:CreateSecurityGroup
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+                  - Fn::Sub:
+                      - "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/${VpcId}"
+                      - VpcId:
+                          Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-vpc-id"
+              - Sid: ChangeNatSecurityGroup
+                Effect: Allow
+                Action:
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:DeleteSecurityGroup
+                  - ec2:RevokeSecurityGroupEgress
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/Name: !Sub "${ProjectName}-${EnvironmentName}-nat-instance-sg"
+              - Sid: ChangePrivateRoutes
+                Effect: Allow
+                Action:
+                  - ec2:CreateRoute
+                  - ec2:DeleteRoute
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/Name:
+                      - !Sub "${ProjectName}-${EnvironmentName}-private-rt-a"
+                      - !Sub "${ProjectName}-${EnvironmentName}-private-rt-b"
+              - Sid: FindWaitingWork
+                Effect: Allow
+                Action:
+                  - sqs:GetQueueAttributes
+                  - sqs:GetQueueUrl
+                Resource: !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${ProjectName}-${EnvironmentName}-*"
+              - Sid: FindRunningLambdas
+                Effect: Allow
+                Action: logs:FilterLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${EnvironmentName}-*"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  NatSwitchDependencies:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub "${ProjectName}-${EnvironmentName}-nat-switch-dependencies"
+      CompatibleRuntimes: [python3.14]
+      CompatibleArchitectures: [x86_64]
+      Content:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref DependenciesKey
+
+  # No VpcConfig. Inside the VPC, the function would need the NAT to create it.
+  LambdaFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: LambdaLogGroup
+    Properties:
+      FunctionName: !Sub "${ProjectName}-${EnvironmentName}-nat-switch"
+      Description: Create the NAT instance before the monthly work, and delete it after.
+      Runtime: python3.14
+      Architectures: [x86_64]
+      Handler: nat_switch.lambda_handler.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      Layers:
+        - !Ref NatSwitchDependencies
+      MemorySize: 256
+      Timeout: 900
+      Environment:
+        Variables:
+          NETWORK_STACK: !Sub "${ProjectName}-${EnvironmentName}-network"
+          RESOURCE_PREFIX: !Sub "${ProjectName}-${EnvironmentName}"
+          # The second one is used when AWS has no room for the first. Both must
+          # fit the x86_64 image of network.yml, and the role must allow them.
+          INSTANCE_TYPES: t3a.nano,t3.micro
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # The next schedule is the next attempt. An event that waited for long could
+  # create a NAT that nothing deletes again.
+  NoAutomaticRetry:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref LambdaFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 600
+
+Outputs:
+  LambdaFunctionName:
+    Value: !Ref LambdaFunction
+  LambdaFunctionArn:
+    Value: !GetAtt LambdaFunction.Arn

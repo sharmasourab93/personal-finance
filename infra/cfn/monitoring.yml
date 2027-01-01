@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Personal Finance alarms and dashboard for the Email Reader, BookKeeper and the ledger.
+Description: Personal Finance alarms and dashboard for the Email Reader, BookKeeper, the ledger and the NAT switch.
 
 # The failure alarms search the logs every five minutes, so the code only writes
 # what failed. The other alarms cover what the code cannot write, such as a crash.
@@ -12,7 +12,7 @@ Parameters:
   EnvironmentName:
     Type: String
     Default: dev
-    # All three Lambdas exist only on dev.
+    # All Lambdas exist only on dev.
     AllowedValues: [dev]
   AlarmPeriodSeconds:
     Type: Number
@@ -157,6 +157,53 @@ Resources:
       Threshold: 0
       TreatMissingData: notBreaching
 
+  NatSwitchFailures:
+    Type: AWS::CloudWatch::LogAlarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-nat-switch-failures"
+      AlarmDescription: >-
+        The NAT instance was not created or not deleted. The item shows which. Without
+        the NAT, the scans and the ledger fail too: correct the cause, send NAT_ON, then
+        start them again. nat_still_on, nat_instance_left: the NAT still costs money, so
+        send NAT_OFF. no_capacity: AWS has no room, so try again later. nat_setup_failed:
+        the instance started but did not forward traffic. out_of_time: CloudFormation
+        continues, so send the event again. All reasons are in docs/monitoring.md.
+      ScheduledQueryConfiguration:
+        LogGroupIdentifiers:
+          - !Sub "/aws/lambda/${ProjectName}-${EnvironmentName}-nat-switch"
+        ScheduledQueryRoleARN: !GetAtt AlarmQueryRole.Arn
+        QueryString: >-
+          filter event = "failure"
+        AggregationExpression: "max(attempt) by reason, item | sort desc"
+        ScheduleConfiguration:
+          ScheduleExpression: rate(5 minutes)
+          StartTimeOffset: !Ref AlarmPeriodSeconds
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      # It has no queue, so the first failure counts.
+      Threshold: 1
+      QueryResultsToEvaluate: 1
+      QueryResultsToAlarm: 1
+      TreatMissingData: notBreaching
+
+  NatSwitchStopped:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-nat-switch-stopped"
+      AlarmDescription: >-
+        The NAT switch ended with an error. If its failures alarm is quiet, it crashed,
+        timed out or could not start. See the dashboard table "Crashes and timeouts".
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub "${ProjectName}-${EnvironmentName}-nat-switch"
+      Statistic: Sum
+      Period: !Ref AlarmPeriodSeconds
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      TreatMissingData: notBreaching
+
   GivenUpEvents:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -259,8 +306,8 @@ Resources:
     Properties:
       AlarmName: !Sub "${ProjectName}-${EnvironmentName}-schedule-lost"
       AlarmDescription: >-
-        A schedule could not send its event and gave up, so an email scan or a
-        ledger run did not start.
+        A schedule could not send its event and gave up, so an email scan, a
+        ledger run or a switch of the NAT did not start.
       Namespace: AWS/Scheduler
       MetricName: InvocationDroppedCount
       Dimensions:
@@ -289,6 +336,8 @@ Resources:
                 "${BookKeeperFailures.Arn}",
                 "${LedgerFailures.Arn}",
                 "${LedgerStopped.Arn}",
+                "${NatSwitchFailures.Arn}",
+                "${NatSwitchStopped.Arn}",
                 "${GivenUpEvents.Arn}",
                 "${GivenUpEmails.Arn}",
                 "${GivenUpDocuments.Arn}",
@@ -301,25 +350,25 @@ Resources:
               "region": "${AWS::Region}",
               "title": "Failures by reason",
               "view": "table",
-              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger'\n| filter event in [\"failure\", \"ledger_stage_failed\", \"ledger_start_failed\"] or @message like /Email discovery failed|Email stream retry requested|Email reader invocation failed/\n| filter concat(@log, \" \", @message) like /(?i)SEARCHTEXT/\n| parse @message /reason=(?<TextReason>[A-Za-z0-9_]+)/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| fields coalesce(reason, reason_code, TextReason) as Reason\n| stats count(*) as Times, max(@timestamp) as Last by Lambda, Reason\n| sort Last desc\n| limit 100"
+              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-nat-switch'\n| filter event in [\"failure\", \"ledger_stage_failed\", \"ledger_start_failed\"] or @message like /Email discovery failed|Email stream retry requested|Email reader invocation failed/\n| filter concat(@log, \" \", @message) like /(?i)SEARCHTEXT/\n| parse @message /reason=(?<TextReason>[A-Za-z0-9_]+)/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| fields coalesce(reason, reason_code, TextReason) as Reason\n| stats count(*) as Times, max(@timestamp) as Last by Lambda, Reason\n| sort Last desc\n| limit 100"
             }},
             {"type": "log", "x": 0, "y": 12, "width": 24, "height": 8, "properties": {
               "region": "${AWS::Region}",
               "title": "Latest failures",
               "view": "table",
-              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger'\n| filter event in [\"failure\", \"ledger_stage_failed\", \"ledger_start_failed\"] or @message like /Email discovery failed|Email stream retry requested|Email reader invocation failed/\n| filter concat(@log, \" \", @message) like /(?i)SEARCHTEXT/\n| parse @message /reason=(?<TextReason>[A-Za-z0-9_]+)/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| fields coalesce(reason, reason_code, TextReason) as Reason\n| fields coalesce(item, run_id) as Item, attempt as Attempt\n| display @timestamp, Lambda, Reason, Item, Attempt, @message\n| sort @timestamp desc\n| limit 200"
+              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-nat-switch'\n| filter event in [\"failure\", \"ledger_stage_failed\", \"ledger_start_failed\"] or @message like /Email discovery failed|Email stream retry requested|Email reader invocation failed/\n| filter concat(@log, \" \", @message) like /(?i)SEARCHTEXT/\n| parse @message /reason=(?<TextReason>[A-Za-z0-9_]+)/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| fields coalesce(reason, reason_code, TextReason) as Reason\n| fields coalesce(item, run_id) as Item, attempt as Attempt\n| display @timestamp, Lambda, Reason, Item, Attempt, @message\n| sort @timestamp desc\n| limit 200"
             }},
             {"type": "log", "x": 0, "y": 20, "width": 12, "height": 7, "properties": {
               "region": "${AWS::Region}",
               "title": "Crashes and timeouts",
               "view": "table",
-              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger'\n| filter @type = \"REPORT\" or @message like /statement_received/\n| parse @message /\"event\": \"statement_received\", \"file\": \"(?<StatementFile>[^\"]+)\"/\n| parse @message /Status: (?<Status>error|timeout)/\n| parse @message /Error Type: (?<Problem>[A-Za-z.]+)/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| stats max(@timestamp) as Time, latest(Status) as Result, latest(Problem) as Type, latest(StatementFile) as File, max(@maxMemoryUsed) / 1000000 as MemoryMB by Lambda, @requestId\n| filter Result = \"timeout\" or Type like /^Runtime/\n| sort Time desc\n| limit 50"
+              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-nat-switch'\n| filter @type = \"REPORT\" or @message like /statement_received/\n| parse @message /\"event\": \"statement_received\", \"file\": \"(?<StatementFile>[^\"]+)\"/\n| parse @message /Status: (?<Status>error|timeout)/\n| parse @message /Error Type: (?<Problem>[A-Za-z.]+)/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| stats max(@timestamp) as Time, latest(Status) as Result, latest(Problem) as Type, latest(StatementFile) as File, max(@maxMemoryUsed) / 1000000 as MemoryMB by Lambda, @requestId\n| filter Result = \"timeout\" or Type like /^Runtime/\n| sort Time desc\n| limit 50"
             }},
             {"type": "log", "x": 12, "y": 20, "width": 12, "height": 7, "properties": {
               "region": "${AWS::Region}",
               "title": "Last finished work (is something missing?)",
               "view": "table",
-              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger'\n| filter @message like /Email discovery finished|ingestion_finished|ledger_run_completed/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| stats max(@timestamp) as last_finished, count(*) as times by Lambda"
+              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-nat-switch'\n| filter @message like /Email discovery finished|ingestion_finished|ledger_run_completed|nat_switch_finished/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| stats max(@timestamp) as last_finished, count(*) as times by Lambda"
             }},
             {"type": "metric", "x": 0, "y": 27, "width": 12, "height": 6, "properties": {
               "region": "${AWS::Region}",
@@ -350,7 +399,8 @@ Resources:
               "metrics": [
                 ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-${EnvironmentName}-email-reader", {"stat": "Sum", "label": "Email Reader"}],
                 ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-${EnvironmentName}-book-keeper", {"stat": "Sum", "label": "BookKeeper"}],
-                ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-${EnvironmentName}-ledger", {"stat": "Sum", "label": "ledger job"}]
+                ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-${EnvironmentName}-ledger", {"stat": "Sum", "label": "ledger job"}],
+                ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-${EnvironmentName}-nat-switch", {"stat": "Sum", "label": "NAT switch"}]
               ]
             }},
             {"type": "metric", "x": 8, "y": 33, "width": 8, "height": 6, "properties": {
@@ -361,7 +411,8 @@ Resources:
               "metrics": [
                 ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-${EnvironmentName}-email-reader", {"stat": "Sum", "label": "Email Reader"}],
                 ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-${EnvironmentName}-book-keeper", {"stat": "Sum", "label": "BookKeeper"}],
-                ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-${EnvironmentName}-ledger", {"stat": "Sum", "label": "ledger job"}]
+                ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-${EnvironmentName}-ledger", {"stat": "Sum", "label": "ledger job"}],
+                ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-${EnvironmentName}-nat-switch", {"stat": "Sum", "label": "NAT switch"}]
               ]
             }},
             {"type": "metric", "x": 16, "y": 33, "width": 8, "height": 6, "properties": {
@@ -372,7 +423,8 @@ Resources:
               "metrics": [
                 ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-${EnvironmentName}-email-reader", {"stat": "Maximum", "label": "Email Reader"}],
                 ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-${EnvironmentName}-book-keeper", {"stat": "Maximum", "label": "BookKeeper"}],
-                ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-${EnvironmentName}-ledger", {"stat": "Maximum", "label": "ledger job"}]
+                ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-${EnvironmentName}-ledger", {"stat": "Maximum", "label": "ledger job"}],
+                ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-${EnvironmentName}-nat-switch", {"stat": "Maximum", "label": "NAT switch"}]
               ]
             }}
           ]

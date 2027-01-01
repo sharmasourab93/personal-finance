@@ -6,7 +6,7 @@ NAME="${1:?Name the Lambda to build.}"
 PACKAGE="${NAME//-/_}"
 SOURCE="personal_finance/$PACKAGE"
 case "$NAME" in
-  book-keeper | email-reader | ledger) ;;
+  book-keeper | email-reader | ledger | nat-switch) ;;
   *) echo "::error::Unknown Lambda: $NAME"; exit 1 ;;
 esac
 BUILD_DIR="$(mktemp -d "$RUNNER_TEMP/$NAME-package.XXXXXX")"
@@ -43,9 +43,9 @@ case "$NAME" in
         -o -type f -name '*.py' ! -path gmail/local.py ! -path gmail/authorize.py \
            -exec cp --parents -t "$CODE_DIR/$PACKAGE/" -- {} +
     ) ;;
-  ledger)
-    # The ledger uses no other package of this repository. The package check
-    # fails when it starts to import one.
+  ledger | nat-switch)
+    # These use no other package of this repository. The package check fails
+    # when one of them starts to import another.
     (
       cd personal_finance
       find "$PACKAGE" -type d -name __pycache__ -prune \

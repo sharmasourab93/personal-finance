@@ -1,6 +1,6 @@
 name: Deploy Personal Finance Monitoring
 
-# Alarms and the dashboard. Deploy the three Lambdas first, because both
+# Alarms and the dashboard. Deploy all Lambdas first, because both
 # read their log groups.
 
 on:
