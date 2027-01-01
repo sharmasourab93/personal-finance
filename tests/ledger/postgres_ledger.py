@@ -22,12 +22,14 @@ sys.path[:0] = [str(ROOT), str(ROOT / "personal_finance")]
 from botocore.exceptions import ClientError
 
 from ledger.errors import LedgerError
+from ledger.gains.calculate import calculate
 from ledger.metrics import Metrics
 from ledger.prices.amfi import Period, Price
 from ledger.runner import Runner, StageFailed
 from ledger.stages import build_stages
 from ledger.storage.assets import SOURCES, AssetStore
 from ledger.storage.database import Database
+from ledger.storage.gains import GainStore
 from ledger.storage.prices import PriceStore
 from ledger.storage.run_log import AuroraRunLog
 from tests.data_auto_deploy import postgres_identity
@@ -1612,6 +1614,77 @@ class LedgerJobTests(unittest.TestCase):
                 self.assertRaisesRegex(Exception, "violates"),
             ):
                 self.admin.execute(report, values)
+
+    def test_calculate_gains(self):
+        """Save a complete calculation once, and again only after a change."""
+        store = GainStore(self.database)
+        with self.assertRaisesRegex(LedgerError, "ledger_run_not_completed"):
+            store.last_run()
+        self.run_job()
+        self.admin.execute(
+            """INSERT INTO ledger.holding_accounts (name, kind, identifiers)
+               VALUES ('A', 'demat', '{1}')"""
+        )
+        isin = "INF000000001"
+        asset = self.asset("Example fund", "Mid cap", isin)
+        self.admin.execute(
+            """INSERT INTO ledger.asset_entries
+                   (asset_id, entry_date, kind, units, amount, paid_from,
+                    source_table, source_key)
+               VALUES (%s, '2025-04-01', 'opening', 100, NULL, 'nothing',
+                       'ledger.assets', 'x'),
+                      (%s, '2026-01-07', 'sell', -30, 450, 'payment',
+                       'investment_source_tracker', 'x')""",
+            (asset, asset),
+        )
+        typed = """INSERT INTO source.investment_transactions
+                       (source_reference, kind, transaction_date, isin, name,
+                        account, units, price, amount, proof)
+                   VALUES (%s, %s, %s, %s, 'Example', 'A', %s, %s, %s,
+                           'made up')"""
+        for values in (
+            ("row 1", "buy", "2024-09-02", isin, "100", "10", "1000"),
+            ("row 2", "sell", "2026-01-06", isin, "30", "15", "450"),
+        ):
+            self.admin.execute(typed, values)
+        self.admin.execute(
+            "INSERT INTO source.fund_prices VALUES (%s, '2026-01-06', 15, 1)",
+            (isin,),
+        )
+
+        def save():
+            return store.save(calculate(store.sources()), store.last_run())
+
+        first = save()
+        self.assertIsNotNone(first)
+        self.assertIsNone(save())
+        self.assertEqual(
+            self.admin.execute("""SELECT units, cost, received, gain, sold_on
+                   FROM ledger.gain_lots ORDER BY lot_no""").fetchall(),
+            [
+                (30, 300, 450, 150, date(2026, 1, 6)),
+                (70, 700, None, None, None),
+            ],
+        )
+        self.assertEqual(
+            self.one("""SELECT a.name, d.price, d.money, d.money_proof,
+                          d.date_proof, d.reason_code
+                   FROM ledger.entry_details AS d
+                   JOIN ledger.holding_accounts AS a USING (holding_account_id)
+                """),
+            ("A", 15, 450, "report", "official price", None),
+        )
+        # A cost was corrected. The old calculation stays.
+        self.admin.execute("""UPDATE source.investment_transactions
+               SET amount = 1000.01 WHERE source_reference = 'row 1'""")
+        self.assertGreater(save(), first)
+        self.assertEqual(
+            self.admin.execute(
+                """SELECT sum(cost) FROM ledger.gain_lots
+                   GROUP BY calculation_id ORDER BY calculation_id"""
+            ).fetchall(),
+            [(1000,), (Decimal("1000.01"),)],
+        )
 
     def test_fund_prices(self):
         """Find the days that are needed, add prices, and never change one."""

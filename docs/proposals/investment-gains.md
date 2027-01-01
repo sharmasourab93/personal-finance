@@ -1,6 +1,7 @@
 # Investment gains
 
-**Proposed.** Its tables are written, and the typed transactions are loaded. Nothing calculates a gain yet. It extends
+**Partly built.** The tables, the typed transactions and the official prices are on dev. A person starts the calculation
+with `python -m ledger.calculate_gains`. Its SQL checks, and steps 2 and 3, are not built. It extends
 the [ledger](ledger.md), which already says that a sale is split into its cost and its gain. See
 [all proposals](README.md).
 
@@ -161,7 +162,9 @@ Five choices keep this safe:
 
 ### The calculation
 
-It is a new stage, `calculate_gains`, after `fill_assets`. The work is in `ledger/gains/`, as pure code without SQL:
+A person starts it after a ledger run, with `python -m ledger.calculate_gains`. It is not a stage of the job, because gains
+are needed when somebody looks at a year, and not after each email. The work is in `ledger/gains/`, as pure code without
+SQL:
 
 1. Read the entries, typed transactions, moves and charges.
 2. Use the typed purchases and sales before 1 April 2025 to find the lots that were still held on that day.
@@ -170,8 +173,25 @@ It is a new stage, `calculate_gains`, after `fill_assets`. The work is in `ledge
 5. Use the oldest lots of the account. If units are missing, record `units_missing` and give no gain.
 6. Compare the hash with the last calculation. Save all rows in one transaction, or nothing.
 
-A problem gets a fixed reason in the run log, such as `cost_missing`, `lots_differ`, `price_missing`,
-`fee_unexplained` or `account_missing`.
+A problem gets a fixed reason in `entry_details`:
+
+| Reason | Meaning |
+|---|---|
+| `lots_differ` | The purchases before April 2025 do not give the opening units. There is no gain. |
+| `units_missing` | The account sold more than was bought there. There is no gain. |
+| `cost_missing`, `money_missing` | A cost or an amount is unknown. There is no gain. |
+| `units_differ` | The units left in an account are not what CDSL prints |
+| `printed_cost_differs` | The units left in a folio do not cost what CDSL prints. The gain is probably wrong. |
+| `money_differs` | The bank, the report or the typed row have different amounts. The bank is used. |
+| `fee_unexplained` | The price and the known fees do not give the amount |
+| `date_not_exact` | No single day has the right price. The date of CDSL or the report is used. |
+| `account_missing`, `demat_fee_missing` | Nobody knows the account, or the demat fee is not in the broker ledger yet |
+
+The command also prints findings that belong to no single entry: `entry_missing`, `move_incomplete`,
+`demerger_differs` and `rules_missing`.
+
+**An average cost is not enough for an opening.** When a folio was partly sold, its opening needs one typed row for each
+cost that CDSL proves. One row with the average gives a wrong gain in each year. The check of the printed cost finds this.
 
 ### Checks in `ledger.v_checks`
 
@@ -305,7 +325,8 @@ Each point is one pull request or one approval. The next begins only when the ch
 | 1c | Migration with the prices, and their loader, run once for all funds | Code, then approval | Every stored trade price is equal |
 | 2 | Migration with the other tables, and grants for the job on all of them | Code | The PostgreSQL test passes |
 | 3 | `ledger/gains/`: lots, moves, demergers, switches and fees | Code | Tests with made-up data, including the example above |
-| 4 | The stage `calculate_gains` and its checks | Code | A second run saves nothing |
+| 4a | The command `calculate_gains` | Code | A second run saves nothing |
+| 4b | Its checks in `ledger.v_checks` | Code | Each check passes, or says what is missing |
 | 5 | Save the accounts, after a trial | Approval | The lots on 1 April 2025 equal the opening units of each asset |
 | 6 | Compare the gold bond costs with their certificates | Certificate | The interest check passes |
 | 7 | Run the ledger and compare with the test calculation | Approval | Each sale is equal |

@@ -25,6 +25,21 @@ _LAST_INTEREST = Decimal("0.05")
 def read_bonds(bonds: Iterable[Row], rows: Iterable[Row]) -> Found:
     """Interest is income and changes no units, so it is not an entry."""
     found = Found()
+    entries = bond_trades(rows, found)
+    left: dict[str, Decimal] = defaultdict(Decimal)
+    for entry in entries:
+        left[entry.asset] += entry.units
+    for bond in bonds:
+        asset = f"bond:{bond['bond_code']}"
+        if bond["status"] == "closed" and left[asset]:
+            # It was repaid, but nobody typed when and how much.
+            found.problems[_BONDS, bond["bond_code"]] = "repayment_missing"
+    found.entries = from_the_start(entries, found.problems)
+    return found
+
+
+def bond_trades(rows: Iterable[Row], found: Found) -> list[Entry]:
+    """Every purchase and repayment, also from before the ledger starts."""
     entries = []
     for row in rows:
         if row["kind"] == "interest":
@@ -69,13 +84,4 @@ def read_bonds(bonds: Iterable[Row], rows: Iterable[Row]) -> Found:
                 ),
             )
         )
-    left: dict[str, Decimal] = defaultdict(Decimal)
-    for entry in entries:
-        left[entry.asset] += entry.units
-    for bond in bonds:
-        asset = f"bond:{bond['bond_code']}"
-        if bond["status"] == "closed" and left[asset]:
-            # It was repaid, but nobody typed when and how much.
-            found.problems[_BONDS, bond["bond_code"]] = "repayment_missing"
-    found.entries = from_the_start(entries, found.problems)
-    return found
+    return entries
