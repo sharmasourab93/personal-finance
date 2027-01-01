@@ -476,6 +476,10 @@ The reasoning is in the [decision records](adr/README.md).
 - **Built for one user and one mailbox.** The system connects to a single Gmail account through the Gmail API. Its storage
   paths and tables do not separate users, and some workflows support only `dev`. Growing to many users would be a challenge: each
   needs an own sign-in and separate data, and the limits of Gmail slow down large scans.
+- **A new document layout needs a code change.** When a bank changes the format of its PDF, the reader no longer recognises it.
+  The document is refused and nothing of it is saved. Each layout has its own reader, so only that reader is adapted, or
+  [a new one is added](../CONTRIBUTING.md#add-a-statement-reader), and the rest stays the same. The stored document is then
+  processed again.
 - **Alarms send no messages yet.** A person must open the [dashboard](monitoring.md), until the
   [alarm topic](#111-messages-through-sns) is built.
 - **The NAT instance is a single point of failure.**
