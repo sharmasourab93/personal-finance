@@ -8,7 +8,8 @@ from datetime import date
 MEMBER = "ABCDE" + "0" * 16 + "1"
 OTHER = "ABCDE" + "0" * 9 + "X" + "0" * 6 + "2"
 PERSON = "SYNTHETIC PERSON"
-PRIVATE = (MEMBER, OTHER, PERSON, "SAMPLE EMPLOYER", "100200300400")
+UNIVERSAL = "1002" * 3
+PRIVATE = (MEMBER, OTHER, PERSON, "SAMPLE EMPLOYER", UNIVERSAL)
 BLANK = [None] * 5
 
 
@@ -85,7 +86,7 @@ def passbook(
         "lnL; / Member Passbook\n"
         "| Establishment ID/Name ABCDE0000000000 / SAMPLE EMPLOYER\n"
         f"| Member ID/Name {member} / {PERSON}\n"
-        "| UAN 100200300400\n"
+        f"| UAN {UNIVERSAL}\n"
         f"/ EPF Passbook [ Financial Year - {year}-{year + 1} ]",
         [
             [
