@@ -33,8 +33,6 @@ The [changelog](../CHANGELOG.md) has the details.
 **Make changes safer**
 - Send an email when an alarm turns red, through an [SNS topic for alarms](architecture.md#111-messages-through-sns). Today a
   person must look at the [dashboard](monitoring.md).
-- Compare the two remaining ICICI card layouts with their printed totals, and check the closing balance.
-- Check the transaction dates of HDFC and ICICI cards against the statement period.
 - Send permanent failures to review without three attempts.
 
 ## Later

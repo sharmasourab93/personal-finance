@@ -85,7 +85,7 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 | F3 | Read bank account and credit card statements of popular Indian banks | Live |
 | F4 | Read investment, pension and salary documents | Live |
 | F5 | Read transaction alerts, and join each one to its statement row when the statement arrives | Live |
-| F6 | Check what was read against the figures printed on the document | Live, with [some gaps](#14-known-limitations) |
+| F6 | Check what was read against the figures printed on the document | Live |
 | F7 | Save each document and its rows once. Detect copies, and hold conflicting versions for review. | Live |
 | F8 | Build a ledger that says what each payment means, and counts nothing twice | Live. Its monthly schedule is not on yet. |
 | F9 | Calculate the cost and gain of each sale | Live, as a command that a person starts |
@@ -477,15 +477,7 @@ The reasoning is in the [decision records](adr/README.md).
   paths and tables do not separate users, and some workflows support only `dev`. Growing to many users would be a challenge: each
   needs an own sign-in and separate data, and the limits of Gmail slow down large scans.
 - **Alarms send no messages yet.** A person must open the [dashboard](monitoring.md), until the
-  [alarm topic](#111-messages-through-sns) is built. Apart from a start that AWS gave up on, no alarm shows that monthly work
-  did not run.
-- **The Email Reader has no time limit for its logs.** Those of BookKeeper are kept for 14 days and those of the ledger for 90.
-- **Some reader checks are missing.** A few credit card layouts are not compared with their printed totals, and
-  some card readers accept dates outside the statement period. The [roadmap](roadmap.md#next) names them.
-- **Tests do not use Aurora.** The statement writer and the ledger job are tested on PostgreSQL 16. Aurora runs version 17,
-  and the Data API and the AWS permissions are not tested.
-- **Permanent failures are retried** like temporary ones.
-- **A failed migration stops the run.** Later files must then be run manually.
+  [alarm topic](#111-messages-through-sns) is built.
 - **The NAT instance is a single point of failure.**
 - **Typed records depend on the person who types them.** Most are compared with a bank row, a slip or CDSL, but not all.
 

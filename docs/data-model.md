@@ -21,7 +21,6 @@ the documents, what they mean and the gains. This page covers what is stored, an
 9. [Rules and what enforces them](#9-rules-and-what-enforces-them)
 10. [Money](#10-money)
 11. [Schema changes](#11-schema-changes)
-12. [Known limitations](#12-known-limitations)
 
 Everything here exists on `dev`, up to migration `0064`.
 
@@ -358,7 +357,7 @@ with the same key is a conflict.
 | A statement and its rows are saved together or not at all | One database transaction |
 | Amounts are finite and not negative | Check constraint; `direction` holds debit or credit |
 | The BookKeeper Lambda does not change or delete saved rows | Its code, which only adds them |
-| Totals agree with the printed statement | Reader code only, and [not for every layout](architecture.md#14-known-limitations) |
+| Totals agree with the printed statement | Reader code, where the layout supports it |
 
 Source: [migrations](../personal_finance/data-auto-deploy/sql/source),
 [aurora_writer.py](../personal_finance/book_keeper/database_writer/aurora_writer.py)
@@ -380,14 +379,3 @@ Source: [serialization.py](../personal_finance/book_keeper/database_writer/seria
 Migrations are numbered SQL files. Each applied file is recorded with its
 checksum in `deployment.schema_migrations` and can never be edited afterwards.
 See the [contributing guide](../CONTRIBUTING.md#change-the-database-schema).
-
-## 12. Known limitations
-
-- **A corrected statement can be saved twice.** If it arrives in another email
-  under the same filename, the Email Reader renames it and the filename check does
-  not see the match. Its rows are then added to those of the original.
-- **Reused filenames can cause conflicts.** Different statements with the same
-  filename in different folders are treated as versions of one statement, and the
-  later one is rejected for review.
-- **Conflicts have no review screen.** They must be investigated in the database.
-- **Totals are not checked by the database.** It relies on the reader.

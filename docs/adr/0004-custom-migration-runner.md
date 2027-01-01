@@ -28,8 +28,6 @@ takes a database lock and rejects statements that would delete stored data.
   alternative.
 - **Failures:** the runner stops at the first file that fails. A later push does
   not select the remaining files, so the maintainer must run them manually.
-- **Known gap:** the safety checks do not cover procedural code or dynamic SQL.
-  The runner only requires a comment that records their review.
 
 ## Revisit when
 

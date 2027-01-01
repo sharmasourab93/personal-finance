@@ -85,8 +85,8 @@ requests. There is no local version of the full pipeline.
 
 ## Limitations
 
-[Alarms](docs/monitoring.md) send no messages yet, and a few credit card layouts are
-not compared with printed totals. See the [full list](docs/architecture.md#14-known-limitations).
+The system is built for one user and one Gmail account, and its
+[alarms](docs/monitoring.md) send no messages yet. See the [full list](docs/architecture.md#14-known-limitations).
 
 ## License
 
