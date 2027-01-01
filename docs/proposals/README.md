@@ -14,7 +14,6 @@ One design document for each phase, from email to database.
 | [Quality after ingestion](ingestion-quality.md) | Before Ledger | Proposed | Current-year checks, review and alerts |
 | [Ledger](ledger.md) | Current | Tables written | Its rules, tables, checks and order of work, and what no statement gives |
 | [Investment gains](investment-gains.md) | After Ledger | Partly built | Cost, gains and fees of each sale, their evidence, and the year-end close |
-| [Tax comparison](tax-comparison.md) | After gains | Proposed | Our gains, the broker reports and the AIS side by side, for a tax adviser |
 | [Monthly quality report](monthly-quality-report.md) | After Ledger | Planned | A scheduled Lambda that saves the check results in S3 on the 15th |
 | [Future proposals](future-proposals.md) | After Ledger | Proposed | One page for analytics with a Money page and questions in plain words, taxation, and a monthly AI audit |
 

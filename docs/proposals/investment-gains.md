@@ -248,6 +248,8 @@ and gain. A person types or loads them. A difference above 0.01 rupees needs a r
 - `earlier_sale_missing`: the report does not know a sale at another broker.
 - `report_wrong`: with the proof.
 
+The table does not accept `transfer_counted_as_sale` and `earlier_sale_missing` yet. They need a migration.
+
 | Report | Proves | Needed for |
 |---|---|---|
 | Tax report of the current broker | Shares and demat funds that were sold there | Both years |
@@ -408,5 +410,5 @@ them.
 | 1 | Do gains count as saved? | No. They get their own line. |
 | 2 | Do gains without full proof count as income? | Yes when only a second source is missing, and the summary marks them. Never when the cost is unknown. |
 | 3 | What happens to an approved year when data changes? | It stays as it is, and the change is shown |
-| 4 | Who loads prices? | A script that a person starts, until prices of held assets are built |
+| 4 | Who loads prices? | A script that a person starts. It is not used again before [prices and net worth](future-proposals.md#prices-and-net-worth) are built. The prices only confirm trade dates: on 1 January 2027, every gain was the same without them. |
 | 5 | Does the spreadsheet stay in use? | It can. New rows are compared with the emails, contract notes and CDSL before they are added. |

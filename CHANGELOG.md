@@ -24,7 +24,7 @@ by merged pull request, newest first. Dates are merge dates.
 
 - [One page](docs/proposals/future-proposals.md) describes what can follow the ledger: analytics, which starts with a
   Money page and can answer questions in plain words, the yearly figures for the tax adviser, and a monthly AI audit that
-  changes nothing without an approval.
+  changes nothing without an approval. For taxes, our gains, the broker reports and the AIS stand side by side.
 
 ### Official fund prices
 

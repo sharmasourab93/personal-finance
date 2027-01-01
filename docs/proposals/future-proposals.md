@@ -8,7 +8,7 @@ Never add amounts, names, personal goals, account references or holdings here. T
 | Part | Answers | Waits for |
 |---|---|---|
 | [1. Analytics](#1-analytics) | Where does the money go, and what do I own? | Two months of the ledger checked against the spreadsheet |
-| [2. Taxation](#2-taxation) | Which figures and proofs does the tax adviser need? | [Investment gains](investment-gains.md) |
+| [2. Taxation](#2-taxation) | Which figures and proofs does the tax adviser need? | The AIS and the broker reports of the year |
 | [3. Monthly AI audit](#3-monthly-ai-audit) | Why does a check fail, and what could fix it? | [Monthly quality report](monthly-quality-report.md) |
 
 ## Suggested order
@@ -17,7 +17,7 @@ Never add amounts, names, personal goals, account references or holdings here. T
 |---|---|---|
 | 1 | Money page | Needs only the ledger, and is useful every month |
 | 2 | Ask your data | Uses the same views as the Money page |
-| 3 | Taxation for FY2025-26 | Follows the gains, and must be ready before the next return |
+| 3 | Taxation for FY2025-26 | Our gains are calculated, and it must be ready before the next return |
 | 4 | Plans, then prices and net worth | Needs targets and prices that are not stored yet |
 | 5 | AI audit that only reads | Needs a few monthly quality reports to compare |
 | 6 | Forecasts, and corrections suggested by the AI audit | Only when the earlier parts are trusted |
@@ -165,7 +165,8 @@ The real targets are private data. They are loaded like other private rows, and 
   prices. Months that were not saved are hard to rebuild.
 - **An old price is marked.** Each price has its date and source. A missing price leaves the asset out of the total, and
   the page says so.
-- Fund prices have a table already, `source.fund_prices`. The other prices have no source yet.
+- **Until this part is built, only prices that are printed in own documents count.** Official fund prices are in
+  `source.fund_prices` already, but nothing else is built on them before then. The other prices have no source yet.
 
 ### Looking ahead
 
@@ -178,49 +179,64 @@ Ideas for later, in no fixed order:
 
 ## 2. Taxation
 
-After 31 March, it gives the tax adviser one clear set of figures for the financial year, with a proof for each number.
-The adviser then prepares the return.
+After 31 March, it gives the tax adviser one Excel file for the financial year, with a proof for each number. **The system
+calculates and compares. The adviser decides the tax** and prepares the return.
 
 ### What it does not do
 
-- It does not calculate the tax, choose a tax regime or fill in a return. The adviser does that.
-- It does not read the computation that the adviser sends back. That sheet is a result, and proves no figure here.
+- It does not calculate the tax, choose a tax regime or fill in a return.
+- It does not use the computation that the adviser sends back as a proof. That sheet is a result.
 - It does not change the ledger. A mistake in a record is corrected there, and this phase shows the new figure.
 
-### The yearly presentation
+### What the adviser gets
 
 | Part | Shows | Comes from | Ready today |
 |---|---|---|---|
-| **1. Gains** | Each sale by tax kind and term, with cost, fees, gain and loss | [Investment gains](investment-gains.md) | No. That calculation comes first. |
+| **1. Gains** | Each sale by tax kind and term, in [three columns](#gains-in-three-columns) | [Investment gains](investment-gains.md), reports and the AIS | Our own gains are calculated. Tax kind, term and the other two columns are missing. |
 | **2. Salary** | Gross pay, exemptions, tax deducted and professional tax, for each employer | Salary slips, compared with Form 16 | The slips are saved. Form 16 is not read. |
 | **3. Other income** | Interest of savings, deposits and bonds, dividends, and income from abroad | Ledger and source tables | Mostly. Tax deducted by a bank can be missing. |
 | **4. Deductions** | Each payment that may lower the tax, with its proof | Ledger payments and the files in the tax folder | The payments are saved. Their proofs are not linked. |
 | **Tax already paid** | Tax deducted, advance tax and own payments | Salary slips, bond rows and bank payments | Partly |
+| **Open points** | Everything that differs or has no proof, with an empty column for the adviser's answer | All parts | No |
 
-Each line has one of three states: `PROVEN`, `PROOF MISSING` or `NOT CHECKED`.
+Each line of parts 2 to 4 has one of three states: `PROVEN`, `PROOF MISSING` or `NOT CHECKED`.
 
-### Where the data lives
+### Gains in three columns
 
-A new schema, `taxation`, holds views that read the ledger and source tables. Three small tables hold what no view can
-know. A person fills them:
+Three sources stand next to each other, and none is corrected to fit another one:
 
-| Table | One row for each |
+1. **Ours:** the gains that we calculated.
+2. **Reports:** the capital gains statements of brokers and registrars.
+3. **AIS:** the Annual Information Statement of the tax department.
+
+| Made-up example | | Ours | Report | AIS | Status |
+|---|---|---|---|---|---|
+| Fund, 120 units | Received | 1,560.00 | 1,560.00 | 1,560.00 | `AGREES` |
+| | Gain | 320.00 | 320.00 | not given | `AGREES` |
+| Share, 10 units | Received | 500.00 | 500.00 | missing | `OPEN` |
+
+| Status | Meaning |
 |---|---|
-| `taxation.tax_kinds` | Investment and its tax kind, with the days it applies to and its proof |
-| `taxation.holding_rules` | Tax kind, with the sale and purchase dates it applies to, the months after which a gain is long term, and its source |
-| `taxation.proofs` | Document in the tax folder, with its year and the line that it proves |
+| `AGREES` | Every column that has a value is equal within 0.01 rupees |
+| `EXPLAINED` | They differ, for a reason from the [fixed list](investment-gains.md#comparison-with-outside-reports) |
+| `OPEN` | They differ or a sale is missing, and nobody knows why |
 
-| View | Shows |
-|---|---|
-| `taxation.v_gains` | Each part of a sale with its tax kind and term |
-| `taxation.v_salary`, `v_other_income`, `v_deductions`, `v_tax_paid` | One part of the presentation each |
-| `taxation.v_yearly_presentation` | All parts of one year, with the state of each line |
+- **A sale that is missing in our column matters most,** because then our records are not complete.
+- The securities tax is added back before the comparison. It lowers our gain in money, but not the taxable gain.
+- An empty cell says `not given`, and never zero. An
+  [adviser's guide](https://www.profitguruonline.com/learn/taxation/ais-tis-and-mf-gains) says that the AIS shows the sale
+  value of a fund, but no gain.
+- **The gains of brokers are compared, but not copied.** A broker sees only its own side. Two errors were found: a transfer
+  between own accounts was counted as a sale, and a sale at another broker was not known. So the reports of two brokers
+  must never be added up.
+- The comparison covers each sale where a document lists it, and otherwise each asset and term. Two errors can cancel each
+  other in a total.
 
 ### Long term and short term
 
 These rules apply to sales in FY2026-27, from the
 [tax sheet of a fund house](https://www.icicipruamc.com/blob/knowledgecentre/tax_reckoner/Tax%20Reckoner%202026-27.pdf).
-Each year is checked again, and the adviser confirms the rules before their first use.
+Each year has its own rules, and the adviser confirms them before their first use.
 
 | Tax kind | Long term when held for more than |
 |---|---|
@@ -234,30 +250,62 @@ Each year is checked again, and the adviser confirms the rules before their firs
 - **One sale can have both terms,** because its units were bought on different days.
 - **Losses stay apart.** A long-term loss can normally lower only long-term gains.
 - **Unknown is not short term.** Without a tax kind, a rule or a purchase date, the term says `NOT KNOWN`.
-- The rules for bonds, gold bonds and shares in other countries are still open.
+- Open for the adviser: bonds, gold bonds, shares in other countries and their exchange rate, and losses of earlier years.
+- Trades within one day, futures and options are not in our gains. If a year has any, they are listed without a result.
 
-### Reports of brokers
+### How it runs
 
-They confirm which sales took place, with their units and prices. Their gains are compared, but not copied, because a
-broker sees only its own side. Two errors were found:
+It is **not driven by events**. Documents arrive a few times a year, and a person must look at the result anyway.
 
-- **A transfer counted as a sale.** The report sells units that only moved to another own account, and buys them back at
-  the price of that day.
-- **A missing earlier sale.** The report does not know a sale at another broker, so it uses purchases that were already
-  sold.
+1. A person puts the documents of the year into its tax folder in S3, which exists already.
+2. A person starts it with the year. It reads the documents, and stops at a row that it does not know or a total that does
+   not match.
+3. It saves a new version of the Excel file, with the number of the gains calculation. Nothing is sent to anyone.
+4. After an answer of the adviser or a new document, the person starts it again.
 
-So the reports of two brokers must never be added up. The comparison covers each asset and each term, because two errors
-can cancel each other in a total.
+It begins as a command on a computer. A Lambda with the same code follows when one year was compared completely.
+
+The Excel file shows accounts only by their short name. Tax numbers, account numbers and the passwords of documents are
+never stored in the database, in code or in logs.
+
+### Where the data lives
+
+A new schema, `taxation`, holds views that read the ledger and source tables. The tables hold what no view can know:
+
+| Table | One row for each | Filled by |
+|---|---|---|
+| `taxation.tax_kinds` | Investment and its tax kind, with the days it applies to and its proof | A person |
+| `taxation.holding_rules` | Tax kind, with the dates it applies to, the months after which a gain is long term, and its source | A person |
+| `taxation.proofs` | Document in the tax folder, with its year and the line that it proves | A person |
+| `taxation.reported_sales` | Sale in a report or the AIS. Its columns are chosen after real documents were seen. | The command |
+
+`ledger.outside_gains` exists already, and holds the total of each report and asset.
+
+| View | Shows |
+|---|---|
+| `taxation.v_gains` | Each part of a sale with its tax kind and term |
+| `taxation.v_gain_comparison` | The three columns, with the status and reason |
+| `taxation.v_salary`, `v_other_income`, `v_deductions`, `v_tax_paid` | One part of the presentation each |
+| `taxation.v_yearly_presentation` | All parts of one year, with the state of each line |
 
 ### Order of work
 
-| # | Work | Passed when |
-|---|---|---|
-| 1 | Finish step 1 of investment gains | Each sale has a cost, or a reason why not |
-| 2 | Tax kinds, holding rules and `v_gains` | No sale says `NOT KNOWN` without a reason |
-| 3 | Salary and other income | They agree with Form 16 and the Annual Information Statement, or have a reason |
-| 4 | Deductions and their proofs | Each line has a proof or says `PROOF MISSING` |
-| 5 | The yearly presentation | A person has checked FY2025-26 |
+| # | Work | Who | Passed when |
+|---|---|---|---|
+| 1 | Calculate and save our gains | **Done on dev** | Each sale has a gain |
+| 2 | The AIS and the reports of each broker and registrar for FY2025-26 | Owner | They are in the tax folder |
+| 3 | Look at each layout, then build its reader with made-up documents | Code | Each reader gives the printed totals, and stops at an unknown row |
+| 4 | Tax kinds, holding rules and `v_gains` | Code, then adviser | No sale says `NOT KNOWN` without a reason |
+| 5 | The three columns and the first Excel file, as a command | Code | Each line has a status |
+| 6 | Salary and other income | Code | They agree with Form 16 and the AIS, or have a reason |
+| 7 | Deductions and their proofs | Code | Each line has a proof or says `PROOF MISSING` |
+| 8 | Go through FY2025-26 with the adviser | Owner | No line is `OPEN` |
+| 9 | The Lambda | Code | It gives the same file as the command |
+| 10 | FY2026-27, after the March statements | Owner | The same list, in April 2027 |
+
+[A guide to the AIS](https://bcasonline.org/wp-content/uploads/2023/05/Annual-Information-StatementAIS.pdf) says that it can
+be downloaded as PDF, JSON and CSV. JSON or CSV is safer to read than a PDF. Which fields it has for a sale must be checked
+in a real file, in step 3.
 
 ## 3. Monthly AI audit
 
@@ -351,7 +399,9 @@ Hand-entered sources need the time when they were loaded before step 1. Most of 
 | Analytics | Which source gives the other prices? | One official source for each kind, decided before prices and net worth |
 | Analytics | How long does the spreadsheet stay? | Until two complete months agree with the Money page |
 | Ask your data | Which AI provider may see amounts and payment texts? | The owner decides before step 3, after reading how long it keeps them and if it trains on them |
-| Taxation | In which form does the adviser get it? | One document for the year, made from the views, with the list of proofs |
+| Taxation | In which form does the adviser get it? | One Excel file for the year, made from the views, with the list of proofs |
+| Taxation | Does it estimate the tax? | Not at first. Later perhaps as a draft, and only with rules that the adviser confirmed. |
+| Taxation | Command or Lambda first? | The command. Nobody has to wait for new infrastructure. |
 | Taxation | Which year comes first? | FY2025-26, because its reports are complete |
 | Taxation | Is the filed return stored? | Only its totals, later, to show what was declared |
 | AI audit | How does the owner approve a fix? | On the Money page, after the sign-in. Signed email replies are the alternative. |
