@@ -3,12 +3,12 @@
   "events": {
     "ALL_STATEMENTS": {
       "has_attachment": true,
-      "schedule": "cron(0 2 1 * ? *)",
+      "schedule": "cron(0 2 25 * ? *)",
       "state": "ENABLED"
     },
     "ALL_ALERTS": {
       "has_attachment": false,
-      "schedule": "cron(0 2 1 * ? *)",
+      "schedule": "cron(0 2 25 * ? *)",
       "state": "ENABLED"
     },
     "BOB_BANK_STATEMENTS": {
@@ -135,8 +135,8 @@
   "ledger_events": {
     "LEDGER_RUN": {
       "action": "run",
-      "schedule": "cron(0 6 15 * ? *)",
-      "state": "DISABLED"
+      "schedule": "cron(45 2 25 * ? *)",
+      "state": "ENABLED"
     },
     "LEDGER_CHECK": {
       "action": "check",

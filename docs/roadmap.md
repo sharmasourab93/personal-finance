@@ -26,7 +26,7 @@ The [changelog](../CHANGELOG.md) has the details.
 ## Next
 
 **Finish what is running**
-- Check two months of the ledger, then turn on its [schedule](architecture.md#91-schedules).
+- Check the first two monthly runs of the ledger on its [schedule](architecture.md#91-schedules).
 - Add the evidence, the comparison and the yearly close of the [gains](proposals.md#3-investment-gains).
 
 **Build the [dashboard](proposals.md#4-dashboard)**

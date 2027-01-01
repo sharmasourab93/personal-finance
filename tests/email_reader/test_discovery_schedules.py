@@ -41,7 +41,7 @@ def test_only_the_two_monthly_scans_are_enabled():
         for name, event in EVENTS.items()
         if event["state"] == "ENABLED"
     }
-    monthly = {"schedule": "cron(0 2 1 * ? *)", "state": "ENABLED"}
+    monthly = {"schedule": "cron(0 2 25 * ? *)", "state": "ENABLED"}
     assert CONFIG["timezone"] == "Asia/Kolkata"
     assert enabled == {
         "ALL_STATEMENTS": {"has_attachment": True, **monthly},

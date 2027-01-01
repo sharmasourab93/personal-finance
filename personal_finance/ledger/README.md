@@ -22,7 +22,7 @@ flowchart LR
     gains --> ledger
 ```
 
-- **The ledger job** works through ten stages. It is made to run on the 15th of each month. That schedule is not on yet, so a
+- **The ledger job** works through ten stages. It runs on the 25th of each month, after the scans, or when a
   person sends the event.
 - **The gains command** calculates the cost and gain of each sale: the units that were bought first are sold first.
 

@@ -5,10 +5,10 @@ This project collects them from Gmail, checks them, saves
 each one once in PostgreSQL, and works out what every payment means.
 
 - **Works today, on AWS:** statements and alerts of popular Indian banks and credit
-  cards, and investment, pension and salary documents. A monthly schedule
-  collects them. A ledger matches transfers, salary, refunds
-  and investments, so that nothing is counted twice.
-- **Not on a schedule yet:** the ledger, which will run on the 15th of each month.
+  cards, and investment, pension and salary documents. A ledger matches transfers,
+  salary, refunds and investments, so that nothing is counted twice.
+- **On a schedule:** the documents are collected on the 25th of each month, and the
+  ledger follows 45 minutes later.
 - **Started by hand:** the calculation of investment gains.
 - **Not built:** a dashboard, yearly figures for taxes, and messages when
   something fails. The dashboard is next. See the [proposals](docs/proposals.md).

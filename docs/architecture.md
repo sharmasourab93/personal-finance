@@ -66,9 +66,9 @@ The gains command and the summaries also read `source`, which the picture leaves
 
 | Step | Question it answers | Runs |
 |---|---|---|
-| **1. Collect** | Which documents arrived? | On the 1st of each month, or when a person starts it |
+| **1. Collect** | Which documents arrived? | On the 25th of each month, or when a person starts it |
 | **2. Save the evidence** | What does each document say? | When a file arrives in S3 |
-| **3. Explain it** | What was each payment for, and what is owned? | The ledger on the 15th of each month, [once its schedule is on](#91-schedules). The gains when a person starts the command. |
+| **3. Explain it** | What was each payment for, and what is owned? | The ledger on the 25th of each month, [after the scans](#91-schedules). The gains when a person starts the command. |
 | **4. Show it** | Does everything agree, and where did the money go? | When a person reads a view |
 
 **One rule shapes the whole design:** the evidence is never changed. A wrong category or match is corrected in `ledger`,
@@ -87,7 +87,7 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 | F5 | Read transaction alerts, and join each one to its statement row when the statement arrives | Live |
 | F6 | Check what was read against the figures printed on the document | Live |
 | F7 | Save each document and its rows once. Detect copies, and hold conflicting versions for review. | Live |
-| F8 | Build a ledger that says what each payment means, and counts nothing twice | Live. Its monthly schedule is not on yet. |
+| F8 | Build a ledger that says what each payment means, and counts nothing twice | Live, on a monthly schedule |
 | F9 | Calculate the cost and gain of each sale | Live, as a command that a person starts |
 | F10 | Report income, spending and investments | SQL views. The [dashboard](proposals.md#4-dashboard) is next. |
 | F11 | Apply database changes in order and only once | Live |
@@ -352,11 +352,14 @@ person can also start any of them, on or off, with the [Invoke Scheduled Event](
 
 | Event | When | State |
 |---|---|---|
-| `ALL_STATEMENTS`, `ALL_ALERTS` | The 1st of each month at 02:00 | On |
+| `ALL_STATEMENTS`, `ALL_ALERTS` | The 25th of each month at 02:00 | On |
 | One event for each label | Only through the pipeline | Off |
-| `LEDGER_RUN` | The 15th of each month at 06:00 | Ready, but not on yet. It is turned on after two months are checked. |
+| `LEDGER_RUN` | The 25th of each month at 02:45 | On |
 | `LEDGER_CHECK`, `LEDGER_OPEN_RECORDS`, `LEDGER_ABANDON` | Only through the pipeline | Off |
 
+- **Why the 25th:** the slowest bank statements of the month before have normally arrived, and so have the card bills that
+  hold the end of that month. A later statement is collected in the next month.
+- **Why 02:45:** the scans and BookKeeper need about 10 minutes. The ledger does not check that they have finished.
 - **Change a schedule:** edit the file and run **Deploy Personal Finance EventBridge** with the preview option off.
 - **Run an event now:** run the **Invoke Scheduled Event** pipeline and choose its name. A successful run means that the event
   was sent, so check the logs for the result.

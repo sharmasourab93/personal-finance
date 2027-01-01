@@ -4,6 +4,12 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
+### One monthly run on the 25th (#57)
+
+- The scans of all statements and alerts moved from the 1st to the 25th at 02:00 India time, when the statements and card
+  bills for the month before have normally arrived.
+- The ledger now starts by itself, on the 25th at 02:45. Before, a person had to start it.
+
 ### Documentation that matches the system (#54)
 
 - The [architecture](docs/architecture.md) and the [data model](docs/data-model.md) describe what is live on `dev`, with new

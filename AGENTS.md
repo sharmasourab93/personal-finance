@@ -80,7 +80,8 @@ Report skipped tests. Without `pglast`, the migration checks do not run.
 - The job cannot delete. So never split a payment twice, and never change the source key of an asset entry, or it counts twice.
 - A person adds each asset. The readers in `assets/` have no SQL.
 - A check without data says `NOT CHECKED`, never zero differences.
-- Keep the schedule `LEDGER_RUN` off until a person has checked two months.
+- `LEDGER_RUN` starts on the 25th at 02:45, after the email scans of 02:00. Keep it at least 30 minutes after BookKeeper
+  normally finishes.
 - Keep the Lambda timeout below the 20 minutes in `storage/run_log.py`.
 - A gain with an unknown cost stays empty, never zero. Change `VERSION` in `storage/gains.py` when the method changes.
 - `load_prices` never changes a stored price or saves an incomplete download.
