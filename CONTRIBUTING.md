@@ -46,11 +46,14 @@ if it tries to use the network.
 ```shell
 python -m pytest                      # everything
 python -m pytest tests/book_keeper    # one area
+python -m pytest --cov                # everything, with coverage
 ```
 
 - **Expected skips:** a few tests only run on the maintainer's computer. Leave them off.
 - **Migration checks:** these are skipped if `pglast` is missing. The
   `schema-test` group installs it.
+- **Coverage:** a local run shows less than the badge, because the ledger stages are SQL. Only the PostgreSQL checks below run
+  them.
 
 ### Offline document identity integration check
 
@@ -81,6 +84,7 @@ The [test workflow](.github/workflows/personal-finance-unittests.yml) deploys no
 
 It also builds the three Lambda packages after their tests, and the PostgreSQL checks above when
 their area changes.
+When everything runs, the `Coverage` job combines the data of all test jobs, and a merge to `dev` updates the README badge.
 `tests-passed` gives the overall result. A new test area must be added to
 [`select-test-areas.sh`](.github/scripts/select-test-areas.sh).
 

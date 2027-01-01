@@ -1,7 +1,8 @@
 name: Unit Tests For Personal Finance Repository
 
 # Pull requests run the areas they change. Merges to dev and manual runs run
-# everything. No step uses AWS credentials or repository secrets.
+# everything. No step uses AWS credentials or repository secrets. Only the
+# coverage badge job can write to the repository, and it runs no code from it.
 on:
   pull_request:
   push:
@@ -62,6 +63,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       areas: ${{ steps.select.outputs.areas }}
+      everything: ${{ steps.select.outputs.everything }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -104,7 +106,16 @@ jobs:
       - name: Run tests
         env:
           AREA: ${{ matrix.area }}
-        run: python -m pytest "tests/$AREA" tests/test_isolation.py -ra
+          COVERAGE_FILE: ${{ runner.temp }}/coverage.${{ matrix.area }}
+        run: python -m pytest "tests/$AREA" tests/test_isolation.py -ra --cov --cov-report=
+
+      - name: Keep the coverage data
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.area }}
+          path: ${{ runner.temp }}/coverage.${{ matrix.area }}
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Confirm the tests left the repository unchanged
         if: always()
@@ -141,9 +152,18 @@ jobs:
       - name: Install test dependencies
         run: |
           test -x /usr/lib/postgresql/16/bin/initdb
-          python -m pip install -e . "psycopg[binary]>=3.3,<4"
+          python -m pip install -e . --group coverage "psycopg[binary]>=3.3,<4"
       - name: Run synthetic writer checks on a private Unix socket
-        run: PATH="/usr/lib/postgresql/16/bin:$PATH" python tests/data_auto_deploy/postgres_identity.py
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/coverage.postgres-writer
+        run: PATH="/usr/lib/postgresql/16/bin:$PATH" python -m coverage run tests/data_auto_deploy/postgres_identity.py
+      - name: Keep the coverage data
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-postgres-writer
+          path: ${{ runner.temp }}/coverage.postgres-writer
+          if-no-files-found: error
+          retention-days: 1
 
   postgres-ledger:
     name: PostgreSQL 16 ledger job
@@ -162,14 +182,93 @@ jobs:
       - name: Install test dependencies
         run: |
           test -x /usr/lib/postgresql/16/bin/initdb
-          python -m pip install -e . "psycopg[binary]>=3.3,<4"
+          python -m pip install -e . --group coverage "psycopg[binary]>=3.3,<4"
       - name: Run the ledger job on invented rows
-        run: PATH="/usr/lib/postgresql/16/bin:$PATH" python tests/ledger/postgres_ledger.py
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/coverage.postgres-ledger
+        run: PATH="/usr/lib/postgresql/16/bin:$PATH" python -m coverage run tests/ledger/postgres_ledger.py
+      - name: Keep the coverage data
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-postgres-ledger
+          path: ${{ runner.temp }}/coverage.postgres-ledger
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage:
+    name: Coverage
+    needs: [select, tests, postgres, postgres-ledger]
+    # A part of the tests would give a misleading total.
+    if: needs.select.outputs.everything == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      total: ${{ steps.total.outputs.total }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install coverage
+        run: python -m pip install --disable-pip-version-check --group coverage
+      - name: Download the data of every test job
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage-data
+          merge-multiple: true
+      - name: Combine it into one total
+        id: total
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/coverage.total
+          DATA: ${{ runner.temp }}/coverage-data
+        run: |
+          python -m coverage combine "$DATA"/coverage.*
+          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+          total="$(python -m coverage report --format=total)"
+          echo "total=$total" >> "$GITHUB_OUTPUT"
+          echo "Total coverage: $total%"
+
+  # The README badge reads this file. The badges branch holds nothing else.
+  coverage-badge:
+    name: Update the coverage badge
+    needs: coverage
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: coverage-badge
+    steps:
+      - name: Save the total on the badges branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOTAL: ${{ needs.coverage.outputs.total }}
+          FILE: repos/${{ github.repository }}/contents/coverage.json
+        run: |
+          color=yellow
+          if (( TOTAL >= 80 )); then color=green; fi
+          if (( TOTAL >= 90 )); then color=brightgreen; fi
+          badge="$(jq -n --arg message "$TOTAL%" --arg color "$color" \
+            '{schemaVersion: 1, label: "coverage", $message, $color}')"
+          current="$(gh api "$FILE?ref=badges")"
+          if [[ "$(jq -r .content <<< "$current" | base64 -d)" == "$badge" ]]; then
+            echo "The badge already shows $TOTAL%."
+            exit 0
+          fi
+          gh api --method PUT "$FILE" --silent \
+            -f branch=badges \
+            -f message="Coverage is $TOTAL%" \
+            -f sha="$(jq -r .sha <<< "$current")" \
+            -f content="$(base64 -w0 <<< "$badge")"
 
   # Require only this check in the branch rule. It always reports a result.
   tests-passed:
     name: tests-passed
-    needs: [formatting, privacy, select, tests, postgres, postgres-ledger]
+    needs: [formatting, privacy, select, tests, postgres, postgres-ledger, coverage]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

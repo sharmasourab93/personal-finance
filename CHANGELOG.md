@@ -4,6 +4,14 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
+### README for engineers
+
+- The [README](README.md) starts with the problem, and shows how the design handles failures, what each decision costs and what
+  would change at a larger scale.
+- It has a logo, and badges for the test result and the coverage on `dev`, the versions, the code style and the license.
+- The test workflow measures coverage when every area runs, and includes the PostgreSQL checks. A merge to `dev` updates the
+  badge.
+
 ### One monthly run on the 25th (#57)
 
 - The scans of all statements and alerts moved from the 1st to the 25th at 02:00 India time, when the statements and card

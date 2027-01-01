@@ -50,3 +50,7 @@ __pycache__/
 
 # Editor settings, which can hold database connections.
 /.idea/
+
+# Coverage data of a local run.
+.coverage
+.coverage.*
