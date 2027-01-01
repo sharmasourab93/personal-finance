@@ -16,19 +16,20 @@ then works out what every payment means. It is built for one user, light use and
    - [2.3 Out of scope](#23-out-of-scope)
 3. [Core entities](#3-core-entities)
 4. [Modules](#4-modules)
-5. [Technologies](#5-technologies)
-6. [Flows](#6-flows)
-   - [6.1 From an email to the database](#61-from-an-email-to-the-database)
-   - [6.2 Saving a document once](#62-saving-a-document-once)
-   - [6.3 From evidence to the ledger](#63-from-evidence-to-the-ledger)
-   - [6.4 From the ledger to gains](#64-from-the-ledger-to-gains)
-7. [Where it runs](#7-where-it-runs)
-8. [Events and schedules](#8-events-and-schedules)
-   - [8.1 Discovery schedules](#81-discovery-schedules)
-9. [Failure and recovery](#9-failure-and-recovery)
-10. [Deployment](#10-deployment)
-11. [Trade-offs](#11-trade-offs)
-12. [Known limitations](#12-known-limitations)
+5. [Data](#5-data)
+6. [Technologies](#6-technologies)
+7. [Flows](#7-flows)
+   - [7.1 From an email to the database](#71-from-an-email-to-the-database)
+   - [7.2 Saving a document once](#72-saving-a-document-once)
+   - [7.3 From evidence to the ledger](#73-from-evidence-to-the-ledger)
+   - [7.4 From the ledger to gains](#74-from-the-ledger-to-gains)
+8. [Where it runs](#8-where-it-runs)
+9. [Events and schedules](#9-events-and-schedules)
+   - [9.1 Discovery schedules](#91-discovery-schedules)
+10. [Failure and recovery](#10-failure-and-recovery)
+11. [Deployment](#11-deployment)
+12. [Trade-offs](#12-trade-offs)
+13. [Known limitations](#13-known-limitations)
 
 ## 1. The system in one picture
 
@@ -65,7 +66,7 @@ The gains command and the summaries also read `source`, which the picture leaves
 |---|---|---|
 | **1. Collect** | Which documents arrived? | On the 1st of each month, or when a person starts it |
 | **2. Save the evidence** | What does each document say? | When a file arrives in S3 |
-| **3. Explain it** | What was each payment for, and what is owned? | The ledger on the 15th of each month, [once its schedule is on](#81-discovery-schedules). The gains when a person starts the command. |
+| **3. Explain it** | What was each payment for, and what is owned? | The ledger on the 15th of each month, [once its schedule is on](#91-discovery-schedules). The gains when a person starts the command. |
 | **4. Show it** | Does everything agree, and where did the money go? | When a person reads a view |
 
 **One rule shapes the whole design:** the evidence is never changed. A wrong category or match is corrected in `ledger`,
@@ -82,7 +83,7 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 | F3 | Read bank account and credit card statements of popular Indian banks | Live |
 | F4 | Read investment, pension and salary documents | Live |
 | F5 | Read transaction alerts, and join each one to its statement row when the statement arrives | Live |
-| F6 | Check what was read against the figures printed on the document | Live, with [some gaps](#12-known-limitations) |
+| F6 | Check what was read against the figures printed on the document | Live, with [some gaps](#13-known-limitations) |
 | F7 | Save each document and its rows once. Detect copies, and hold conflicting versions for review. | Live |
 | F8 | Build a ledger that says what each payment means, and counts nothing twice | Live. Its monthly schedule is not on yet. |
 | F9 | Calculate the cost and gain of each sale | Live, as a command that a person starts |
@@ -150,7 +151,8 @@ the tables.
 
 ## 4. Modules
 
-Each module is one folder under [personal_finance](../personal_finance), and is deployed on its own.
+Each module is one folder under [personal_finance](../personal_finance), and is deployed on its own. Its README
+introduces it.
 
 | Module | Its one job | Runs as |
 |---|---|---|
@@ -161,6 +163,8 @@ Each module is one folder under [personal_finance](../personal_finance), and is 
 
 **No module calls another one.** They meet only through files, queues and the database, so each can fail and change on its own.
 
+## 5. Data
+
 The database has four schemas, and each has one purpose:
 
 | Schema | Holds | Written by |
@@ -170,7 +174,9 @@ The database has four schemas, and each has one purpose:
 | `quality` | Checks of `source` | A person, for accepted findings and card limits |
 | `analytics` | Views for reading | Nothing. They are only views. |
 
-## 5. Technologies
+The [data model](data-model.md) describes the tables of each schema, and how they prevent duplicates.
+
+## 6. Technologies
 
 | Area | Technology | Used for |
 |---|---|---|
@@ -191,9 +197,9 @@ The database has four schemas, and each has one purpose:
 | **Deployment** | CloudFormation, GitHub Actions | Defines the infrastructure, tests each change and deploys it |
 | **Quality** | pytest, PostgreSQL 16, pglast, Black, isort | Tests, checks of migrations, and formatting |
 
-## 6. Flows
+## 7. Flows
 
-### 6.1 From an email to the database
+### 7.1 From an email to the database
 
 ```mermaid
 flowchart TD
@@ -216,7 +222,7 @@ flowchart TD
 The path of the file decides what BookKeeper does with it: a statement, a salary slip, an investment email or an alert.
 Some records have no document that can be read, such as gold, bonds and provident funds. A person types them once.
 
-### 6.2 Saving a document once
+### 7.2 Saving a document once
 
 SQS can deliver a message more than once, and the same statement can arrive in several emails. BookKeeper claims a document
 before reading it, then checks its identity in the same transaction that saves the rows.
@@ -256,7 +262,7 @@ sequenceDiagram
 If a worker crashes, its claim expires and the next delivery can take over. If a slow worker loses its claim, its
 transaction rolls back. [Decision 0005](adr/0005-statement-identity.md) explains how copies and conflicts are found.
 
-### 6.3 From evidence to the ledger
+### 7.3 From evidence to the ledger
 
 One run has ten stages in a fixed order. **Matching comes before rules, because the text of a payment can mislead.**
 
@@ -280,7 +286,7 @@ flowchart TD
 
 The [ledger plan](proposals/ledger.md) describes each stage, rule and check.
 
-### 6.4 From the ledger to gains
+### 7.4 From the ledger to gains
 
 ```mermaid
 flowchart LR
@@ -294,7 +300,7 @@ flowchart LR
 An old calculation is never changed. A sale without a known cost gets a reason instead of a gain. The
 [gains design](proposals/investment-gains.md) has the rules.
 
-## 7. Where it runs
+## 8. Where it runs
 
 ```mermaid
 flowchart LR
@@ -327,7 +333,7 @@ Gmail and the person's computer. All Lambdas write their logs to CloudWatch, whi
 
 Security controls and gaps are in the [security policy](../SECURITY.md).
 
-## 8. Events and schedules
+## 9. Events and schedules
 
 There is no public API. The parts communicate through events, which carry references and never the content of a statement.
 
@@ -339,7 +345,7 @@ There is no public API. The parts communicate through events, which carry refere
 | File created | S3 to BookKeeper, through SNS and SQS | S3 bucket, key and version |
 | `LEDGER_JOB` | EventBridge or a person, to the ledger job | `action` and `started_by` |
 
-### 8.1 Discovery schedules
+### 9.1 Discovery schedules
 
 All schedules are in [one file](../infra/params/email-discovery-schedules.json), with their times in India time.
 
@@ -355,7 +361,7 @@ All schedules are in [one file](../infra/params/email-discovery-schedules.json),
   successful run means that the event was sent, so check the logs for the result.
 - **Add an event:** add it to the file and to the list in the invoke workflow. A test checks that they match.
 
-## 9. Failure and recovery
+## 10. Failure and recovery
 
 | Failure | What happens | Where it ends up |
 |---|---|---|
@@ -380,7 +386,7 @@ attempt can take.
 | BookKeeper | 2 minutes: one for Aurora and one for the document | 125 seconds | 2.5 minutes |
 | Ledger job | 15 minutes | 20 minutes | No queue |
 
-## 10. Deployment
+## 11. Deployment
 
 Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub Actions](../.github/workflows), in this order:
 
@@ -397,7 +403,7 @@ failure, and rejects statements that would delete stored data.
 The [test workflow](../.github/workflows/personal-finance-unittests.yml) deploys nothing. It runs the affected tests on each
 pull request, and all of them after a merge to `dev`.
 
-## 11. Trade-offs
+## 12. Trade-offs
 
 The reasoning is in the [decision records](adr/README.md).
 
@@ -413,7 +419,7 @@ The reasoning is in the [decision records](adr/README.md).
 | [Gains started by a person](adr/0008-gains-by-hand.md) | Simple, and a person sees the result before it is saved | Gains are not up to date by themselves |
 | One NAT instance | Cheaper than a managed NAT gateway | A single point of failure |
 
-## 12. Known limitations
+## 13. Known limitations
 
 - **Alarms send no messages.** A person must open the [dashboard](monitoring.md). Work that never started is not detected.
 - **Some reader checks are missing.** A few credit card layouts are not compared with their printed totals, and

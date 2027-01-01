@@ -12,8 +12,17 @@ Start with the [project README](../README.md) for a one-page introduction.
 | [Proposals](proposals/README.md) | The design and status of each phase | Optional |
 | [History](history/README.md) | Reports of finished work | Optional |
 
-**Short on time?** Read sections 1 to 6 of the architecture, then
+**Short on time?** Read sections 1 to 7 of the architecture, then
 [decision 0007](adr/0007-evidence-and-meaning-apart.md).
+
+## The modules
+
+Each module has its own introduction:
+
+- [Email Reader](../personal_finance/email_reader/README.md): finds emails and stores their files
+- [BookKeeper](../personal_finance/book_keeper/README.md): reads the files and saves their rows
+- [Ledger](../personal_finance/ledger/README.md): works out what each payment means, and calculates the gains
+- [Database migrations](../personal_finance/data-auto-deploy/README.md): create and change the tables
 
 ## Working on the project
 

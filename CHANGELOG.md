@@ -15,6 +15,7 @@ by merged pull request, newest first. Dates are merge dates.
   [data model](docs/data-model.md) is sorted by area, with diagrams of the ledger and the gains.
 - Decision records `0006` to `0008` explain the ledger job, why evidence and meaning are apart, and why a person starts
   the calculation of gains.
+- Each module under `personal_finance/` has a README that introduces it.
 - Two finished reports moved to `docs/history/`.
 
 ### Calculation of gains
