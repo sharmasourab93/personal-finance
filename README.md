@@ -8,7 +8,8 @@ each one once in PostgreSQL, and works out what every payment means.
   cards, and investment, pension and salary documents. A monthly schedule
   collects them. A ledger matches transfers, salary, refunds
   and investments, so that nothing is counted twice.
-- **Started by a person:** the ledger, and the calculation of investment gains.
+- **Not on a schedule yet:** the ledger, which will run on the 15th of each month.
+- **Started by hand:** the calculation of investment gains.
 - **Not built:** a dashboard, yearly figures for taxes, and messages when
   something fails. See the [future proposals](docs/proposals/future-proposals.md).
 

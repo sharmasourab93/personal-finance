@@ -11,8 +11,9 @@ because the database is waking up or Lambda reaches its time limit.
 
 ## Decision
 
-Use one Lambda job that reads everything new and works through ten stages in a fixed order. A person starts it, and a monthly
-schedule exists but is off until two months are checked.
+Use one Lambda job that reads everything new and works through ten stages in a fixed order. EventBridge
+starts it on the 15th of each month. That schedule is turned on after two months are checked, and until then a person
+starts the job.
 
 - Each stage saves its rows and its `done` mark in one transaction. A run that stopped continues at the next stage.
 - The table `ledger.runs` is the log, the lock and the resume point.

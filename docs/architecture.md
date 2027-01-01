@@ -63,7 +63,7 @@ The gains command and the summaries also read `source`, which the picture leaves
 |---|---|---|
 | **1. Collect** | Which documents arrived? | On the 1st of each month, or when a person starts it |
 | **2. Save the evidence** | What does each document say? | When a file arrives in S3 |
-| **3. Explain it** | What was each payment for, and what is owned? | When a person starts it |
+| **3. Explain it** | What was each payment for, and what is owned? | The ledger on the 15th of each month, [once its schedule is on](#61-discovery-schedules). The gains when a person starts the command. |
 | **4. Show it** | Does everything agree, and where did the money go? | When a person reads a view |
 
 **One rule shapes the whole design:** the evidence is never changed. A wrong category or match is corrected in `ledger`,
@@ -82,8 +82,8 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 | F5 | Read transaction alerts, and join each one to its statement row when the statement arrives | Live |
 | F6 | Check what was read against the figures printed on the document | Live, with [some gaps](#10-known-limitations) |
 | F7 | Save each document and its rows once. Detect copies, and hold conflicting versions for review. | Live |
-| F8 | Build a ledger that says what each payment means, and counts nothing twice | Live, started by a person |
-| F9 | Calculate the cost and gain of each sale | Live, started by a person |
+| F8 | Build a ledger that says what each payment means, and counts nothing twice | Live. Its monthly schedule is not on yet. |
+| F9 | Calculate the cost and gain of each sale | Live, as a command that a person starts |
 | F10 | Report income, spending and investments | SQL views. There is no dashboard. |
 | F11 | Apply database changes in order and only once | Live |
 
@@ -296,7 +296,7 @@ All schedules are in [one file](../infra/params/email-discovery-schedules.json),
 |---|---|---|
 | `ALL_STATEMENTS`, `ALL_ALERTS` | The 1st of each month at 02:00 | On |
 | One event for each label | | Off. A person can start each one. |
-| `LEDGER_RUN` | The 15th at 06:00 | Off, until a person has checked two months |
+| `LEDGER_RUN` | The 15th of each month at 06:00 | Ready, but not on yet. It is turned on after two months are checked. |
 | `LEDGER_CHECK`, `LEDGER_OPEN_RECORDS`, `LEDGER_ABANDON` | | Off. A person can start each one. |
 
 - **Change a schedule:** edit the file and run **Deploy Personal Finance EventBridge** with the preview option off.

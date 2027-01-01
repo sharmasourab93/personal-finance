@@ -34,7 +34,7 @@ and documentation disagree, trust the code and report the mismatch.
 |---|---|
 | `personal_finance/email_reader/` | Lambda for Gmail discovery, stream dispatch and extraction |
 | `personal_finance/book_keeper/` | Lambda that parses statement PDFs and writes to Aurora |
-| `personal_finance/ledger/` | Lambda job that fills the `ledger` schema, and the command that calculates gains. Live on `dev`, and a person starts both. |
+| `personal_finance/ledger/` | Lambda job that fills the `ledger` schema, and the command that calculates gains. Live on `dev`. The monthly schedule of the ledger is not on yet. A person starts the gains command. |
 | `personal_finance/data-auto-deploy/` | Migration runner and ordered SQL |
 | `infra/cfn/`, `infra/params/` | CloudFormation templates and their parameters |
 | `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
