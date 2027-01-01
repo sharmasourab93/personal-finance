@@ -116,23 +116,14 @@ jobs:
             exit 1
           fi
 
-      - name: Build and verify the BookKeeper package
-        if: matrix.area == 'book_keeper'
+      - name: Build and verify the Lambda package
+        if: contains(fromJSON('["book_keeper", "email_reader", "ledger"]'), matrix.area)
+        env:
+          AREA: ${{ matrix.area }}
         run: |
-          bash .github/scripts/build-lambda.sh
-          python -I -S .github/scripts/check-lambda-package.py book-keeper
-
-      - name: Build and verify the Email Reader package
-        if: matrix.area == 'email_reader'
-        run: |
-          bash .github/scripts/build-email-reader-lambda.sh
-          python -I -S .github/scripts/check-lambda-package.py email-reader
-
-      - name: Build and verify the ledger package
-        if: matrix.area == 'ledger'
-        run: |
-          bash .github/scripts/build-ledger-lambda.sh
-          python -I -S .github/scripts/check-lambda-package.py ledger
+          name="${AREA//_/-}"
+          bash .github/scripts/build-lambda.sh "$name"
+          python -I -S .github/scripts/check-lambda-package.py "$name"
 
   postgres:
     name: PostgreSQL 16 writer integration

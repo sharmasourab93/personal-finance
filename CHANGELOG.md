@@ -23,6 +23,12 @@ Notable changes to this project, newest first, with the pull request and the mer
   low-level designs.
 - [One page of proposals](docs/proposals.md) replaces the pages of each phase. The dashboard is next.
 
+### One deployment workflow for every Lambda
+
+- **Deploy Personal Finance Lambda** deploys the Email Reader, BookKeeper, the ledger, or all of them. It can also only
+  preview the changes. A new Lambda no longer needs its own workflow.
+- It replaces the three workflows that each deployed one Lambda.
+
 ## January 2027
 
 ### Investment gains (#50 to #53, #55, 2027-01-01)
