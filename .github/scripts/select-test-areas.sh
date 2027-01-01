@@ -13,6 +13,10 @@ fi
 all=(book_keeper email_reader ledger data_auto_deploy deployment monitoring privacy)
 areas=()
 while IFS= read -r file; do
+  # The rights in access.yml depend on what every template creates.
+  if [[ "$file" == infra/cfn/*.yml ]]; then
+    areas+=(deployment)
+  fi
   case "$file" in
     # The alarms depend on names in the code and in the other templates.
     personal_finance/email_reader/lambda_handler.py)

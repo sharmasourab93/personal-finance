@@ -25,6 +25,13 @@ Notable changes to this project, newest first, with the pull request and the mer
   low-level designs.
 - [One page of proposals](docs/proposals.md) replaces the pages of each phase. The dashboard is next.
 
+### A user and roles with only the needed rights
+
+- [A new template](infra/cfn/access.yml) defines a user that can only take on a role: one to deploy, and one for the local
+  commands. CloudFormation creates the resources with a role of its own, which cannot delete the bucket, the email tables or
+  the database.
+- Nothing uses it yet. An administrator deploys it by hand, and the workflows move to it later.
+
 ### Delete a stack safely
 
 - **Delete CloudFormation Stack** now works for the stacks of this project. It only lists the contents unless the preview
