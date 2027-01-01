@@ -4,13 +4,28 @@ Two databases hold different kinds of data. DynamoDB tracks which emails were fo
 the documents, what they mean and the gains. This page covers what is stored, and what stops it from being wrong. The
 [architecture](architecture.md) shows how the data gets there.
 
-**Contents:** [layers](#layers), [source](#source-what-the-documents-say), [ledger](#ledger-what-it-means),
-[gains](#gains), [analytics](#analytics-views-for-reading), [source checks](#source-checks), [DynamoDB](#dynamodb),
-[identity](#identity), [rules](#rules-and-what-enforces-them) and [known limitations](#known-limitations).
+## Contents
+
+1. [Layers](#1-layers)
+2. [Source: what the documents say](#2-source-what-the-documents-say)
+   - [2.1 Documents and transactions](#21-documents-and-transactions)
+   - [2.2 Investments, pension and salary](#22-investments-pension-and-salary)
+   - [2.3 Typed by a person](#23-typed-by-a-person)
+3. [Ledger: what it means](#3-ledger-what-it-means)
+   - [3.1 Alerts and statements](#31-alerts-and-statements)
+4. [Gains](#4-gains)
+5. [Analytics: views for reading](#5-analytics-views-for-reading)
+6. [Source checks](#6-source-checks)
+7. [DynamoDB](#7-dynamodb)
+8. [Identity](#8-identity)
+9. [Rules and what enforces them](#9-rules-and-what-enforces-them)
+10. [Money](#10-money)
+11. [Schema changes](#11-schema-changes)
+12. [Known limitations](#12-known-limitations)
 
 Everything here exists on `dev`, up to migration `0064`.
 
-## Layers
+## 1. Layers
 
 | Schema | Purpose | Filled by |
 |---|---|---|
@@ -33,9 +48,9 @@ documents:
 | Refund | A purchase and a later credit | Links the refund to the purchase |
 | Alert | The alert, then the statement row | Both share one ledger row |
 
-## Source: what the documents say
+## 2. Source: what the documents say
 
-### Documents and transactions
+### 2.1 Documents and transactions
 
 ```mermaid
 erDiagram
@@ -92,14 +107,14 @@ Only the main columns are shown. The dotted line is a reference by S3 identity, 
 | `bookkeeper_messages` | A message delivered to BookKeeper |
 | `bookkeeper_tracker` | One version of a document, with its processing state |
 | `source_tracker` | One transaction as printed on a bank, card or broker statement |
-| `transaction_notifications` | One email alert. It is always `PROVISIONAL` here. The ledger [joins it to its statement row](#alerts-and-statements). |
+| `transaction_notifications` | One email alert. It is always `PROVISIONAL` here. The ledger [joins it to its statement row](#31-alerts-and-statements). |
 
 - A document moves from `IN_PROGRESS` to `COMPLETED`, `DUPLICATE`, `FAILED` or `RETRYABLE_FAILED`. Either failed state can be
   claimed again.
 - `document_type` is `STATEMENT`, `NOTIFICATION` or `INVESTMENT_EMAIL`.
 - `v_statement_summary` compares the saved totals of bank and card statements with the printed ones.
 
-### Investments, pension and salary
+### 2.2 Investments, pension and salary
 
 Each row belongs to a document in `bookkeeper_tracker`, apart from typed rows of the US account. A trigger refuses rows without an active claim, and the login
 `bookkeeper_writer` cannot change or delete them.
@@ -117,7 +132,7 @@ Each row belongs to a document in `bookkeeper_tracker`, apart from typed rows of
 - The printed cells are kept in `raw_cells`. `NULL` means that nothing was printed, never zero.
 - A security that a CDSL statement leaves out is not a holding of zero.
 
-### Typed by a person
+### 2.3 Typed by a person
 
 These records have no document that the system can read. They are loaded from private files.
 
@@ -139,7 +154,7 @@ Views: `v_investment_returns`, `v_bond_holdings`, `v_retirement_balances`, `v_ep
 `v_salary_by_month` and `v_salary_by_year`. The [review queries](../personal_finance/data-auto-deploy/review) list gaps and
 suggest bank rows.
 
-## Ledger: what it means
+## 3. Ledger: what it means
 
 ```mermaid
 erDiagram
@@ -188,7 +203,7 @@ The [ledger plan](proposals/ledger.md#fields) lists every field. Start reading w
 A linked source row cannot be deleted. Adding a column to `source` works, but the type of a column that a view uses cannot
 change until the view is replaced. BookKeeper does not use this schema.
 
-### Alerts and statements
+### 3.1 Alerts and statements
 
 `v_transactions.match_state` compares alerts with statements:
 
@@ -200,7 +215,7 @@ change until the view is replaced. BookKeeper does not use this schema.
 | `review` | A statement covers the date of the alert, but the alert is not linked to a row |
 | `cash` | Spent or received in cash, so no statement shows it |
 
-## Gains
+## 4. Gains
 
 ```mermaid
 erDiagram
@@ -238,7 +253,7 @@ python -m ledger.calculate_gains --save
 
 The [design](proposals/investment-gains.md) explains the rules and each reason.
 
-## Analytics: views for reading
+## 5. Analytics: views for reading
 
 A view stays in `ledger` when the ledger needs it to match, check or decide. A view that is only for reading is in
 `analytics`. The ledger never reads from `analytics`.
@@ -255,7 +270,7 @@ A view stays in `ledger` when the ledger needs it to match, check or decide. A v
 
 **Gains are not in these views yet.** A sale still counts whole as redeemed.
 
-## Source checks
+## 6. Source checks
 
 The `quality` schema checks the source tables from 1 April 2025. It never changes them. See the
 [checks](../personal_finance/data-auto-deploy/sql/quality/0001_source_checks.sql).
@@ -283,7 +298,7 @@ The `quality` schema checks the source tables from 1 April 2025. It never change
 - A card payment with unknown wording. It appears under `other card credits`.
 - A credit limit that is shared by two cards.
 
-## DynamoDB
+## 7. DynamoDB
 
 | Table | Key | Holds |
 |---|---|---|
@@ -292,7 +307,7 @@ The `quality` schema checks the source tables from 1 April 2025. It never change
 
 DynamoDB fits here because the lookups are by key, and its stream starts extraction for each new email.
 
-## Identity
+## 8. Identity
 
 One identifier is not enough, because each answers a different question. See
 [decision 0005](adr/0005-statement-identity.md) for the reasoning.
@@ -330,7 +345,7 @@ hash and are both real, so the hash is indexed for searching but is not unique.
 account, with the period or the document number, because filenames do not identify a corrected document. A changed document
 with the same key is a conflict.
 
-## Rules and what enforces them
+## 9. Rules and what enforces them
 
 | Rule | Enforced by |
 |---|---|
@@ -343,7 +358,7 @@ with the same key is a conflict.
 | A statement and its rows are saved together or not at all | One database transaction |
 | Amounts are finite and not negative | Check constraint; `direction` holds debit or credit |
 | BookKeeper cannot change or delete saved rows | Database permissions for `bookkeeper_writer` |
-| Totals agree with the printed statement | Reader code only, and [not for every layout](architecture.md#known-limitations) |
+| Totals agree with the printed statement | Reader code only, and [not for every layout](architecture.md#10-known-limitations) |
 
 Source: [migrations](../personal_finance/data-auto-deploy/sql/source),
 [aurora_writer.py](../personal_finance/book_keeper/database_writer/aurora_writer.py)
@@ -352,7 +367,7 @@ Source: [migrations](../personal_finance/data-auto-deploy/sql/source),
 file. Database locks stop two different files with matching contents from being
 saved together. Unique indexes catch anything the first two miss.
 
-## Money
+## 10. Money
 
 Amounts are `Decimal` in Python and `numeric` in PostgreSQL. They are sent to the
 database as text, so no value passes through a float. The separate `to_dict`
@@ -360,13 +375,13 @@ output uses floats and is not used for saving.
 
 Source: [serialization.py](../personal_finance/book_keeper/database_writer/serialization.py)
 
-## Schema changes
+## 11. Schema changes
 
 Migrations are numbered SQL files. Each applied file is recorded with its
 checksum in `deployment.schema_migrations` and can never be edited afterwards.
 See the [contributing guide](../CONTRIBUTING.md#change-the-database-schema).
 
-## Known limitations
+## 12. Known limitations
 
 - **A corrected statement can be saved twice.** If it arrives in another email
   under the same filename, the Email Reader renames it and the filename check does

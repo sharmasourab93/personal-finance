@@ -7,10 +7,26 @@ columns are in the [data model](data-model.md). The detailed designs of the ledg
 The system collects bank, card and investment documents from Gmail, checks them, stores each one once in PostgreSQL, and
 then works out what every payment means. It is built for one user, light use and low running cost.
 
-**Contents:** [the system in one picture](#1-the-system-in-one-picture), [requirements](#2-requirements),
-[parts](#3-parts), [flows](#4-flows), [where it runs](#5-where-it-runs), [events and schedules](#6-events-and-schedules),
-[failure and recovery](#7-failure-and-recovery), [deployment](#8-deployment), [trade-offs](#9-trade-offs) and
-[known limitations](#known-limitations).
+## Contents
+
+1. [The system in one picture](#1-the-system-in-one-picture)
+2. [Requirements](#2-requirements)
+   - [2.1 Functional](#21-functional)
+   - [2.2 Non-functional](#22-non-functional)
+   - [2.3 Out of scope](#23-out-of-scope)
+3. [Parts](#3-parts)
+4. [Flows](#4-flows)
+   - [4.1 From an email to the database](#41-from-an-email-to-the-database)
+   - [4.2 Saving a document once](#42-saving-a-document-once)
+   - [4.3 From evidence to the ledger](#43-from-evidence-to-the-ledger)
+   - [4.4 From the ledger to gains](#44-from-the-ledger-to-gains)
+5. [Where it runs](#5-where-it-runs)
+6. [Events and schedules](#6-events-and-schedules)
+   - [6.1 Discovery schedules](#61-discovery-schedules)
+7. [Failure and recovery](#7-failure-and-recovery)
+8. [Deployment](#8-deployment)
+9. [Trade-offs](#9-trade-offs)
+10. [Known limitations](#10-known-limitations)
 
 ## 1. The system in one picture
 
@@ -55,14 +71,14 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 
 ## 2. Requirements
 
-### Functional
+### 2.1 Functional
 
 | ID | The system must | Status |
 |---|---|---|
 | F1 | Find new messages in selected Gmail labels | Deployed, tested |
 | F2 | Unlock password-protected PDFs and store them | Deployed, tested |
 | F3 | Read HDFC, ICICI, SBI and Bank of Baroda accounts, and HDFC, ICICI, SBI and Federal (Scapia) cards | Deployed, tested. Scapia statements are not loaded, so that card has alerts only. |
-| F4 | Check extracted transactions against the figures printed on the statement | Deployed, tested; [some checks are missing](#known-limitations) |
+| F4 | Check extracted transactions against the figures printed on the statement | Deployed, tested; [some checks are missing](#10-known-limitations) |
 | F5 | Save each statement and its transactions once | Deployed, tested |
 | F6 | Detect copies, and flag conflicting versions for review | Deployed, tested |
 | F7 | Apply database changes in order and only once | Deployed, tested |
@@ -77,7 +93,7 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 **Deployed** means that it runs on `dev`, the only environment. **Tested** means that automated tests pass with made-up
 data. They do not use AWS or Gmail.
 
-### Non-functional
+### 2.2 Non-functional
 
 | ID | Quality | How the design meets it |
 |---|---|---|
@@ -91,7 +107,7 @@ data. They do not use AWS or Gmail.
 | N8 | **Explainability:** show who decided what | Each category stores who chose it and why, and every change is kept |
 | N9 | **Cost:** stay low when idle | Lambda, and a database that pauses |
 
-### Out of scope
+### 2.3 Out of scope
 
 Multiple users, real-time processing, moving money, high availability, and calculating the tax.
 
@@ -126,7 +142,7 @@ The database has four schemas, and each has one purpose:
 
 ## 4. Flows
 
-### From an email to the database
+### 4.1 From an email to the database
 
 ```mermaid
 flowchart TD
@@ -149,7 +165,7 @@ flowchart TD
 The path of the file decides what BookKeeper does with it: a statement, a salary slip, an investment email or an alert.
 Some records have no document that can be read, such as gold, bonds and provident funds. A person types them once.
 
-### Saving a document once
+### 4.2 Saving a document once
 
 SQS can deliver a message more than once, and the same statement can arrive in several emails. BookKeeper claims a document
 before reading it, then checks its identity in the same transaction that saves the rows.
@@ -189,7 +205,7 @@ sequenceDiagram
 If a worker crashes, its claim expires and the next delivery can take over. If a slow worker loses its claim, its
 transaction rolls back. [Decision 0005](adr/0005-statement-identity.md) explains how copies and conflicts are found.
 
-### From evidence to the ledger
+### 4.3 From evidence to the ledger
 
 One run has ten stages in a fixed order. **Matching comes before rules, because the text of a payment can mislead.**
 
@@ -213,7 +229,7 @@ flowchart TD
 
 The [ledger plan](proposals/ledger.md) describes each stage, rule and check.
 
-### From the ledger to gains
+### 4.4 From the ledger to gains
 
 ```mermaid
 flowchart LR
@@ -272,7 +288,7 @@ There is no public API. The parts communicate through events, which carry refere
 | File created | S3 to BookKeeper, through SNS and SQS | S3 bucket, key and version |
 | `LEDGER_JOB` | EventBridge or a person, to the ledger job | `action` and `started_by` |
 
-### Discovery schedules
+### 6.1 Discovery schedules
 
 All schedules are in [one file](../infra/params/email-discovery-schedules.json), with their times in India time.
 
@@ -346,7 +362,7 @@ The reasoning is in the [decision records](adr/README.md).
 | [Gains started by a person](adr/0008-gains-by-hand.md) | Simple, and a person sees the result before it is saved | Gains are not up to date by themselves |
 | One NAT instance | Cheaper than a managed NAT gateway | A single point of failure |
 
-## Known limitations
+## 10. Known limitations
 
 - **Alarms send no messages.** A person must open the [dashboard](monitoring.md). Work that never started is not detected.
 - **Some reader checks are missing.** Two of the three ICICI card layouts are not compared with printed totals, and that

@@ -8,7 +8,7 @@ Never add amounts, holdings, account references or the spreadsheet's address her
 ## Checks of the source phase
 
 **A list from 30 December 2026.** The ledger started on 31 December, before every point was closed. A point without a tick is
-not confirmed, and that does not mean that it failed. The [source checks](../data-model.md#source-checks) show the current
+not confirmed, and that does not mean that it failed. The [source checks](../data-model.md#6-source-checks) show the current
 state.
 
 - [ ] Redrive both dead-letter queues before their messages expire, 14 days after they
@@ -53,7 +53,7 @@ The last step of the source phase. Record only counts and reasons here, never va
 
 **Validation: do the records agree with each other?**
 
-The [source checks](../data-model.md#source-checks) answer the balance, card payment, salary and
+The [source checks](../data-model.md#6-source-checks) answer the balance, card payment, salary and
 missing month questions. Every line must be `OK`, `INFO` or `WAITING`.
 
 - [ ] The closing balance of each bank statement equals the opening balance of the next.
@@ -118,7 +118,7 @@ It sends an email for each event, and tax files once a year.
 **How it works:**
 
 - One table, `us_transactions`, holds every movement in dollars. The
-  [data model](../data-model.md#investments-pension-and-salary) describes it.
+  [data model](../data-model.md#22-investments-pension-and-salary) describes it.
 - The emails use the same route as the Coin reports. The Email Reader exports only the printed
   cells, and BookKeeper checks them. A recurring email that leaves out an order is refused.
 - Emails received before 1 April 2025 are excluded, because they leave out orders and round the
@@ -212,7 +212,7 @@ table also report. For each asset, choose one source for units and use the other
 
 1. **Asset register and manual entries.** Done.
 2. **Ledger.** Done. It links transfers, card payments, refunds and broker funding. Spending totals
-   are wrong without it. See the [data model](../data-model.md#layers).
+   are wrong without it. See the [data model](../data-model.md#1-layers).
    It also covers PPF, fixed deposits, and the link from each income document to its bank credit.
    The [ledger plan](ledger.md#rules) has the rules.
 3. **Prices and positions.** They wait for the [dashboard](future-proposals.md#prices-and-net-worth).

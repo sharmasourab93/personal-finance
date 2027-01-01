@@ -1,7 +1,7 @@
 # Ledger
 
 **Live on `dev` since 31 December 2026.** A person [starts the job](#15-deploying-and-starting-it), and its schedule stays
-off until two months are checked. The code is in `personal_finance/ledger/`. The [data model](../data-model.md#layers)
+off until two months are checked. The code is in `personal_finance/ledger/`. The [data model](../data-model.md#1-layers)
 explains why the ledger is needed. [Gains](investment-gains.md) have their own page. See [all proposals](README.md).
 
 Never add amounts, names, account references or holdings here.
