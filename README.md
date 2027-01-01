@@ -14,7 +14,6 @@
   <a href="docs/data-model.md"><img alt="PostgreSQL 17" src="https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&amp;logoColor=white"></a>
   <a href="docs/architecture.md#8-where-it-runs"><img alt="AWS serverless" src="https://img.shields.io/badge/AWS-serverless-FF9900"></a>
   <a href="https://github.com/psf/black"><img alt="Code style: Black" src="https://img.shields.io/badge/code%20style-black-000000"></a>
-  <a href="https://pycqa.github.io/isort/"><img alt="Imports: isort" src="https://img.shields.io/badge/imports-isort-1674B1"></a>
   <a href="LICENSE"><img alt="License: all rights reserved" src="https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey"></a>
 </p>
 
