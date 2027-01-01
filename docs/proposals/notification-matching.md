@@ -1,8 +1,8 @@
 # Notification matching
 
-**Phase 2E. Status: planned, now part of the [ledger](ledger.md#alerts-and-statements).** See
-[all proposals](README.md). Where the two differ, the ledger plan applies: the link is stored in
-`ledger.transactions`, and `source` does not change.
+**Phase 2E. Status: live on `dev`, as a part of the [ledger](ledger.md#alerts-and-statements).** See
+[all proposals](README.md). **This page is the first idea and is kept as a record.** The ledger plan
+replaces it: the link is stored in `ledger.transactions`, and `source` does not change.
 Alerts are stored by [notification ingestion](notification-ingestion.md).
 
 **Deferred beyond Phase 2D.** Use a separate matching operation when

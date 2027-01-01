@@ -1,12 +1,15 @@
-# Next sources and the asset register
+# Sources and the asset register
 
-**Partly built.** This page lists the checks to finish before the ledger, the sources, and what the project must hold to replace the maintainer's finance spreadsheet. See [all proposals](README.md).
+**Mostly built.** This page lists the sources, the checks of the source phase, and what the project must hold to replace the
+maintainer's finance spreadsheet. See [all proposals](README.md).
 
 Never add amounts, holdings, account references or the spreadsheet's address here.
 
-## Finish before the ledger
+## Checks of the source phase
 
-Updated on 30 December 2026.
+**A list from 30 December 2026.** The ledger started on 31 December, before every point was closed. A point without a tick is
+not confirmed, and that does not mean that it failed. The [source checks](../data-model.md#source-checks) show the current
+state.
 
 - [ ] Redrive both dead-letter queues before their messages expire, 14 days after they
       arrived. The attachment queue also holds failed salary files. The extraction queue
@@ -75,12 +78,13 @@ gap. Then continue with the [ledger](ledger.md).
 
 | Source | State |
 |---|---|
-| Zerodha, Coin and CDSL | Live on `dev`. The checks above are left. |
+| Zerodha, Coin and CDSL | Live on `dev` |
 | [NPS](nps.md) | Live on `dev`. Some months were never emailed. |
 | [Salary slips](salary.md) | Live on `dev` |
 | Physical gold and silver | Typed by hand and loaded |
 | Gold bonds and corporate bonds | Typed by hand and loaded |
-| EPF, PPF and the employer share plan | Typed by hand and loaded |
+| EPF, PPF and the employer share plan | Typed by hand and loaded. EPF was compared with its passbooks. |
+| Older purchases and sales of funds and shares | Typed by hand and loaded |
 | [Vested](#vested) | Live on `dev`. The yearly tax files are a later phase. |
 | Scapia card | Alerts only. Its PDF password changes every month. |
 
@@ -114,7 +118,7 @@ It sends an email for each event, and tax files once a year.
 **How it works:**
 
 - One table, `us_transactions`, holds every movement in dollars. The
-  [data model](../data-model.md#investment-drafts) describes it.
+  [data model](../data-model.md#investments-pension-and-salary) describes it.
 - The emails use the same route as the Coin reports. The Email Reader exports only the printed
   cells, and BookKeeper checks them. A recurring email that leaves out an order is refused.
 - Emails received before 1 April 2025 are excluded, because they leave out orders and round the
@@ -168,8 +172,8 @@ provides.
 
 | View | Can come from | State |
 |---|---|---|
-| Income and spending by month and category | Bank and card statements | Rows are stored. The ledger and categories are missing. |
-| Income, deductions and tax | Salary slips, checked against the bank credit | Slips are live on `dev`. The link to the bank credit is missing. |
+| Income and spending by month and category | Bank and card statements | In the ledger |
+| Income, deductions and tax | Salary slips, checked against the bank credit | Live on `dev`. The ledger links them to the bank credit. |
 | Mutual fund orders | Coin reports, checked by CDSL | Live on `dev` |
 | Indian shares | Contract notes and CDSL | Live on `dev` |
 | Bonds, including gold bonds | Typed by hand. CDSL checks the units, and bank statements show the interest. | Loaded on `dev` |
@@ -177,14 +181,17 @@ provides.
 | Employer share plan | Typed by hand, checked by the salary slips | Loaded on `dev` |
 | NPS | Its statements | Live on `dev` |
 | EPF and PPF | Typed by hand for now, checked by salary slips and bank statements | Loaded on `dev`. Statement readers can follow. |
-| Fixed deposits | Bank statements, through the ledger | Rows are stored. The ledger is missing. |
+| Fixed deposits | Bank statements, through the ledger | In the ledger |
 | Loans: principal, interest and balance | Lender schedule, loaded once | Loaded on `dev`. Bank statements show only the payment. |
 | Physical gold and silver | Typed by hand | Loaded on `dev` |
-| Other physical assets | Typed by hand | Needs an asset register |
+| Other physical assets | Typed by hand | Can be added to the register. None is typed yet. |
 | Goals, targets and assumptions | Typed by hand | Needs a small settings table |
-| Net worth, allocation and gains | All of the above, with prices | Needs the register, prices and ledger |
+| Net worth, allocation and gains | All of the above, with prices | [Gains](investment-gains.md) are calculated. Net worth needs prices. |
 
 ## Asset register
+
+**Built as `ledger.assets` and `ledger.asset_entries`,** apart from prices. The ledger plan describes
+[how an asset is found](ledger.md#assets-and-their-payments).
 
 Documents name the same asset in different ways. The register gives each one a single
 identity, so that its records can be added up. It needs four parts:
@@ -203,12 +210,12 @@ table also report. For each asset, choose one source for units and use the other
 
 ## Order after the sources
 
-1. **Asset register and manual entries.**
-2. **Ledger:** link transfers, card payments, refunds and broker funding. Spending totals
-   are wrong without it. See the [data model](../data-model.md#planned-ledger).
+1. **Asset register and manual entries.** Done.
+2. **Ledger.** Done. It links transfers, card payments, refunds and broker funding. Spending totals
+   are wrong without it. See the [data model](../data-model.md#layers).
    It also covers PPF, fixed deposits, and the link from each income document to its bank credit.
    The [ledger plan](ledger.md#rules) has the rules.
-3. **Prices and positions.**
+3. **Prices and positions.** They wait for the [dashboard](future-proposals.md#prices-and-net-worth).
 4. **Views** that match the spreadsheet. Run both side by side, and stop typing into a
    section only after it agrees for several months.
 

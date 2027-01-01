@@ -12,7 +12,7 @@ wasteful.
 ## Decision
 
 Use Aurora PostgreSQL Serverless v2 with a minimum capacity of zero. It pauses
-after 10 idle minutes. Lambdas reach it through the RDS Data API.
+after 5 idle minutes (10 until January 2027, #45). Lambdas reach it through the RDS Data API.
 
 The main reason was low cost for light use.
 

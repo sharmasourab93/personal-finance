@@ -2,8 +2,8 @@
 
 > **Completed on 28 December 2026.** The remaining steps in this handoff are done and
 > merged into the working tree. This page is a record of the earlier state. For the
-> current state, see the [proposal](investments.md) and the
-> [validation report](investment-validation.md).
+> current state, see the [proposal](../proposals/investments.md) and the
+> [validation report](phase-2b-validation.md).
 
 **28 December 2026 · Local review copy · Implementation paused**
 
@@ -24,8 +24,8 @@ verified against PostgreSQL.
 | 2B.5 CDSL CAS | Three PDFs unlocked and inspected. Unit checks, typed asset record and draft table exist. | Implement and register the section reader, reconcile all sections and prove rollback and capacity. |
 | 2B.6 Coverage | Read-only reports for ledger and Coin. | Extend reports to trades, charges, CAS, skipped checks and attachment outcomes. |
 
-The [earlier validation report](investment-validation.md) and
-[design proposal](investments.md) describe the checkpoint through the weekly
+The [earlier validation report](phase-2b-validation.md) and
+[design proposal](../proposals/investments.md) describe the checkpoint through the weekly
 reader. Their statements that no contract reader or asset schema exists, or
 that the encrypted PDFs could not be opened, are superseded by this handoff.
 
@@ -249,7 +249,7 @@ A missing month outside the observed range cannot be inferred. Cross-source
 matching, a ledger, cost basis, capital gains, valuation and dashboards remain
 outside Phase 2B.
 
-The [patch index](../../patches/README.md) describes the nine diffs in
+The patch index describes the nine diffs in
 `investment-review.zip`. They cover layout hardening, documentation, the
 initial PostgreSQL tests, funds and attachment selection, reconciliation
 helpers, Coin, asset checks, coverage and the weekly reader. They depend on

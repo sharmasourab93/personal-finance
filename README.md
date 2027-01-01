@@ -1,16 +1,56 @@
 # Personal Finance
 
-Bank and credit card statements arrive by email as PDFs, each with its own
-layout and often a password. This project collects them from Gmail, extracts and
-checks the transactions, and saves them to a PostgreSQL database without saving
-the same statement twice.
+Bank, card and investment documents arrive by email, each with its own layout
+and often a password. This project collects them from Gmail, checks them, saves
+each one once in PostgreSQL, and works out what every payment means.
 
-- **Works today:** the pipeline is deployed on AWS and processes real statements
-  for one person, from four banks and four credit card issuers. Discovery is
-  started manually.
-- **Built, not deployed:** scheduled discovery.
-- **Planned:** investment statements, transaction alerts, a
-  ledger and reporting.
+- **Works today, on AWS:** documents and alerts from four banks, four credit
+  cards, three investment sources, the national pension and a US account.
+  A monthly schedule collects them. A ledger matches transfers, salary, refunds
+  and investments, so that nothing is counted twice.
+- **Started by a person:** the ledger, and the calculation of investment gains.
+- **Not built:** a dashboard, yearly figures for taxes, and messages when
+  something fails. See the [future proposals](docs/proposals/future-proposals.md).
+
+It runs for one person, in one environment.
+
+## How it works in brief
+
+```mermaid
+flowchart LR
+    gmail["Gmail"] --> reader["Email Reader<br/>finds and unlocks"]
+    reader --> bucket[("S3<br/>documents")]
+    bucket --> keeper["BookKeeper<br/>reads and checks"]
+    keeper --> source[("source<br/>what documents say")]
+    source --> job["Ledger job<br/>matches and sorts"]
+    job --> ledger[("ledger<br/>what it means")]
+    ledger --> gains["Gains command<br/>cost and gain of each sale"]
+    gains --> ledger
+    ledger --> views["Views<br/>months, years, holdings"]
+```
+
+1. **Collect.** The Email Reader finds new messages, unlocks their PDFs and stores them in S3.
+2. **Save.** Each new file starts BookKeeper, which checks it and saves its rows.
+3. **Explain.** The ledger job matches records with each other, then applies approved rules.
+4. **Calculate.** A command works out the cost and gain of each sale.
+
+See [Architecture](docs/architecture.md) for the design, its trade-offs and links
+to the code.
+
+## Highlights
+
+- **Safe to retry:** repeated deliveries do not save a statement twice, and a
+  ledger run continues where it stopped.
+- **Strict parsing:** unclear documents are rejected, not guessed. Most readers
+  also compare transactions with the printed totals or balances.
+- **Evidence stays:** what a document said is never changed. What it means is
+  kept apart, with who decided it and why.
+- **Careful with duplicates:** copies are linked to the original, and conflicting
+  versions are rejected for review.
+- **Low idle cost:** the database pauses when nothing is running.
+
+**Built with** Python 3.14, AWS Lambda, EventBridge, DynamoDB, S3, SNS, SQS,
+Aurora PostgreSQL, CloudWatch, CloudFormation and GitHub Actions.
 
 ## Getting started
 
@@ -26,61 +66,17 @@ The tests need no AWS or Gmail access, and GitHub Actions runs them on pull
 requests. There is no local version of the full pipeline.
 [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and testing.
 
-## Highlights
-
-- **Safe to retry:** repeated deliveries do not save a statement twice.
-- **Strict parsing:** unclear statements are rejected, not guessed. Most readers
-  also compare transactions with the printed totals or balances.
-- **Careful with duplicates:** copies are linked to the original, and conflicting
-  versions are rejected for review.
-- **Low idle cost:** the database can pause when nothing is running.
-
-**Built with** Python 3.14, AWS Lambda, DynamoDB, S3, SNS, SQS, Aurora
-PostgreSQL, CloudFormation and GitHub Actions.
-
 ## Documentation
 
 - [Documentation guide](docs/README.md)
 - [Architecture](docs/architecture.md)
 - [Data model](docs/data-model.md)
+- [Monitoring](docs/monitoring.md)
 - [Architecture decisions](docs/adr/README.md)
-- [Roadmap](docs/roadmap.md)
+- [Roadmap](docs/roadmap.md) and [proposals](docs/proposals/README.md)
 - [Contributing guide](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
-
-## How it works in brief
-
-The Email Reader finds new messages, unlocks their PDFs and stores them in S3.
-Each new statement notifies BookKeeper, which checks the transactions and saves
-them to Aurora PostgreSQL.
-
-```mermaid
-flowchart TD
-    trigger["Manual EMAIL_DISCOVERY event"] --> discover
-
-    subgraph reader["Email Reader Lambda"]
-        discover["Discover messages"]
-        dispatch["Queue extraction"]
-        extract["Unlock and export"]
-    end
-
-    gmail["Gmail"] --> discover
-    gmail --> extract
-    discover --> emails[("DynamoDB: EmailTransactions")]
-    emails -->|"DynamoDB Streams"| dispatch
-    dispatch --> work["SQS: extraction queue"]
-    work --> extract
-    extract --> bucket[("S3: versioned bucket")]
-    bucket -->|"Statement PDFs only"| topic["SNS topic"]
-    topic --> intake["SQS: ingestion queue"]
-    intake --> keeper["BookKeeper Lambda"]
-    bucket --> keeper
-    keeper -->|"RDS Data API"| aurora[("Aurora PostgreSQL")]
-```
-
-See [Architecture](docs/architecture.md) for the design, its trade-offs and links
-to the code.
 
 ## Limitations
 

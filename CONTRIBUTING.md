@@ -100,7 +100,8 @@ credentials and deploys nothing.
 | Merge to `dev` | Everything |
 | Manual run | Everything |
 
-It also builds the BookKeeper and Email Reader Lambda packages after their tests.
+It also builds the three Lambda packages after their tests, and the PostgreSQL checks above when
+their area changes.
 `tests-passed` gives the overall result. A new test area must be added to
 [`select-test-areas.sh`](.github/scripts/select-test-areas.sh).
 

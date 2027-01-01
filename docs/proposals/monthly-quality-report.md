@@ -91,8 +91,7 @@ for it.
 only on the 1st. A statement that arrives on the 3rd would wait until the next month, and the report on
 the 15th would call it missing. Run the discovery on the 14th as well, with `cron(0 2 1,14 * ? *)`.
 
-This needs the discovery schedules to be deployed, which the [roadmap](../roadmap.md) lists as a
-separate step.
+The discovery schedules are deployed, so only the time changes.
 
 ## If something goes wrong
 

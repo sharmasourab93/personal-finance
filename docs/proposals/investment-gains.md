@@ -1,7 +1,8 @@
 # Investment gains
 
 **Partly built.** The tables, the typed transactions and the official prices are on dev. A person starts the calculation
-with `python -m ledger.calculate_gains`. Its SQL checks, and steps 2 and 3, are not built. It extends
+with `python -m ledger.calculate_gains`, and the first result is saved. In the [plan](#plan-point-by-point), points 1a
+to 4a, 5 and 7 are done. Its SQL checks, and steps 2 and 3, are not built. It extends
 the [ledger](ledger.md), which already says that a sale is split into its cost and its gain. See
 [all proposals](README.md).
 

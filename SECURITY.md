@@ -61,6 +61,6 @@ These controls are defined in this repository.
   it is safe.
 - **Outbound HTTPS is not restricted by destination** in the committed network
   parameters. Traffic still needs an egress route.
-- **There are no security alarms** and no automated dependency
-  scanning configured in this repository.
+- **There are no security alarms.** The [alarms](docs/monitoring.md) show only failures. There
+  is also no automated dependency scanning configured in this repository.
 - **Most GitHub Actions are pinned to version tags**, not commit hashes.

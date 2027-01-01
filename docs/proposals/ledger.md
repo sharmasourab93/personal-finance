@@ -1,10 +1,8 @@
 # Ledger
 
-**In progress.** The tables are live on dev in migrations `ledger/0030` to `0050`. The job that
-fills them is written in `personal_finance/ledger/`. Its
-[deployment](#15-deploying-and-starting-it) is written, but nothing is deployed yet. Migrations `0052` and
-`0053` add its log and its login. The [data model](../data-model.md#planned-ledger) explains why the ledger
-is needed. See [all proposals](README.md).
+**Live on `dev` since 31 December 2026.** A person [starts the job](#15-deploying-and-starting-it), and its schedule stays
+off until two months are checked. The code is in `personal_finance/ledger/`. The [data model](../data-model.md#layers)
+explains why the ledger is needed. [Gains](investment-gains.md) have their own page. See [all proposals](README.md).
 
 Never add amounts, names, account references or holdings here.
 
@@ -33,16 +31,16 @@ Each run goes through the same stages in the same order:
 
 | # | Stage | What it does | Writes to | Status |
 |---|---|---|---|---|
-| 1 | `add_rows` | Adds new bank and card rows, alerts and typed cash. An alert and its statement row share one row. | `transactions` | Written |
-| 2 | `use_due_links` | Marks payments that a person linked as lent, returned, borrowed or repaid | `transactions` | Written |
-| 3 | `match_transfers` | Pairs card bills with bank payments, and both sides of an own transfer | `links` | Written |
-| 4 | `match_income_and_loan` | Finds the bank row of each payslip, and [splits each loan instalment](#salary-and-loan) | `transactions` | Written |
-| 5 | `fill_assets` | Adds [what was bought or sold](#assets-and-their-payments), and links it to its payment | `asset_entries`, `links`, `transactions` | Written |
-| 6 | `match_refunds` | Links a refund to [the purchase it gives back](#refunds) | `links`, `transactions` | Written |
-| 7 | `apply_rules` | Uses the approved rules on what is left | `transactions` | Written |
-| 8 | `fill_cash_and_deposits` | Adds withdrawals, cash deposits and fixed deposits | `cash_transactions`, `fixed_deposits` | Written |
-| 9 | `give_likely_type` | Gives the rest a [likely type](#when-no-rule-matches), still "not sure" | `transactions` | Written |
-| 10 | `check` | Stops if a source row is missing. Runs [the checks](#checks-that-must-always-pass) and counts what a person must decide. | the log | Written |
+| 1 | `add_rows` | Adds new bank and card rows, alerts and typed cash. An alert and its statement row share one row. | `transactions` | Live |
+| 2 | `use_due_links` | Marks payments that a person linked as lent, returned, borrowed or repaid | `transactions` | Live |
+| 3 | `match_transfers` | Pairs card bills with bank payments, and both sides of an own transfer | `links` | Live |
+| 4 | `match_income_and_loan` | Finds the bank row of each payslip, and [splits each loan instalment](#salary-and-loan) | `transactions` | Live |
+| 5 | `fill_assets` | Adds [what was bought or sold](#assets-and-their-payments), and links it to its payment | `asset_entries`, `links`, `transactions` | Live |
+| 6 | `match_refunds` | Links a refund to [the purchase it gives back](#refunds) | `links`, `transactions` | Live |
+| 7 | `apply_rules` | Uses the approved rules on what is left | `transactions` | Live |
+| 8 | `fill_cash_and_deposits` | Adds withdrawals, cash deposits and fixed deposits | `cash_transactions`, `fixed_deposits` | Live |
+| 9 | `give_likely_type` | Gives the rest a [likely type](#when-no-rule-matches), still "not sure" | `transactions` | Live |
+| 10 | `check` | Stops if a source row is missing. Runs [the checks](#checks-that-must-always-pass) and counts what a person must decide. | the log | Live |
 
 - **Matching comes before rules.** Text can mislead: an own transfer can carry a note such as "loan repayment".
 - **The text can still stop a match.** When a rule reads one side as something else, such as interest, the other
@@ -306,6 +304,9 @@ How the design principles apply:
 
 ### 13. Order of work
 
+The stages, the log, the Lambda and its deployment are live, and the opening balances are typed. **Still open:** point 10,
+and point 7 has no commands. A person uses private SQL instead.
+
 1. Migrations for `runs`, `run_stages`, `open_records` and the `ledger_writer` login.
 2. The runner with its log, lock and resume, tested with invented stages.
 3. Stages 1 to 3: rows with their alerts, a person's links and transfers.
@@ -425,19 +426,19 @@ principal, which is a loan repayment. It is split into parts that add up to the 
 
 | Table | Holds | Status |
 |---|---|---|
-| `categories` | Every type, category and sub-category | Written |
-| `category_rules` | Patterns that map a description to a category | Written |
-| `cash_transactions` | Cash withdrawn, deposited, spent and received | Written |
-| `transactions` | Each bank, card, alert and cash transaction, with its category | Written |
-| `decisions` | Every change of a category or a rule, with the old and new value. Rows are only added. | Written |
-| `fixed_deposits` | Money put into fixed deposits, and what came back | Written |
-| `accounts` | Own bank accounts and cards, with the balance on 1 April 2025 | Written |
-| `assets` | Each thing that is owned, such as a fund, gold or PPF | Written |
-| `asset_entries` | Each time that an asset goes up or down | Written |
-| `dues` | Each person or loan that owes money or is owed money | Written |
-| `links` | Which payment belongs to which card bill, transfer, asset or due | Written |
-| `runs`, `run_stages` | [The log](#7-the-log) of the job | Written |
-| `open_records` | [Records that failed or wait](#10-records-that-fail-or-wait) | Written |
+| `categories` | Every type, category and sub-category | Live |
+| `category_rules` | Patterns that map a description to a category | Live |
+| `cash_transactions` | Cash withdrawn, deposited, spent and received | Live |
+| `transactions` | Each bank, card, alert and cash transaction, with its category | Live |
+| `decisions` | Every change of a category or a rule, with the old and new value. Rows are only added. | Live |
+| `fixed_deposits` | Money put into fixed deposits, and what came back | Live |
+| `accounts` | Own bank accounts and cards, with the balance on 1 April 2025 | Live |
+| `assets` | Each thing that is owned, such as a fund, gold or PPF | Live |
+| `asset_entries` | Each time that an asset goes up or down | Live |
+| `dues` | Each person or loan that owes money or is owed money | Live |
+| `links` | Which payment belongs to which card bill, transfer, asset or due | Live |
+| `runs`, `run_stages` | [The log](#7-the-log) of the job | Live |
+| `open_records` | [Records that failed or wait](#10-records-that-fail-or-wait) | Live |
 
 Descriptions, rules, decisions, accounts, assets, dues and links are private. They stay in Aurora or in a private file, like the
 bond rows, and never enter the repository.
@@ -1119,19 +1120,19 @@ The whole list:
 ## Compared with the spreadsheet
 
 The ledger decides what each transaction means and what it is linked to. The views that look like the sheets
-belong to the `analytics` schema and only read. The first ones are written, and the rest follow the ledger.
+belong to the `analytics` schema and only read.
 
 | Sheet | View | Still needed |
 |---|---|---|
-| Asset info | `analytics.v_holdings` | The Lambda, the older orders and the opening positions. Prices come later. |
-| Investment transactions | `analytics.v_investment_transactions` | The Lambda, and the older orders that only the sheet has |
+| Asset info | `analytics.v_holdings` | Prices, which come later |
+| Investment transactions | `analytics.v_investment_transactions` | The older orders are in `source.investment_transactions` |
 | Metals and metal items | `source.metal_purchases`, `source.v_metal_items` | Nothing |
 | Employer shares | `source.share_plan_transactions` | Nothing |
 | Retirement | `source.retirement_transactions` and the NPS views | Nothing |
-| Fixed deposits | `ledger.v_fixed_deposits` | The Lambda, the opening amount and the interest |
+| Fixed deposits | `ledger.v_fixed_deposits` | Nothing |
 | Loan | `source.v_loan_payments` | Nothing |
-| Receivables and liabilities | `ledger.v_dues`, `ledger.v_due_payments` | The Lambda, and the names |
-| Expenses by year and month | `analytics.v_breakdown` | The Lambda and the approved rules |
+| Receivables and liabilities | `ledger.v_dues`, `ledger.v_due_payments` | Nothing |
+| Expenses by year and month | `analytics.v_breakdown`, `analytics.v_yearly_sheet` | A comparison of two months with the sheet |
 
 The dashboard, prices and planned amounts for later months come after the ledger, in the analytics layer.
 

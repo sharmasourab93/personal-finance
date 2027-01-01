@@ -8,6 +8,15 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Documentation that matches the system
+
+- The documents now say what is live on `dev`: the ledger, scheduled scans, investment records, alarms and gains.
+- The [architecture](docs/architecture.md) is the high-level design, with new diagrams. The
+  [data model](docs/data-model.md) is sorted by area, with diagrams of the ledger and the gains.
+- Decision records `0006` to `0008` explain the ledger job, why evidence and meaning are apart, and why a person starts
+  the calculation of gains.
+- Two finished reports moved to `docs/history/`.
+
 ### Calculation of gains
 
 - `python -m ledger.calculate_gains` calculates the cost and gain of each sale of funds, shares, bonds and US shares.

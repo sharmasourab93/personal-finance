@@ -67,7 +67,7 @@ The deployment role needs these permissions for the last step:
   dashboard tables have the details.
 - **Discovery and passing a new email to the queue.** AWS tries these again by itself. Only `email-reader-dlq` shows them,
   after the last attempt.
-- **Work that never started.** The scans and the ledger run once a month, and an alarm cannot look back that far. Compare
+- **Work that never started.** The scans run once a month, a person starts the ledger, and an alarm cannot look back that far. Compare
   **Last finished work** with the schedule.
 
 ## All reasons

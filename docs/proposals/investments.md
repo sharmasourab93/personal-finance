@@ -1,7 +1,7 @@
 # Investments
 
-**Phase 2B is deployed to dev, and its history is being loaded.** The remaining steps are in
-[next sources](next-sources.md#finish-before-the-ledger). See [all proposals](README.md).
+**Live on `dev`, with its history loaded.** The [ledger](ledger.md) builds the assets from it. This page explains how
+each document is read. See [all proposals](README.md).
 
 ## Goal
 
@@ -28,7 +28,7 @@ cost basis, capital gains, valuation and dashboards.
 | CDSL CAS | `cdsl_cas` | `asset_source_tracker` | 0018 |
 
 The labels are set in `PDF_RULES` and `COIN_LABELS`. The
-[validation report](investment-validation.md) lists the checks for each family and
+[validation report](../history/phase-2b-validation.md) lists the checks for each family and
 what is still unverified.
 
 ## Slices

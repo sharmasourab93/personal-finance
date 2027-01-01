@@ -19,7 +19,8 @@ consumer must then filter provisional and matched rows correctly.
 migration is split into `0009` to `0012`, and `0013` keeps alerts out of
 `v_statement_summary`. On 28 December 2026 the maintainer replayed the
 existing files and confirmed no failed revisions. Delivery of a new alert
-through the S3 rule has not been confirmed separately. Phase 2E has not started.
+through the S3 rule has not been confirmed separately. Since then, new alerts
+have been saved, and the [ledger](ledger.md#alerts-and-statements) joins them to their statements.
 
 **Status and scope.** The following sections are an implementation handoff.
 The table choice is agreed. The column definitions, interfaces, reason codes

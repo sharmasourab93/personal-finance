@@ -14,37 +14,30 @@ What has been built, and what comes next. Plans have no dates and can change.
 | December 2026 | Statement saving and duplicate detection (#12) | Completed the path from email to database, and made repeats safe |
 | December 2026 | Repository restructure and documentation (#13, #14) | Made the project easier to navigate and review |
 | December 2026 | Test workflow and stronger tests (#15) | Shows whether a change breaks the tests before it is merged |
-| December 2026 | Transaction alerts, from email to database (Phases 2C and 2D) | Shows bank and card activity before the statement arrives |
+| December 2026 | Transaction alerts, from email to database (#16 to #18) | Shows bank and card activity before the statement arrives |
+| December 2026 | Investment, pension, salary and US records (#19 to #24) | Added what is owned, next to what is spent |
+| December 2026 | Scheduled scans, source checks, and safer changes (#25 to #32) | Collects documents every month, and shows what is missing |
+| December 2026 | Ledger: tables, job, assets, salary, loan and refunds (#34 to #44) | Says what each payment means, and counts it once |
+| January 2027 | Alarms and a dashboard for failures (#45, #46) | Shows what failed, and why |
+| January 2027 | Cost and gain of each sale (#50 to #55) | The base for the yearly figures |
 
 The [changelog](../CHANGELOG.md) has the details.
 
 ## Next
 
-**Run without manual steps**
-- Deploy the [discovery schedules](architecture.md#discovery-schedules), which are built.
-- Send an alert when a message reaches a dead-letter queue.
+**Finish what is running**
+- Check two months of the ledger, then turn on its [schedule](architecture.md#discovery-schedules).
+- Add the SQL checks and evidence views of the [gains](proposals/investment-gains.md#plan-point-by-point), then close
+  FY2025-26.
 
 **Make changes safer**
-- Compare every ICICI card layout with its printed totals, and check card
-  transaction dates against the statement period.
-- Stop the migration runner after the first failure.
-- Send permanent failures to review without five attempts.
+- Send a message when an alarm turns red. Today a person must look at the [dashboard](monitoring.md).
+- Let BookKeeper and the ledger use logins with fewer rights. Both logins exist.
+- Compare every ICICI card layout with its printed totals, and check card transaction dates against the statement period.
+- Send permanent failures to review without three attempts.
 - Replace stored AWS keys in GitHub with short-lived credentials.
 
 ## Later
 
-1. **Investment statements:** finish checking Zerodha, Coin and CDSL. Vested is live on `dev`. NPS,
-   salary slips, bonds, metals, provident funds and the share plan are on `dev`.
-2. **Alert matching:** link each saved alert to its confirmed transaction once
-   the statement arrives.
-3. **Asset register:** give each asset one identity, and record assets that have no
-   statement.
-4. **Ledger:** link transfers, card payments and refunds so nothing is counted
-   twice. It also covers PPF and fixed deposits. The [data model](data-model.md#planned-ledger) explains why.
-5. **Monthly quality report:** a [scheduled job](proposals/monthly-quality-report.md) that
-   runs the quality checks on the 15th and saves a report in S3. Emails come after that.
-6. **Reporting:** summaries built from the ledger, not from raw statements. The goal is
-   to replace the maintainer's spreadsheet.
-
-The [proposals](proposals/README.md) cover the first three. The ledger comes before
-reporting, because totals from raw statements would be wrong.
+The [monthly quality report](proposals/monthly-quality-report.md) is designed but not built. Analytics with a dashboard,
+yearly figures for taxes and a monthly AI audit are on the page of [future proposals](proposals/future-proposals.md).

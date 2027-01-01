@@ -10,10 +10,15 @@ what would change it.
 | [0003](0003-aurora-serverless.md) | Use Aurora Serverless v2 that pauses when idle | 2026-12-13 |
 | [0004](0004-custom-migration-runner.md) | Use a custom migration runner | 2026-12-13 |
 | [0005](0005-statement-identity.md) | Identify statements in several ways, and reject conflicts | 2026-12-24 |
+| [0006](0006-ledger-job.md) | Build the ledger as a job with stages | 2026-12-31 |
+| [0007](0007-evidence-and-meaning-apart.md) | Keep evidence and meaning apart | 2026-12-30 |
+| [0008](0008-gains-by-hand.md) | Calculate gains with a command that a person starts | 2027-01-01 |
 
-Dates are when the change was merged. Records 0001 to 0005 were written
-afterwards, in December 2026. The reasons come from the maintainer. The
-alternatives were reviewed when writing, unless a record says otherwise.
+Dates are when the change was merged. All records were written afterwards: 0001 to
+0005 in December 2026, with reasons from the maintainer, and 0006 to 0008 in
+January 2027, with reasons from the [ledger](../proposals/ledger.md) and
+[gains](../proposals/investment-gains.md) designs. The alternatives were reviewed
+when writing, unless a record says otherwise.
 
 ## Adding a record
 

@@ -34,15 +34,15 @@ and documentation disagree, trust the code and report the mismatch.
 |---|---|
 | `personal_finance/email_reader/` | Lambda for Gmail discovery, stream dispatch and extraction |
 | `personal_finance/book_keeper/` | Lambda that parses statement PDFs and writes to Aurora |
-| `personal_finance/ledger/` | Lambda job that fills the `ledger` schema. Its deployment is written, but not deployed yet. |
+| `personal_finance/ledger/` | Lambda job that fills the `ledger` schema, and the command that calculates gains. Live on `dev`, and a person starts both. |
 | `personal_finance/data-auto-deploy/` | Migration runner and ordered SQL |
 | `infra/cfn/`, `infra/params/` | CloudFormation templates and their parameters |
 | `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
 | `tests/` | One folder for each area: `book_keeper`, `email_reader`, `ledger`, `data_auto_deploy`, `monitoring` and `privacy` |
 
-`book_keeper/receipt_readers/` is not implemented. `sql/ledger/` holds empty tables and the
-category names, and nothing fills them yet. In `sql/analytics/`, only `v_card_spends` shows data
-until then. Do not describe the rest as working.
+`book_keeper/receipt_readers/` is not implemented. `ledger.outside_gains` and `ledger.year_closes` are empty, and
+the views in `sql/analytics/` do not show gains yet. There is no dashboard. Do not describe these as working.
+`source.fund_prices` is on hold: do not load more prices or build on it before the dashboard.
 
 ## Commands
 

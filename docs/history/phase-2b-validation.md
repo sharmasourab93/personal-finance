@@ -1,5 +1,8 @@
 # Phase 2B validation report
 
+> **A record from December 2026.** All four readers are live on `dev` since then. See the
+> [proposal](../proposals/investments.md).
+
 **Local implementation, producers disabled.** All four families have a reader
 and a tested path into PostgreSQL.
 No database change, email export, deployment, replay or backfill has run
@@ -9,7 +12,7 @@ in the cloud.
 
 | Check | Result |
 |---|---|
-| Python 3.14 offline regression | @@FULL@@ tests and 145 subtests passed. Seven opt-in private statement checks skipped. |
+| Python 3.14 offline regression | All tests and 145 subtests passed. The number of tests was not recorded. Seven opt-in private statement checks skipped. |
 | PostgreSQL 16.16 | 21 integration tests passed using the real writer, migrations 0001 through 0018, and a temporary database. |
 | Real samples, in memory | 29 older weekly ledgers from March 2024 to June 2026, the current ledger layout, 54 of about 130 contract notes from 2024, all seven contract notes received in 2026, all 34 CAS files from March 2024 to October 2026 and four Coin emails passed every check. |
 | CAS parser on the samples | 13 to 15 pages in 3.4 to 4.2 seconds, with a peak of 139 MiB. The largest annual statement took 9.3 seconds. The Lambda has 512 MB and 120 seconds, but a slower CPU. |

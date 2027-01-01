@@ -34,6 +34,8 @@ passwords too, and that code was removed in #12.
 
 The two parts always change together, or another document source is added.
 
+A third Lambda, the [ledger job](0006-ledger-job.md), was added later. It reads only the database.
+
 ## Evidence
 
 - [Email Reader permissions](../../infra/cfn/email-reader-lambda.yml)

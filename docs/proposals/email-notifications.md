@@ -14,6 +14,8 @@ The [notification processor](#1-build-the-notification-processor) and
 
 ## Implementation status
 
+**The pilot and the rollout are done.** The steps and checklists below are kept as a record of how it was built.
+
 Steps 1 to 6 are implemented and checked offline. A read-only review of all
 eight alert labels informed the additional layouts below. Regression tests
 use synthetic messages. Deployment and replay are separate steps.
