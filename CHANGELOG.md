@@ -4,7 +4,7 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
-### EPF passbooks (#58)
+### EPF passbooks (#60)
 
 - BookKeeper reads the yearly EPF passbooks. The opening balance, every total and the closing balance must agree.
 - A passbook of a running year can be uploaded again later. Only the missing rows are added. A changed or lost row is refused,
