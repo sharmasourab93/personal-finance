@@ -10,6 +10,7 @@ if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
   files="$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)"
 fi
 
+all=(book_keeper email_reader ledger data_auto_deploy deployment monitoring privacy)
 areas=()
 while IFS= read -r file; do
   case "$file" in
@@ -58,10 +59,14 @@ while IFS= read -r file; do
       .github/scripts/check-lambda-package.py | \
       .github/scripts/select-test-areas.sh | \
       .github/workflows/personal-finance-unittests.yml)
-      areas+=(book_keeper email_reader ledger data_auto_deploy deployment monitoring privacy) ;;
+      areas+=("${all[@]}") ;;
   esac
 done <<< "$files"
 
 selected="$(jq -cn '$ARGS.positional | unique' --args "${areas[@]}")"
 echo "areas=$selected" >> "$GITHUB_OUTPUT"
+# Coverage is only fair when every area ran.
+if [[ "$(jq length <<< "$selected")" == "${#all[@]}" ]]; then
+  echo "everything=true" >> "$GITHUB_OUTPUT"
+fi
 echo "Selected: $selected"

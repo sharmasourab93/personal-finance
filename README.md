@@ -1,15 +1,25 @@
-# Personal Finance
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img alt="Personal Finance" src="docs/assets/logo-light.svg" width="440">
+  </picture>
+</h1>
 
-[![Tests](https://img.shields.io/github/actions/workflow/status/sharmasourab93/personal-finance/personal-finance-unittests.yml?branch=dev&label=tests&logo=github)](https://github.com/sharmasourab93/personal-finance/actions/workflows/personal-finance-unittests.yml?query=branch%3Adev)
-[![Python 3.14](https://img.shields.io/badge/python-3.14-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)](docs/data-model.md)
-[![AWS serverless](https://img.shields.io/badge/AWS-serverless-FF9900)](docs/architecture.md#8-where-it-runs)
-[![Code style: Black](https://img.shields.io/badge/code%20style-black-000000)](https://github.com/psf/black)
-[![Imports: isort](https://img.shields.io/badge/imports-isort-1674B1)](https://pycqa.github.io/isort/)
-[![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey)](LICENSE)
+<h3 align="center">Every rupee, counted once</h3>
 
-**You spend ₹4,000 on a credit card, then pay the card bill from your bank. That is two documents and two debits, but only
-one expense.**
+<p align="center">
+  <a href="https://github.com/sharmasourab93/personal-finance/actions/workflows/personal-finance-unittests.yml?query=branch%3Adev"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/sharmasourab93/personal-finance/personal-finance-unittests.yml?branch=dev&amp;label=tests&amp;logo=github"></a>
+  <a href="https://github.com/sharmasourab93/personal-finance/actions/workflows/personal-finance-unittests.yml?query=branch%3Adev"><img alt="Coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsharmasourab93%2Fpersonal-finance%2Fbadges%2Fcoverage.json"></a>
+  <a href="pyproject.toml"><img alt="Python 3.14" src="https://img.shields.io/badge/python-3.14-3776AB?logo=python&amp;logoColor=white"></a>
+  <a href="docs/data-model.md"><img alt="PostgreSQL 17" src="https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&amp;logoColor=white"></a>
+  <a href="docs/architecture.md#8-where-it-runs"><img alt="AWS serverless" src="https://img.shields.io/badge/AWS-serverless-FF9900"></a>
+  <a href="https://github.com/psf/black"><img alt="Code style: Black" src="https://img.shields.io/badge/code%20style-black-000000"></a>
+  <a href="https://pycqa.github.io/isort/"><img alt="Imports: isort" src="https://img.shields.io/badge/imports-isort-1674B1"></a>
+  <a href="LICENSE"><img alt="License: all rights reserved" src="https://img.shields.io/badge/license-all%20rights%20reserved-lightgrey"></a>
+</p>
+
+> You spend ₹4,000 on a credit card, then pay the card bill from your bank. That is two documents and two debits, but only
+> **one expense**.
 
 Now add email alerts for the same payments, statements that arrive twice, refunds, transfers between your own accounts, and
 a different PDF layout for every bank. This system turns all of it into one PostgreSQL ledger, where a payment counts once,

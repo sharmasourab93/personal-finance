@@ -8,7 +8,9 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 - The [README](README.md) starts with the problem, and shows how the design handles failures, what each decision costs and what
   would change at a larger scale.
-- Badges show the test result on `dev`, the versions, the code style and the license.
+- It has a logo, and badges for the test result and the coverage on `dev`, the versions, the code style and the license.
+- The test workflow measures coverage when every area runs, and includes the PostgreSQL checks. A merge to `dev` updates the
+  badge.
 
 ### One monthly run on the 25th (#57)
 
