@@ -14,6 +14,12 @@ by merged pull request, newest first. Dates are merge dates.
   `statements/investments/Vested`. They are saved there by year and month, and BookKeeper reads them from there. The
   shared folder `statements/investments` still works.
 
+### Purchases and sales of investments
+
+- Migration `0062` adds `source.investment_transactions` for purchases and sales of funds and shares that are typed by
+  hand, with the proof of each row. `source.v_investment_returns` gives the gain and the return of each one that is
+  completely sold. The ledger does not read them yet.
+
 ### S3 folder of each label
 
 - The Email Reader takes the S3 folder of a label from `s3_path` in the `EmailLabels` table, and no longer from SSM.

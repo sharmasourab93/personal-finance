@@ -233,6 +233,15 @@ These rows repeat money that is already in a slip or a bank statement, so never 
 
 Migrations 0014 to 0027 are applied on `dev`.
 
+Migration 0062 adds `investment_transactions` for purchases and sales of funds and shares, typed by
+hand. Each row has its date, units, price, amount, fees and proof. When a typed value was corrected,
+the row keeps the typed cells and the reason. The table refuses a row whose units, price and fees do
+not give its amount. An `opening` is what was held before the first known purchase.
+`v_investment_returns` compares what was paid with what came back. It gives a gain and a return only
+when everything is sold, and takes demergers from `holding_changes`. Bonds and the US account stay in
+their own tables. Until the gains of the [ledger](proposals/ledger.md) are built, nothing else reads
+this table.
+
 ## Source checks
 
 The `quality` schema checks the source tables from 1 April 2025. It never changes them. See the
