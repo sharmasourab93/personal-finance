@@ -334,7 +334,7 @@ Gmail and the person's computer. All Lambdas write their logs to CloudWatch, whi
   lose Gmail and the database.
 - **The database is not public.** Local access uses the Data API, or an SSM tunnel that can be stopped.
 
-Security controls and gaps are in the [security policy](../SECURITY.md).
+Security controls are in the [security policy](../SECURITY.md).
 
 ## 9. Events and schedules
 

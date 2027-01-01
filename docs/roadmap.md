@@ -36,7 +36,6 @@ The [changelog](../CHANGELOG.md) has the details.
 - Compare the two remaining ICICI card layouts with their printed totals, and check the closing balance.
 - Check the transaction dates of HDFC and ICICI cards against the statement period.
 - Send permanent failures to review without three attempts.
-- Replace stored AWS keys in GitHub with short-lived credentials.
 
 ## Later
 

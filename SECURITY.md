@@ -44,21 +44,3 @@ These controls are defined in this repository.
 | Database access | Local access uses an SSM session through a tunnel instance that has no inbound rules. | [Tunnel template](infra/cfn/book-keeper-aurora-tunnel.yml) |
 | Repository contents | A check on every pull request, and an optional commit hook, reject private file types and values that look like credentials, account numbers or personal identifiers. | [check-sensitive-data.py](.github/scripts/check-sensitive-data.py) |
 | Schema changes | The migration runner rejects edited migrations and direct statements that delete rows, truncate tables, or drop tables or columns. It also requires a recorded review for updates, column type changes and procedural code. | [deploy.py](personal_finance/data-auto-deploy/deploy.py) |
-
-## Known gaps
-
-- **Deployments use long-lived AWS access keys** stored as GitHub secrets, not
-  OIDC. Some workflows use the keys directly instead of assuming a role.
-- **The sensitive data check has limits.** It matches patterns, so it cannot
-  recognise names, balances or transaction text. On a pull request it checks the
-  final files, not each commit.
-- **Git history holds AWS identifiers.** Earlier commits contain an account ID,
-  a database endpoint and resource IDs. They are not credentials.
-- **Migration checks are not a sandbox.** They do not inspect procedural code
-  or dynamic SQL. A review comment shows that someone checked the file, not that
-  it is safe.
-- **Outbound HTTPS is not restricted by destination** in the committed network
-  parameters. Traffic still needs an egress route.
-- **There are no security alarms.** The [alarms](docs/monitoring.md) show only failures. There
-  is also no automated dependency scanning configured in this repository.
-- **Most GitHub Actions are pinned to version tags**, not commit hashes.
