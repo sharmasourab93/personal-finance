@@ -280,7 +280,7 @@ Resources:
       DashboardBody: !Sub |
         {
           "start": "-P14D",
-          "variables": [{"type": "pattern", "pattern": "SEARCHTEXT", "inputType": "input", "id": "search", "label": "Search by Lambda, reason or file", "defaultValue": ".", "visible": true}],
+          "variables": [{"type": "pattern", "pattern": "SEARCHTEXT", "inputType": "input", "id": "search", "label": "Lambda, reason or file", "defaultValue": ".", "visible": true}],
           "widgets": [
             {"type": "alarm", "x": 0, "y": 0, "width": 24, "height": 5, "properties": {
               "title": "Alarms",

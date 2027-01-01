@@ -149,6 +149,12 @@ def test_the_standard_alarms_stay_in_the_free_tier():
     assert _TEMPLATE.count("      Namespace: AWS/") <= 10
 
 
+def test_the_search_box_has_a_label_that_cloudwatch_accepts():
+    for variable in _dashboard()["variables"]:
+        # CloudWatch rejects the whole dashboard for a longer one.
+        assert len(variable["label"]) <= 30
+
+
 def test_the_dashboard_shows_every_alarm_and_every_log():
     widgets = _dashboard()["widgets"]
     (status,) = [w for w in widgets if w["type"] == "alarm"]
