@@ -1,6 +1,6 @@
 # Investment gains
 
-**Proposed.** Only its first table is written, `source.investment_transactions`, in a pull request of its own. It extends
+**Proposed.** Its first two tables are written, `source.investment_transactions` and `source.fund_prices`. It extends
 the [ledger](ledger.md), which already says that a sale is split into its cost and its gain. See
 [all proposals](README.md).
 
@@ -112,7 +112,7 @@ So these transactions are the base of the calculation, and not only a comparison
 
 | Table | One row for each | Filled by |
 |---|---|---|
-| `source.fund_prices` | Fund and day, with the official price | A loader that reads AMFI |
+| `source.fund_prices` | Fund and day, with the official price | A loader that reads AMFI, started by a person |
 | `ledger.holding_accounts` | Demat account or folio, with a short name and its identifiers | A person |
 | `source.investment_transactions` | Typed purchase or sale of a fund or share: day, units, price, amount, fees and proof. A corrected row keeps what was typed. | A person |
 | `ledger.entry_details` | Purchase or sale: account, trade date, price, money and the proof of each. Stamp duty, securities tax, exit load and other fees are apart. | The job |
@@ -302,8 +302,8 @@ Each point is one pull request or one approval. The next begins only when the ch
 | **Step 1** | | | |
 | 1a | Migration with `investment_transactions` and its simple return | Code | The PostgreSQL test passes, and nothing that exists changes |
 | 1b | Load the typed transactions, after a trial | Approval | The units left of each fund equal the ledger |
-| 1c | Migration with the other tables, and grants for the job on all of them | Code | The PostgreSQL test passes |
-| 2 | Loader for the official prices, run once for all funds held since 2024 | Code, then approval | Every stored trade price is equal |
+| 1c | Migration with the prices, and their loader, run once for all funds | Code, then approval | Every stored trade price is equal |
+| 2 | Migration with the other tables, and grants for the job on all of them | Code | The PostgreSQL test passes |
 | 3 | `ledger/gains/`: lots, moves, demergers, switches and fees | Code | Tests with made-up data, including the example above |
 | 4 | The stage `calculate_gains` and its checks | Code | A second run saves nothing |
 | 5 | Save the accounts, after a trial | Approval | The lots on 1 April 2025 equal the opening units of each asset |

@@ -8,6 +8,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Official fund prices
+
+- Migration `0063` adds `source.fund_prices`. `python -m ledger.load_prices` fills it from the price history of AMFI,
+  for every fund that was held. It saves nothing without `--save`, and nothing when a file is not complete.
+
 ### Design for investment gains
 
 - A [proposal](docs/proposals/investment-gains.md) describes how the cost, gain and fees of each sale will be calculated

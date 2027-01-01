@@ -9,7 +9,8 @@ import re
 import sys
 import unittest
 from contextlib import contextmanager
-from datetime import date
+from dataclasses import replace
+from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -19,11 +20,14 @@ sys.path[:0] = [str(ROOT), str(ROOT / "personal_finance")]
 
 from botocore.exceptions import ClientError
 
+from ledger.errors import LedgerError
 from ledger.metrics import Metrics
+from ledger.prices.amfi import Period, Price
 from ledger.runner import Runner, StageFailed
 from ledger.stages import build_stages
 from ledger.storage.assets import SOURCES, AssetStore
 from ledger.storage.database import Database
+from ledger.storage.prices import PriceStore
 from ledger.storage.run_log import AuroraRunLog
 from tests.data_auto_deploy import postgres_identity
 
@@ -1469,6 +1473,58 @@ class LedgerJobTests(unittest.TestCase):
                     self.assertEqual(
                         AssetStore(self.database).source(name), []
                     )
+
+    def test_fund_prices(self):
+        """Find the days that are needed, add prices, and never change one."""
+        sold, held, entered = (f"INF00000000{number}" for number in "123")
+        for reference, isin, kind, units, day in (
+            ("1", sold, "buy", 10, "2025-06-02"),
+            ("2", sold, "sell", 10, "2025-07-01"),
+            ("3", held, "buy", 10, "2025-06-02"),
+            ("4", "INE000000001", "buy", 10, "2025-06-02"),
+        ):
+            self.admin.execute(
+                """INSERT INTO source.investment_transactions
+                       (source_reference, kind, transaction_date, isin, name,
+                        units, price, amount, proof)
+                   VALUES (%s, %s, %s, %s, 'made up', %s, 10, 100, 'test')""",
+                (reference, kind, day, isin, units),
+            )
+        self.admin.execute(
+            """INSERT INTO ledger.asset_entries
+                   (asset_id, entry_date, kind, units, paid_from)
+               VALUES (%s, '2025-04-01', 'opening', 5, 'nothing')""",
+            (self.asset("Example fund", "Mid cap", entered),),
+        )
+        database = Database(LocalAurora(self.admin))
+        store = PriceStore(database)
+        today = date(2025, 8, 1)
+        self.assertEqual(
+            store.needed(today),
+            [
+                Period(sold, date(2025, 5, 23), date(2025, 7, 11)),
+                Period(held, date(2025, 5, 23), today),
+                Period(entered, date(2025, 3, 22), today),
+            ],
+        )
+        prices = [
+            Price(held, date(2025, 6, 2) + timedelta(n), Decimal("1.2345"), 7)
+            for n in range(0, 50, 10)
+        ]
+        with database.rehearsal():
+            self.assertEqual(store.save(prices), 5)
+        self.assertEqual(store.save(prices), 5)
+        self.assertEqual(store.save(prices), 0)
+        self.assertEqual(store.needed(today)[1].start, date(2025, 7, 2))
+        changed = [replace(prices[0], price=Decimal("1.2346"))]
+        new = [replace(prices[0], price_date=date(2025, 6, 3))]
+        with self.assertRaisesRegex(LedgerError, "stored_price_differs"):
+            store.save(new + changed)
+        self.assertEqual(
+            self.one("""SELECT count(*), min(price), max(price)
+                        FROM source.fund_prices"""),
+            (5, Decimal("1.2345"), Decimal("1.2345")),
+        )
 
     def test_many_rows_need_several_pages(self):
         self.row("bank_a", 1, "FIRST")
