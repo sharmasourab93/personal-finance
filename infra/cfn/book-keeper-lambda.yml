@@ -66,7 +66,7 @@ Parameters:
     Default: 120
     MinValue: 1
     MaxValue: 150
-    Description: Keep the queue visibility timeout at least six times this timeout.
+    Description: Keep the queue visibility timeout above this timeout.
   LogRetentionDays:
     Type: Number
     Default: 14
@@ -233,7 +233,9 @@ Resources:
       BatchSize: 1
       MaximumBatchingWindowInSeconds: 0
       ScalingConfig:
-        MaximumConcurrency: 20
+        # The account can run ten functions at once. Messages that wait for a free
+        # one would use up their three attempts without running.
+        MaximumConcurrency: 5
 
 Outputs:
   LambdaFunctionName:

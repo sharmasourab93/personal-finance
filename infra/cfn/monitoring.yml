@@ -1,0 +1,383 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Personal Finance alarms and dashboard for the Email Reader, BookKeeper and the ledger.
+
+# The failure alarms search the logs every five minutes, so the code only writes
+# what failed. The other alarms cover what the code cannot write, such as a crash.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    # All three Lambdas exist only on dev.
+    AllowedValues: [dev]
+  AlarmPeriodSeconds:
+    Type: Number
+    Default: 3600
+    AllowedValues: [300, 900, 1800, 3600]
+    Description: How long a failure keeps its alarm red.
+  StuckQueueSeconds:
+    Type: Number
+    Default: 21600
+    MinValue: 3600
+    MaxValue: 345600
+    Description: Age of the oldest waiting message that counts as a stuck queue.
+
+Resources:
+  AlarmQueryRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: logs.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SearchLambdaLogs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: logs:StartQuery
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${EnvironmentName}-*"
+              - Effect: Allow
+                Action:
+                  - logs:StopQuery
+                  - logs:GetQueryResults
+                  - logs:DescribeLogGroups
+                Resource: "*"
+
+  EmailReaderFailures:
+    Type: AWS::CloudWatch::LogAlarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-failures"
+      AlarmDescription: >-
+        An email failed on its third attempt. The item is its Gmail message ID, which
+        is the message_id in the DynamoDB table of the email transactions.
+        unrecognized_notification_layout: the text of the alert is new and needs a new
+        rule. unsupported_notification_subject or _issuer: no rule for this kind of
+        alert. pdf_password_invalid: the saved password does not open the PDF.
+        ssm_parameter_unavailable: no network, check the NAT instance. All reasons are
+        in docs/monitoring.md.
+      ScheduledQueryConfiguration:
+        LogGroupIdentifiers:
+          - !Sub "/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader"
+        ScheduledQueryRoleARN: !GetAtt AlarmQueryRole.Arn
+        QueryString: >-
+          filter event = "failure"
+        AggregationExpression: "max(attempt) by reason, item | sort desc"
+        ScheduleConfiguration:
+          ScheduleExpression: rate(5 minutes)
+          StartTimeOffset: !Ref AlarmPeriodSeconds
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      # The highest attempt of each item. SQS gives up after the third one.
+      Threshold: 3
+      QueryResultsToEvaluate: 1
+      QueryResultsToAlarm: 1
+      TreatMissingData: notBreaching
+
+  BookKeeperFailures:
+    Type: AWS::CloudWatch::LogAlarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-failures"
+      AlarmDescription: >-
+        A document failed on its third attempt. The item is its file name in S3.
+        unsupported_statement: no reader knows this document. encrypted_pdf: the PDF
+        still has a password. extraction_failed: a row or a field could not be read.
+        statement_validation_failed: the totals do not match.
+        aurora_probe_unavailable: the database did not wake up, check the NAT instance
+        and Aurora. All reasons are in docs/monitoring.md.
+      ScheduledQueryConfiguration:
+        LogGroupIdentifiers:
+          - !Sub "/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper"
+        ScheduledQueryRoleARN: !GetAtt AlarmQueryRole.Arn
+        QueryString: >-
+          filter event = "failure"
+        AggregationExpression: "max(attempt) by reason, item | sort desc"
+        ScheduleConfiguration:
+          ScheduleExpression: rate(5 minutes)
+          StartTimeOffset: !Ref AlarmPeriodSeconds
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      # The highest attempt of each item. SQS gives up after the third one.
+      Threshold: 3
+      QueryResultsToEvaluate: 1
+      QueryResultsToAlarm: 1
+      TreatMissingData: notBreaching
+
+  LedgerFailures:
+    Type: AWS::CloudWatch::LogAlarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-ledger-failures"
+      AlarmDescription: >-
+        A stage of the ledger failed. The run is the run_id in ledger.runs.
+        database_busy: a lock stopped it, so run it again. out_of_time: run it again,
+        and it continues. aurora_probe_unavailable: the database did not wake up,
+        check the NAT instance and Aurora. access_denied: check the role of the
+        Lambda. All reasons are in docs/monitoring.md.
+      ScheduledQueryConfiguration:
+        LogGroupIdentifiers:
+          - !Sub "/aws/lambda/${ProjectName}-${EnvironmentName}-ledger"
+        ScheduledQueryRoleARN: !GetAtt AlarmQueryRole.Arn
+        QueryString: >-
+          filter event in ["ledger_stage_failed", "ledger_start_failed"]
+          | fields coalesce(stage, "start") as failed_stage, coalesce(run_id, "none") as run
+        AggregationExpression: "count(*) by failed_stage, reason_code, run | sort desc"
+        ScheduleConfiguration:
+          ScheduleExpression: rate(5 minutes)
+          StartTimeOffset: !Ref AlarmPeriodSeconds
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      # The ledger has no queue, so the first failure counts.
+      Threshold: 1
+      QueryResultsToEvaluate: 1
+      QueryResultsToAlarm: 1
+      TreatMissingData: notBreaching
+
+  LedgerStopped:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-ledger-stopped"
+      AlarmDescription: >-
+        A run of the ledger job ended with an error. If the failures alarm is quiet,
+        it crashed, timed out, ran out of memory or could not start. See the
+        dashboard table "Crashes and timeouts".
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub "${ProjectName}-${EnvironmentName}-ledger"
+      Statistic: Sum
+      Period: !Ref AlarmPeriodSeconds
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      TreatMissingData: notBreaching
+
+  GivenUpEvents:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-dlq"
+      AlarmDescription: >-
+        An event for the Email Reader (a discovery request or a new email) failed on every
+        attempt.
+        It stays red until the queue is empty.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub "${ProjectName}-${EnvironmentName}-email-reader-dlq"
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      # SQS sends no data for an idle queue. Keep the last known state.
+      TreatMissingData: ignore
+
+  GivenUpEmails:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-extraction-dlq"
+      AlarmDescription: >-
+        An email failed on all three attempts, so its statement or alert is not in
+        S3.
+        It stays red until the queue is empty.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub "${ProjectName}-${EnvironmentName}-email-reader-extraction-dlq"
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      # SQS sends no data for an idle queue. Keep the last known state.
+      TreatMissingData: ignore
+
+  GivenUpDocuments:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-sqs-attachment-ingestion-dlq"
+      AlarmDescription: >-
+        A statement or alert failed on all three attempts in BookKeeper, so it is
+        not in the database.
+        It stays red until the queue is empty.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub "${ProjectName}-${EnvironmentName}-sqs-attachment-ingestion-dlq"
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      # SQS sends no data for an idle queue. Keep the last known state.
+      TreatMissingData: ignore
+
+  StuckEmails:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-email-reader-extraction-stuck"
+      AlarmDescription: Emails have been waiting for hours and nothing processes them.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub "${ProjectName}-${EnvironmentName}-email-reader-extraction"
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: !Ref StuckQueueSeconds
+      TreatMissingData: notBreaching
+
+  StuckDocuments:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-sqs-attachment-ingestion-stuck"
+      AlarmDescription: Documents have been waiting for hours and nothing processes them.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub "${ProjectName}-${EnvironmentName}-sqs-attachment-ingestion"
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: !Ref StuckQueueSeconds
+      TreatMissingData: notBreaching
+
+  LostSchedule:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-${EnvironmentName}-schedule-lost"
+      AlarmDescription: >-
+        A schedule could not send its event and gave up, so an email scan or a
+        ledger run did not start.
+      Namespace: AWS/Scheduler
+      MetricName: InvocationDroppedCount
+      Dimensions:
+        - Name: ScheduleGroup
+          Value: !Sub "${ProjectName}-${EnvironmentName}-schedules"
+      Statistic: Sum
+      Period: !Ref AlarmPeriodSeconds
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      TreatMissingData: notBreaching
+
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub "${ProjectName}-${EnvironmentName}"
+      DashboardBody: !Sub |
+        {
+          "start": "-P14D",
+          "variables": [{"type": "pattern", "pattern": "SEARCHTEXT", "inputType": "input", "id": "search", "label": "Search by Lambda, reason or file", "defaultValue": ".", "visible": true}],
+          "widgets": [
+            {"type": "alarm", "x": 0, "y": 0, "width": 24, "height": 5, "properties": {
+              "title": "Alarms",
+              "alarms": [
+                "${EmailReaderFailures.Arn}",
+                "${BookKeeperFailures.Arn}",
+                "${LedgerFailures.Arn}",
+                "${LedgerStopped.Arn}",
+                "${GivenUpEvents.Arn}",
+                "${GivenUpEmails.Arn}",
+                "${GivenUpDocuments.Arn}",
+                "${StuckEmails.Arn}",
+                "${StuckDocuments.Arn}",
+                "${LostSchedule.Arn}"
+              ]
+            }},
+            {"type": "log", "x": 0, "y": 5, "width": 24, "height": 7, "properties": {
+              "region": "${AWS::Region}",
+              "title": "Failures by reason",
+              "view": "table",
+              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger'\n| filter event in [\"failure\", \"ledger_stage_failed\", \"ledger_start_failed\"] or @message like /Email discovery failed|Email stream retry requested|Email reader invocation failed/\n| filter concat(@log, \" \", @message) like /(?i)SEARCHTEXT/\n| parse @message /reason=(?<TextReason>[A-Za-z0-9_]+)/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| fields coalesce(reason, reason_code, TextReason) as Reason\n| stats count(*) as Times, max(@timestamp) as Last by Lambda, Reason\n| sort Last desc\n| limit 100"
+            }},
+            {"type": "log", "x": 0, "y": 12, "width": 24, "height": 8, "properties": {
+              "region": "${AWS::Region}",
+              "title": "Latest failures",
+              "view": "table",
+              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger'\n| filter event in [\"failure\", \"ledger_stage_failed\", \"ledger_start_failed\"] or @message like /Email discovery failed|Email stream retry requested|Email reader invocation failed/\n| filter concat(@log, \" \", @message) like /(?i)SEARCHTEXT/\n| parse @message /reason=(?<TextReason>[A-Za-z0-9_]+)/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| fields coalesce(reason, reason_code, TextReason) as Reason\n| fields coalesce(item, run_id) as Item, attempt as Attempt\n| display @timestamp, Lambda, Reason, Item, Attempt, @message\n| sort @timestamp desc\n| limit 200"
+            }},
+            {"type": "log", "x": 0, "y": 20, "width": 12, "height": 7, "properties": {
+              "region": "${AWS::Region}",
+              "title": "Crashes and timeouts",
+              "view": "table",
+              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger'\n| filter @type = \"REPORT\" or @message like /statement_received/\n| parse @message /\"event\": \"statement_received\", \"file\": \"(?<StatementFile>[^\"]+)\"/\n| parse @message /Status: (?<Status>error|timeout)/\n| parse @message /Error Type: (?<Problem>[A-Za-z.]+)/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| stats max(@timestamp) as Time, latest(Status) as Result, latest(Problem) as Type, latest(StatementFile) as File, max(@maxMemoryUsed) / 1000000 as MemoryMB by Lambda, @requestId\n| filter Result = \"timeout\" or Type like /^Runtime/\n| sort Time desc\n| limit 50"
+            }},
+            {"type": "log", "x": 12, "y": 20, "width": 12, "height": 7, "properties": {
+              "region": "${AWS::Region}",
+              "title": "Last finished work (is something missing?)",
+              "view": "table",
+              "query": "SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-email-reader' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-book-keeper' | SOURCE '/aws/lambda/${ProjectName}-${EnvironmentName}-ledger'\n| filter @message like /Email discovery finished|ingestion_finished|ledger_run_completed/\n| parse @log /(?<Lambda>[^\\/]+)$/\n| stats max(@timestamp) as last_finished, count(*) as times by Lambda"
+            }},
+            {"type": "metric", "x": 0, "y": 27, "width": 12, "height": 6, "properties": {
+              "region": "${AWS::Region}",
+              "title": "Given up (dead-letter queues)",
+              "view": "timeSeries",
+              "period": 300,
+              "metrics": [
+                ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${ProjectName}-${EnvironmentName}-email-reader-dlq", {"stat": "Maximum", "label": "Events"}],
+                ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${ProjectName}-${EnvironmentName}-email-reader-extraction-dlq", {"stat": "Maximum", "label": "Emails"}],
+                ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${ProjectName}-${EnvironmentName}-sqs-attachment-ingestion-dlq", {"stat": "Maximum", "label": "Documents"}]
+              ]
+            }},
+            {"type": "metric", "x": 12, "y": 27, "width": 12, "height": 6, "properties": {
+              "region": "${AWS::Region}",
+              "title": "Waiting (age of the oldest message)",
+              "view": "timeSeries",
+              "period": 300,
+              "metrics": [
+                ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "${ProjectName}-${EnvironmentName}-email-reader-extraction", {"stat": "Maximum", "label": "Emails"}],
+                ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "${ProjectName}-${EnvironmentName}-sqs-attachment-ingestion", {"stat": "Maximum", "label": "Documents"}]
+              ]
+            }},
+            {"type": "metric", "x": 0, "y": 33, "width": 8, "height": 6, "properties": {
+              "region": "${AWS::Region}",
+              "title": "Runs",
+              "view": "timeSeries",
+              "period": 3600,
+              "metrics": [
+                ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-${EnvironmentName}-email-reader", {"stat": "Sum", "label": "Email Reader"}],
+                ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-${EnvironmentName}-book-keeper", {"stat": "Sum", "label": "BookKeeper"}],
+                ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-${EnvironmentName}-ledger", {"stat": "Sum", "label": "ledger job"}]
+              ]
+            }},
+            {"type": "metric", "x": 8, "y": 33, "width": 8, "height": 6, "properties": {
+              "region": "${AWS::Region}",
+              "title": "Runs that ended with an error",
+              "view": "timeSeries",
+              "period": 3600,
+              "metrics": [
+                ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-${EnvironmentName}-email-reader", {"stat": "Sum", "label": "Email Reader"}],
+                ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-${EnvironmentName}-book-keeper", {"stat": "Sum", "label": "BookKeeper"}],
+                ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-${EnvironmentName}-ledger", {"stat": "Sum", "label": "ledger job"}]
+              ]
+            }},
+            {"type": "metric", "x": 16, "y": 33, "width": 8, "height": 6, "properties": {
+              "region": "${AWS::Region}",
+              "title": "Longest run (milliseconds)",
+              "view": "timeSeries",
+              "period": 3600,
+              "metrics": [
+                ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-${EnvironmentName}-email-reader", {"stat": "Maximum", "label": "Email Reader"}],
+                ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-${EnvironmentName}-book-keeper", {"stat": "Maximum", "label": "BookKeeper"}],
+                ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-${EnvironmentName}-ledger", {"stat": "Maximum", "label": "ledger job"}]
+              ]
+            }}
+          ]
+        }
+
+Outputs:
+  DashboardName:
+    Value: !Ref Dashboard

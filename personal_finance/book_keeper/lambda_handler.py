@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sys
+from contextlib import suppress
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -34,7 +35,11 @@ from book_keeper.database_writer.aurora_writer import AuroraWriter
 from book_keeper.database_writer.notification_writer import NotificationWriter
 from book_keeper.investments.coin import CoinReader
 from book_keeper.notification_readers import NotificationReader
-from book_keeper.notifications import message_receipt
+from book_keeper.notifications import (
+    message_receipt,
+    notification_records,
+    statement_revision,
+)
 from book_keeper.statement_readers.api import build_default_service
 
 logger = logging.getLogger(__name__)
@@ -44,49 +49,67 @@ logger = logging.getLogger(__name__)
 for _name in ("book_keeper", __name__):
     logging.getLogger(_name).setLevel(logging.DEBUG)
 
-try:
-    AURORA_CLIENT = (
-        AuroraClient() if os.environ.get("AURORA_CONNECTION") else None
-    )
-    if AURORA_CLIENT is not None:
-        AURORA_CLIENT.verify_connection()
-except AuroraStartupError as error:
-    raise RuntimeError(f"Aurora startup failed: {error}") from None
-except Exception as error:
-    raise RuntimeError(
-        f"Aurora startup failed: {failure_code(error)}"
-    ) from None
+AURORA_CLIENT: AuroraClient | None = None
+BOOK_KEEPER: BookKeeper | None = None
 
-BOOK_KEEPER = (
-    BookKeeper(
-        database_writer=AuroraWriter(AURORA_CLIENT),
-        statement_reader=build_default_service(),
-        # Without these settings every notification path is rejected.
-        notification_reader=NotificationReader(
-            os.environ.get("INPUT_BUCKET", ""),
-            os.environ.get("INPUT_OBJECT_PREFIX", ""),
-        ),
-        notification_writer=NotificationWriter(AURORA_CLIENT),
-        coin_reader=(
-            CoinReader(
-                os.environ.get("INPUT_BUCKET", ""),
-                os.environ.get("INPUT_OBJECT_PREFIX", "") + "investments/",
-            )
-            if os.environ.get("INPUT_OBJECT_PREFIX", "").endswith("/")
-            else None
-        ),
-    )
-    if AURORA_CLIENT is not None
-    else None
-)
-
-
-_MAX_READINESS_SECONDS = 90
-_PROCESSING_RESERVE_SECONDS = 30
+# One minute for Aurora to wake up and one for the document.
+_MAX_READINESS_SECONDS = 60
+_PROCESSING_RESERVE_SECONDS = 60
 
 
 class StatementIngestionError(RuntimeError):
     """An invocation failed before all messages could be acknowledged."""
+
+
+def _start() -> None:
+    """Connect on the first message, so that a failure can name its file."""
+    global AURORA_CLIENT, BOOK_KEEPER
+    try:
+        client = AuroraClient()
+    except AuroraStartupError as error:
+        raise StatementIngestionError(
+            f"Aurora startup failed: {error}"
+        ) from None
+    except Exception as error:
+        raise StatementIngestionError(
+            f"Aurora startup failed: {failure_code(error)}"
+        ) from None
+    bucket = os.environ.get("INPUT_BUCKET", "")
+    prefix = os.environ.get("INPUT_OBJECT_PREFIX", "")
+    BOOK_KEEPER = BookKeeper(
+        database_writer=AuroraWriter(client),
+        statement_reader=build_default_service(),
+        # Without these settings every notification path is rejected.
+        notification_reader=NotificationReader(bucket, prefix),
+        notification_writer=NotificationWriter(client),
+        coin_reader=(
+            CoinReader(bucket, prefix + "investments/")
+            if prefix.endswith("/")
+            else None
+        ),
+    )
+    AURORA_CLIENT = client
+
+
+def _log_failure(message: object, reason: str) -> None:
+    """Write the line that the alarm in infra/cfn/monitoring.yml looks for."""
+    item, attempt = "unknown", 1
+    # Name as much as a malformed message allows.
+    with suppress(Exception):
+        receipt = message_receipt(message)
+        item, attempt = receipt.message_id, receipt.receive_count
+        record = notification_records(message["body"])[0]
+        item = statement_revision(record).key.rsplit("/", 1)[-1]
+    logger.error(
+        json.dumps(
+            {
+                "event": "failure",
+                "reason": reason,
+                "item": item,
+                "attempt": attempt,
+            }
+        )
+    )
 
 
 def _wait_for_aurora(client: AuroraClient, context: object) -> None:
@@ -111,7 +134,7 @@ def _wait_for_aurora(client: AuroraClient, context: object) -> None:
 
 def handler(event: dict, context: object) -> dict[str, int | bool]:
     """Return success only after the database has confirmed all message outcomes."""
-    if AURORA_CLIENT is None or BOOK_KEEPER is None:
+    if BOOK_KEEPER is None and not os.environ.get("AURORA_CONNECTION"):
         raise StatementIngestionError(
             "AURORA_CONNECTION is required for BookKeeper"
         )
@@ -122,8 +145,15 @@ def handler(event: dict, context: object) -> dict[str, int | bool]:
     if not manual_test and (not isinstance(messages, list) or not messages):
         raise StatementIngestionError("Expected a nonempty SQS batch")
 
-    # A warm Lambda can outlive the database's auto-pause interval.
-    _wait_for_aurora(AURORA_CLIENT, context)
+    try:
+        if BOOK_KEEPER is None:
+            _start()
+        # A warm Lambda can outlive the database's auto-pause interval.
+        _wait_for_aurora(AURORA_CLIENT, context)
+    except StatementIngestionError as error:
+        for message in messages or []:
+            _log_failure(message, str(error).rsplit(": ", 1)[-1])
+        raise
     if manual_test:
         return {"aurora_connected": True}
 
@@ -137,6 +167,7 @@ def handler(event: dict, context: object) -> dict[str, int | bool]:
             )
         except Exception as error:
             failures.append(failure_code(error))
+            _log_failure(message, failures[-1])
 
     # The event source uses BatchSize 1 without partial batch responses.
     # Raise after all records so Lambda never acknowledges a failed delivery.

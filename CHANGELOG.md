@@ -8,6 +8,18 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Alarms and dashboard
+
+- A new stack holds one failure alarm for each of the Email Reader, BookKeeper and the ledger. It searches the logs and
+  names the reason and the email, file or run that failed. Other alarms watch dead-letter queues, stuck queues, lost
+  schedules and a stopped ledger. See [Monitoring](docs/monitoring.md). The alarms send no messages yet.
+- The extraction queue and the BookKeeper queue give a message three attempts within ten minutes. Before, they gave two
+  and five. The third failure raises the alarm.
+- A document has one minute after Aurora is awake. BookKeeper has 1,024 MB of memory instead of 512, and handles five
+  messages at once instead of 20, because the account can run only ten functions.
+- BookKeeper connects on its first message instead of while it loads, so a failed start names the reason and the file.
+- Aurora pauses after 5 minutes without use instead of 10, to lower its cost.
+
 ### Yearly NPS exports
 
 - BookKeeper reads the portal export of a completed financial year for Tier I. Its tables can continue on the next

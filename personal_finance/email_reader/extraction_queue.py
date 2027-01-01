@@ -9,7 +9,7 @@ from email_reader.core.models import EmailIdentity
 
 _EVENT_TYPE = "EMAIL_EXTRACTION"
 _IDENTITY_KEYS = ("connection_id", "message_id")
-_RETRY_SECONDS = 45
+_RETRY_SECONDS = 120
 
 
 class ExtractionQueue:

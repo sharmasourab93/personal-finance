@@ -37,7 +37,7 @@ and documentation disagree, trust the code and report the mismatch.
 | `personal_finance/data-auto-deploy/` | Migration runner and ordered SQL |
 | `infra/cfn/`, `infra/params/` | CloudFormation templates and their parameters |
 | `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
-| `tests/` | One folder for each area: `book_keeper`, `email_reader`, `ledger`, `data_auto_deploy` and `privacy` |
+| `tests/` | One folder for each area: `book_keeper`, `email_reader`, `ledger`, `data_auto_deploy`, `monitoring` and `privacy` |
 
 `book_keeper/receipt_readers/` is not implemented. `sql/ledger/` holds empty tables and the
 category names, and nothing fills them yet. In `sql/analytics/`, only `v_card_spends` shows data
@@ -57,6 +57,7 @@ python -m pytest tests/email_reader
 python -m pytest tests/book_keeper
 python -m pytest tests/ledger
 python -m pytest tests/data_auto_deploy
+python -m pytest tests/monitoring
 python -m pytest tests/privacy
 
 # Formatting, which pull requests must pass. On Windows, set PYTHONUTF8=1 first.
@@ -99,9 +100,11 @@ everything on merges to `dev` and manual runs.
 **Delivery and timing**
 - SQS and DynamoDB Streams can deliver more than once. Keep handlers safe to
   repeat.
-- Keep the statement lease (3 minutes, in `aurora_writer.py`) longer than the
-  BookKeeper timeout, and the queue visibility timeout at least six times that
-  timeout.
+- Keep the statement lease (125 seconds, in `aurora_writer.py`) longer than the
+  BookKeeper timeout, and the queue visibility timeout longer than the lease. AWS
+  recommends six times the Lambda timeout. Ours is shorter on purpose, to finish three
+  attempts within ten minutes. This needs `MaximumConcurrency` of both queues to stay well
+  below the ten functions that the account can run at once.
 - Do not retry a database write that timed out. It may have succeeded.
 
 **Tests**
@@ -134,11 +137,19 @@ everything on merges to `dev` and manual runs.
 - `python tests/ledger/postgres_ledger.py` tests the SQL on a real PostgreSQL 16, on Linux only. pytest does not
   run it, but pull requests do.
 
+**Monitoring**
+- The code only logs a failure, as one line with the event `failure`, a fixed reason, the item and the attempt. The
+  alarms in `infra/cfn/monitoring.yml` search for these lines, and for `ledger_stage_failed` and `ledger_start_failed`.
+- `maxReceiveCount` of both queues and the `Threshold` of their failure alarms must be equal.
+- Describe a new reason in `docs/monitoring.md`.
+- BookKeeper must not call AWS while it loads. A failure there cannot name its file, and its alarm has no reason.
+- A renamed queue, function, log event or field leaves its alarm silent. `tests/monitoring` compares the names.
+
 **Boundaries**
 - Only the Email Reader unlocks PDFs. BookKeeper expects unlocked files.
-- Log fixed reason codes. The one exception is the file name of a statement in BookKeeper,
-  without its bucket or folder. New exceptions in BookKeeper need an entry in
-  `failure_code`, and a decision on whether they belong in
+- Log fixed reason codes. The exceptions are the file name of a document in BookKeeper, without its bucket or folder,
+  and the Gmail message ID of a failed email in the Email Reader. Never log a sender, a subject or a label.
+- New exceptions in BookKeeper need an entry in `failure_code`, and a decision on whether they belong in
   `PERMANENT_FAILURES`.
 
 ## Making changes

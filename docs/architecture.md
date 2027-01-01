@@ -181,7 +181,7 @@ sequenceDiagram
     else Claimed by another worker
         D-->>B: Busy
         B-->>Q: Fail, retry later
-    else Claim granted for 3 minutes
+    else Claim granted for 125 seconds
         B->>S: Read the exact file version
         B->>B: Select reader and check totals
         B->>D: Begin transaction and compare identity
@@ -215,20 +215,20 @@ Code: [aurora_writer.py](../personal_finance/book_keeper/database_writer/aurora_
 |---|---|---|
 | Discovery fails partway | The checkpoint does not move, so the next run repeats the scan. Messages already recorded are skipped. | Error returned to the caller |
 | A new record cannot be queued | The stream batch is retried three times. | Email Reader dead-letter queue |
-| An email cannot be extracted | The task is retried once after about 45 seconds. | Extraction dead-letter queue |
-| The database is paused | BookKeeper waits up to 90 seconds, then fails the message for retry. | Ingestion queue |
-| A statement cannot be read or saved | The message is attempted five times, even if the cause is permanent. | Ingestion dead-letter queue |
+| An email cannot be extracted | The task has three attempts, about two minutes apart. | Extraction dead-letter queue |
+| The database is paused | BookKeeper waits up to one minute, then fails the message for retry. | Ingestion queue |
+| A statement cannot be read or saved | The message has three attempts, about two and a half minutes apart, even if the cause is permanent. | Ingestion dead-letter queue |
 
 Dead-letter queues keep messages for 14 days. Someone must notice them and return
 them to the queue by hand.
 
 **Timeouts depend on each other.** A claim must outlast its worker, and a message
-must stay hidden for much longer than one attempt can take.
+must stay hidden for longer than one attempt can take.
 
 | | Lambda timeout | Claim lease | Queue visibility timeout |
 |---|---|---|---|
-| Email Reader | 15 minutes | None | 16 minutes, or 45 seconds after a reported failure |
-| BookKeeper | 2 minutes | 3 minutes | 15 minutes |
+| Email Reader | 15 minutes | None | 16 minutes, or two minutes after a reported failure |
+| BookKeeper | 2 minutes: one for Aurora and one for the document | 125 seconds | 2.5 minutes |
 
 ## 7. Deployment
 
@@ -270,7 +270,8 @@ The reasoning is in the [decision records](adr/README.md), which also cover the
 
 ## Known limitations
 
-- **No alarms or dashboards.** Failures must be found by checking queues and logs.
+- **Alarms send no messages.** Failures show on the [dashboard](monitoring.md) once its stack is deployed. Work that
+  never started is not detected.
 - **Some reader checks are missing.** Two of the three ICICI card layouts are not
   compared with printed totals, and that reader does not check the closing
   balance. The HDFC and ICICI card readers accept dates outside the statement

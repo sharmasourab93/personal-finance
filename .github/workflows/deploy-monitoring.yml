@@ -1,0 +1,68 @@
+name: Deploy Personal Finance Monitoring
+
+# Alarms and the dashboard. Deploy the three Lambdas first, because both
+# read their log groups.
+
+on:
+  workflow_dispatch:
+    inputs:
+      preview_only:
+        description: Create a CloudFormation change set without executing it.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-finance-monitoring-dev-ap-south-1
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev
+    env:
+      ENV_NAME: dev
+      AWS_REGION: ap-south-1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/personal-finance-${{ env.ENV_NAME }}-deploy
+          role-session-name: personal-finance-monitoring-${{ github.run_id }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+
+      - name: Validate and deploy alarms and dashboard
+        shell: bash
+        env:
+          PREVIEW_ONLY: ${{ inputs.preview_only }}
+          TEMPLATE_FILE: infra/cfn/monitoring.yml
+          PARAMETER_FILE: infra/params/monitoring.json
+        run: |
+          set -euo pipefail
+          aws cloudformation validate-template --template-body "file://$TEMPLATE_FILE" >/dev/null
+          parameter_lines="$(jq -er '.[] | "\(.ParameterKey)=\(.ParameterValue)"' "$PARAMETER_FILE")"
+          mapfile -t parameters <<< "$parameter_lines"
+          deploy_args=(
+            --stack-name "personal-finance-$ENV_NAME-monitoring"
+            --template-file "$TEMPLATE_FILE"
+            --capabilities CAPABILITY_IAM
+            --no-fail-on-empty-changeset
+            --tags Project=personal-finance "Environment=$ENV_NAME"
+            --parameter-overrides "${parameters[@]}"
+          )
+          if [[ "$PREVIEW_ONLY" != false ]]; then
+            deploy_args+=(--no-execute-changeset)
+          fi
+          aws cloudformation deploy "${deploy_args[@]}"

@@ -1,0 +1,6 @@
+[
+  { "ParameterKey": "ProjectName", "ParameterValue": "personal-finance" },
+  { "ParameterKey": "EnvironmentName", "ParameterValue": "dev" },
+  { "ParameterKey": "AlarmPeriodSeconds", "ParameterValue": "3600" },
+  { "ParameterKey": "StuckQueueSeconds", "ParameterValue": "21600" }
+]

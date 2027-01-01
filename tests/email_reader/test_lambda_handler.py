@@ -29,6 +29,7 @@ def sqs_record(sqs_id="task-1", email_id="synthetic-email"):
         "eventSource": "aws:sqs",
         "eventSourceARN": _QUEUE_ARN,
         "messageId": sqs_id,
+        "attributes": {"ApproximateReceiveCount": "3"},
         "body": json.dumps(
             {"connection_id": "synthetic-connection", "message_id": email_id}
         ),
@@ -482,6 +483,20 @@ def test_queue_reports_only_failing_sqs_message_ids(lambda_module, caplog):
     assert "pdf_password_invalid" in caplog.text
     assert "dynamodb_throttled" in caplog.text
     assert "private-sdk-detail" not in caplog.text
+    lines = [
+        json.loads(row.message)
+        for row in caplog.records
+        if row.message.startswith("{")
+    ]
+    assert lines[0] == {
+        "event": "failure",
+        "reason": "pdf_password_invalid",
+        "item": "email-0",
+        "attempt": 3,
+    }
+    assert [line["item"] for line in lines] == [
+        f"email-{idx}" for idx in range(3)
+    ]
 
 
 @pytest.mark.parametrize("sqs_error", [None, RuntimeError("private-detail")])
@@ -516,7 +531,7 @@ def test_only_a_failed_task_is_released_for_a_quick_retry(
     client.change_message_visibility.assert_called_once_with(
         QueueUrl=_QUEUE_URL,
         ReceiptHandle="private-failed",
-        VisibilityTimeout=45,
+        VisibilityTimeout=120,
     )
     assert ("retry was not shortened" in caplog.text) is bool(sqs_error)
     assert "private-" not in caplog.text

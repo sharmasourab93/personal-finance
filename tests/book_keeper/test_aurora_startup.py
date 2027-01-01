@@ -71,7 +71,14 @@ class AuroraStartupTests(TestCase):
             patch("boto3.client", side_effect=clients) as factory,
         ):
             self.factory = factory
-            return runpy.run_path(str(_ENTRY), run_name="book_keeper._startup")
+            module = runpy.run_path(
+                str(_ENTRY), run_name="book_keeper._startup"
+            )
+            factory.assert_not_called()
+            # The first message connects. Return the live names of the module.
+            entry = module["handler"].__globals__
+            entry["_start"]()
+            return entry
 
     def assert_startup_error(self, code, value="/private-marker"):
         with self.assertRaises(RuntimeError) as caught:
@@ -95,14 +102,16 @@ class AuroraStartupTests(TestCase):
         ]
         with self.assertLogs(aurora_client.logger, level="WARNING") as logs:
             entry = self.start()
+            self.probe.execute_statement.assert_not_called()
+            self.assertEqual(
+                entry["handler"]({}, None), {"aurora_connected": True}
+            )
         self.assertIn("ReadTimeoutError", logs.output[0])
         self.assertNotIn("private-marker", str(logs.output))
-        self.sleep.assert_called_once_with(0.2)
-        self.assertEqual(self.ssm.get_parameter.call_count, 2)
-        self.probe.execute_statement.assert_called_once()
         self.assertEqual(
-            entry["handler"]({}, None), {"aurora_connected": True}
+            [call.args[0] for call in self.sleep.call_args_list], [0.2, 1]
         )
+        self.assertEqual(self.ssm.get_parameter.call_count, 2)
         self.assertEqual(self.probe.execute_statement.call_count, 2)
         ssm, api, probe = self.factory.call_args_list
         for cold_read in (ssm, probe):
@@ -142,8 +151,8 @@ class AuroraStartupTests(TestCase):
             ):
                 entry["handler"]({"Records": [self.message()]}, None)
         process.assert_not_called()
-        self.assertGreaterEqual(self.elapsed, 80)
-        self.assertLessEqual(self.elapsed, 90)
+        self.assertGreaterEqual(self.elapsed, 50)
+        self.assertLessEqual(self.elapsed, 60)
         self.assertTrue(
             all(0 < c.args[0] <= 5 for c in self.sleep.call_args_list)
         )
@@ -176,7 +185,7 @@ class AuroraStartupTests(TestCase):
     ):
         entry = self.start()
         context = Mock(spec_set=["get_remaining_time_in_millis"])
-        context.get_remaining_time_in_millis.return_value = 40_000
+        context.get_remaining_time_in_millis.return_value = 70_000
 
         def slow_read(**kwargs):
             self.advance(4)
@@ -189,7 +198,7 @@ class AuroraStartupTests(TestCase):
             entry["handler"]({"Records": [self.message()]}, context)
         self.assertEqual(self.elapsed, 9)  # Two 4s requests, one 1s backoff.
         self.assertFalse(self.api.method_calls)
-        context.get_remaining_time_in_millis.return_value = 29_000
+        context.get_remaining_time_in_millis.return_value = 59_000
         with self.assertRaises(entry["StatementIngestionError"]):
             entry["handler"]({"Records": [self.message()]}, context)
         self.assertEqual(self.elapsed, 9)
@@ -200,13 +209,13 @@ class AuroraStartupTests(TestCase):
         for event in (None, {"Records": []}, {"action": "unknown"}):
             with self.assertRaises(entry["StatementIngestionError"]):
                 entry["handler"](event, None)
-        self.probe.execute_statement.assert_called_once()
+        self.probe.execute_statement.assert_not_called()
         self.assertFalse(self.api.method_calls)
 
     def test_late_success_leaves_the_batch_for_retry(self):
         entry = self.start()
         context = Mock(spec_set=["get_remaining_time_in_millis"])
-        context.get_remaining_time_in_millis.return_value = 35_000
+        context.get_remaining_time_in_millis.return_value = 65_000
 
         def late_response(**kwargs):
             self.advance(6)
@@ -243,7 +252,7 @@ class AuroraStartupTests(TestCase):
                     entry["handler"](batch, None), {"processed_statements": 2}
                 )
         self.assertEqual(process.call_count, 4)
-        self.assertEqual(self.probe.execute_statement.call_count, 5)
+        self.assertEqual(self.probe.execute_statement.call_count, 4)
         self.assertEqual(self.elapsed, 3)
         self.ssm.get_parameter.assert_called_once()
         self.assertEqual(self.factory.call_count, 3)
@@ -287,7 +296,7 @@ class AuroraStartupTests(TestCase):
         self.sleep.assert_not_called()
         self.probe.execute_statement.assert_not_called()
 
-    def test_bad_configuration_and_probe_are_distinguishable(self):
+    def test_bad_configurations_are_distinguishable(self):
         self.assert_startup_error(
             "aurora_connection_invalid_json", "private-marker"
         )
@@ -296,16 +305,12 @@ class AuroraStartupTests(TestCase):
         )
         self.ssm.get_parameter.return_value["Parameter"]["Type"] = "String"
         self.assert_startup_error("aurora_parameter_not_secure")
-        self.probe.execute_statement.return_value = {"records": []}
-        self.assert_startup_error("aurora_probe_invalid_result", _CONFIG)
         self.sleep.assert_not_called()
 
     def test_paused_database_waits_on_first_use_instead_of_import(self):
         paused = aws_error("DatabaseResumingException", 503)
-        self.probe.execute_statement.side_effect = paused
         entry = self.start()
-        self.probe.execute_statement.assert_called_once()
-        self.sleep.assert_not_called()
+        self.probe.execute_statement.assert_not_called()
         self.probe.execute_statement.side_effect = [paused, _RESULT]
         self.assertEqual(
             entry["handler"]({}, None), {"aurora_connected": True}
@@ -313,17 +318,20 @@ class AuroraStartupTests(TestCase):
         self.sleep.assert_called_once_with(1)
         self.assertFalse(self.api.method_calls)
 
-    def test_denied_probe_is_fatal_at_init_and_on_warm_invocation(self):
+    def test_denied_probe_is_fatal_on_the_first_and_on_a_warm_invocation(self):
         denied = aws_error("AccessDeniedException", 403)
-        self.probe.execute_statement.side_effect = denied
-        self.assert_startup_error("aws_access_denied")
-        self.probe.execute_statement.assert_called_once()
-        self.probe.execute_statement.side_effect = [_RESULT, denied]
+        self.probe.execute_statement.side_effect = [denied, _RESULT, denied]
         entry = self.start()
+        batch = {"Records": [self.message()]}
         with self.assertRaisesRegex(
             entry["StatementIngestionError"], "aws_access_denied"
         ):
-            entry["handler"]({"Records": [self.message()]}, None)
+            entry["handler"](batch, None)
+        entry["handler"]({}, None)
+        with self.assertRaisesRegex(
+            entry["StatementIngestionError"], "aws_access_denied"
+        ):
+            entry["handler"](batch, None)
         self.sleep.assert_not_called()
         self.assertFalse(self.api.method_calls)
 
@@ -337,5 +345,5 @@ class AuroraStartupTests(TestCase):
             entry["StatementIngestionError"], "aurora_probe_invalid_result"
         ):
             entry["handler"]({"Records": [self.message()]}, None)
-        self.sleep.assert_not_called()
+        self.sleep.assert_called_once_with(1)
         self.assertFalse(self.api.method_calls)

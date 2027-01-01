@@ -528,9 +528,7 @@ def test_queue_retries_when_s3_cannot_verify_an_existing_upload(
     aws_clients.s3.put_object.assert_called_once()
     aws_clients.s3.head_object.assert_called_once()
     aws_clients.dynamodb.update_item.assert_not_called()
-    assert (
-        "record_index=1 reason=s3_existing_object_check_failed" in caplog.text
-    )
+    assert '"reason": "s3_existing_object_check_failed"' in caplog.text
     assert "s3_existing_object_check_failed" in caplog.text
     assert "private-existing-etag" not in caplog.text
 

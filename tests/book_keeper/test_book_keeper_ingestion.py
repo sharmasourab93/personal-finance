@@ -371,7 +371,7 @@ class IngestionTests(TestCase):
             {"aurora_connected": True},
         )
         self.client.wait_until_ready.assert_called_once_with(
-            timeout_seconds=90
+            timeout_seconds=60
         )
         self.client.wait_until_ready.side_effect = (
             aurora_client.AuroraStartupError("aurora_probe_invalid_result")
@@ -412,6 +412,35 @@ class IngestionTests(TestCase):
                 ) + "".join(logs.output)
                 for marker in ("private", "synthetic-bucket", "secret"):
                     self.assertNotIn(marker, diagnostic)
+                self.assertEqual(
+                    self.failures(logs),
+                    [
+                        {
+                            "event": "failure",
+                            "reason": reason,
+                            "item": "sample.pdf",
+                            "attempt": 2,
+                        }
+                    ],
+                )
+
+    @staticmethod
+    def failures(logs):
+        lines = [json.loads(record.getMessage()) for record in logs.records]
+        return [line for line in lines if line["event"] == "failure"]
+
+    def test_a_file_that_waited_for_the_database_is_named_too(self):
+        self.client.wait_until_ready.side_effect = (
+            aurora_client.AuroraStartupError("aurora_probe_unavailable")
+        )
+        with self.assertLogs(entry.logger) as logs:
+            with self.assertRaises(entry.StatementIngestionError):
+                entry.handler(event([document("sample.pdf")]), None)
+        (line,) = self.failures(logs)
+        self.assertEqual(
+            (line["reason"], line["item"], line["attempt"]),
+            ("aurora_probe_unavailable", "sample.pdf", 2),
+        )
 
     def test_s3_reader_receives_version_and_passes_typed_result_without_printing(
         self,
@@ -444,7 +473,47 @@ class IngestionTests(TestCase):
 
 
 class ColdStartIngestionTests(TestCase):
-    def test_75_second_resume_precedes_all_writes_without_replay(self):
+    def test_a_failed_start_names_the_file_and_the_next_attempt_connects(self):
+        client = Mock()
+        settings = {
+            "AURORA_CONNECTION": "/test/connection",
+            "INPUT_OBJECT_PREFIX": "statements/",
+        }
+        with (
+            patch.dict(os.environ, settings),
+            patch.object(entry, "AURORA_CLIENT", None),
+            patch.object(entry, "BOOK_KEEPER", None),
+            patch.object(
+                entry,
+                "AuroraClient",
+                side_effect=[
+                    aurora_client.AuroraStartupError(
+                        "aurora_parameter_unavailable"
+                    ),
+                    client,
+                ],
+            ),
+        ):
+            with (
+                self.assertLogs(entry.logger) as logs,
+                self.assertRaises(entry.StatementIngestionError),
+            ):
+                entry.handler(event([document("sample.pdf")]), None)
+            self.assertEqual(
+                json.loads(logs.records[0].getMessage()),
+                {
+                    "event": "failure",
+                    "reason": "aurora_parameter_unavailable",
+                    "item": "sample.pdf",
+                    "attempt": 2,
+                },
+            )
+            self.assertEqual(
+                entry.handler({}, None), {"aurora_connected": True}
+            )
+            client.wait_until_ready.assert_called_once()
+
+    def test_45_second_resume_precedes_all_writes_without_replay(self):
         elapsed = 0.0
 
         def advance(seconds):
@@ -469,7 +538,7 @@ class ColdStartIngestionTests(TestCase):
             self.assertFalse(database.calls)
             if probe.execute_statement.call_count == 1:
                 raise ReadTimeoutError(endpoint_url="offline")
-            if elapsed < 75:
+            if elapsed < 45:
                 raise RESUMING
             return {"records": [[{"longValue": 1}]]}
 
@@ -493,12 +562,11 @@ class ColdStartIngestionTests(TestCase):
             module = runpy.run_path(
                 entry.__file__, run_name="book_keeper._startup"
             )
-            probe.execute_statement.assert_called_once()
-            self.assertEqual(elapsed, 0)
+            probe.execute_statement.assert_not_called()
             response = module["handler"](event([document()]), context)
 
         self.assertEqual(response, {"processed_statements": 1})
-        self.assertGreaterEqual(elapsed, 75)
+        self.assertGreaterEqual(elapsed, 45)
         extract.assert_called_once()
         self.assertEqual(database.statuses(), ["COMPLETED"])
         self.assertEqual(len(database.rows), 2)
