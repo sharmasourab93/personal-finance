@@ -90,8 +90,8 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 **Live** means that it is in use on `dev`, the only environment, and has automated tests with made-up data.
 
 **Banks and providers are not part of the design.** Each document layout has its own
-[reader](../personal_finance/book_keeper/statement_readers/readers), so a new bank means one more reader and no other change.
-A layout without a reader is rejected, never guessed.
+[reader](../personal_finance/book_keeper/statement_readers/readers), so a new bank needs a reader and its Gmail label, and
+the flow stays the same. A layout without a reader is rejected, never guessed.
 
 ### 2.2 Non-functional
 
