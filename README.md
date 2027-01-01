@@ -1,95 +1,113 @@
 # Personal Finance
 
-Bank, card and investment documents arrive by email, each with its own layout.
-This project collects them from Gmail, checks them, saves
-each one once in PostgreSQL, and works out what every payment means.
+**You spend ₹4,000 on a credit card, then pay the card bill from your bank. That is two documents and two debits, but only
+one expense.**
 
-- **Works today, on AWS:** statements and alerts of popular Indian banks and credit
-  cards, and investment, pension and salary documents. A ledger matches transfers,
-  salary, refunds and investments, so that nothing is counted twice.
-- **On a schedule:** the documents are collected on the 25th of each month, and the
-  ledger follows 45 minutes later.
-- **Started by hand:** the calculation of investment gains.
-- **Not built:** a dashboard, yearly figures for taxes, and messages when
-  something fails. The dashboard is next. See the [proposals](docs/proposals.md).
+Now add email alerts for the same payments, statements that arrive twice, refunds, transfers between your own accounts, and
+a different PDF layout for every bank. This system turns all of it into one PostgreSQL ledger, where a payment counts once,
+traces back to its evidence, and says who decided what it means.
 
-It runs for one person, in one environment.
+It is event-driven and serverless on AWS, and runs on one person's real financial data.
 
-## How it works in brief
+**2,400+ tests without network access** · **64 ordered migrations** · **8 decision records** · **a database that pauses when
+idle**
+
+## The design in one picture
 
 ```mermaid
-flowchart LR
-    gmail["Gmail"] --> reader["Email Reader<br/>finds documents"]
-    reader --> bucket[("S3<br/>documents")]
-    bucket --> keeper["BookKeeper<br/>reads and checks"]
-    keeper --> source[("source<br/>what documents say")]
-    source --> job["Ledger job<br/>matches and sorts"]
-    job --> ledger[("ledger<br/>what it means")]
-    ledger --> gains["Gains command<br/>cost and gain of each sale"]
-    gains --> ledger
-    ledger --> views["Views<br/>months, years, holdings"]
+flowchart TD
+    gmail["Gmail"] --> collect
+    subgraph collect["1. Collect"]
+        direction LR
+        reader["Email Reader<br/>finds documents"] --> bucket[("S3<br/>documents")]
+    end
+    collect -->|"SNS and SQS"| save
+    subgraph save["2. Save the evidence"]
+        direction LR
+        keeper["BookKeeper<br/>reads and checks"] --> source[("source<br/>what documents say")]
+    end
+    save --> explain
+    subgraph explain["3. Explain it"]
+        direction LR
+        job["Ledger job<br/>matches and sorts"] --> ledger[("ledger<br/>what it means")]
+        person["Person<br/>has the last word"] -.-> ledger
+    end
+    explain --> views["Views<br/>months, years, holdings"]
 ```
 
-1. **Collect.** The Email Reader finds new messages and collects their documents in S3.
-2. **Save.** Each new file starts BookKeeper, which checks it and saves its rows.
-3. **Explain.** The ledger job matches records with each other, then applies approved rules.
-4. **Calculate.** A command works out the cost and gain of each sale.
+**One rule shapes everything: evidence is never changed.** What a document said stays in `source`. What it means is an
+opinion that can be wrong, so it lives in `ledger`, where it can be corrected without reading a document again.
 
-See [Architecture](docs/architecture.md) for the design, its trade-offs and links
-to the code.
+The modules never call each other. They meet only through files, queues and the database, so each can fail, retry and be
+deployed on its own.
 
-## Highlights
+## What can go wrong, and what the design does
 
-- **Safe to retry:** repeated deliveries do not save a statement twice, and a
-  ledger run continues where it stopped.
-- **Strict parsing:** unclear documents are rejected, not guessed. Most readers
-  also compare transactions with the printed totals or balances.
-- **Evidence stays:** what a document said is never changed. What it means is
-  kept apart, with who decided it and why.
-- **Careful with duplicates:** copies are linked to the original, and conflicting
-  versions are rejected for review.
-- **Low idle cost:** the database pauses when nothing is running.
+| Problem | Answer | Proof |
+|---|---|---|
+| A queue delivers a file twice, or a worker dies halfway | A worker claims the document for 125 seconds. Its rows and the finished claim are saved in one transaction. | [Writer](personal_finance/book_keeper/database_writer/aurora_writer.py) |
+| The same statement arrives again as a different PDF | It is compared by name, content and hash. A copy is linked to the original, and a conflict waits for a person. | [Decision 0005](docs/adr/0005-statement-identity.md) |
+| A bank changes its layout | Exactly one reader must recognise a document. Otherwise it is rejected, never guessed or saved in part. | [Registry](personal_finance/book_keeper/statement_readers/registry/reader_registry.py) |
+| The ledger job stops at stage 6 of 10 | Each stage is saved together with its `done` mark, so the next run continues at stage 6. | [Runner](personal_finance/ledger/runner.py) |
+| The text of a payment is misleading | Matching with other records comes before text rules. Two possible matches wait for a person. | [Ledger design](docs/lld/ledger.md) |
+| A refactor would make saved documents look new | Tests pin the identities that stored rows depend on. | [Test](tests/book_keeper/test_stored_identity.py) |
+| A migration would delete financial data | The SQL is parsed first, and statements that delete stored data are refused. | [Migration runner](personal_finance/data-auto-deploy/deploy.py) |
 
-**Built with** Python 3.14, AWS Lambda, EventBridge, DynamoDB, S3, SNS, SQS,
-Aurora PostgreSQL, CloudWatch, CloudFormation and GitHub Actions.
+## Decisions and what they cost
 
-## Getting started
+| Decision | Why | Cost |
+|---|---|---|
+| [Aurora that pauses](docs/adr/0003-aurora-serverless.md), not an always-on database | No compute charge while idle, and still transactions and constraints | The first request after a pause waits |
+| [A ledger job](docs/adr/0006-ledger-job.md), not sorting each payment on arrival | The other half of a match often arrives weeks later | The ledger is only as fresh as its last run |
+| [A custom migration runner](docs/adr/0004-custom-migration-runner.md), not Flyway or Alembic | It works through the RDS Data API and can refuse unsafe SQL | It must be maintained here, and does less |
+| [Gains by command](docs/adr/0008-gains-by-hand.md), not by event | One corrected purchase can change many gains, so a person sees the result before it is saved | Gains are not up to date by themselves |
 
-You need Python 3.14 and pip 25.1 or later. In a virtual environment, from the
-repository root:
+All [decision records](docs/adr/README.md) list the rejected alternatives and when to revisit the choice.
+
+## What would change at a larger scale
+
+The system is sized for one user on purpose. These are the limits that growth would reach:
+
+- **Many users:** each needs their own sign-in and separate data. Today, storage paths and tables do not separate users, and
+  the limits of Gmail slow down large scans.
+- **High availability:** one NAT instance is cheap, but a single point of failure.
+- **A busy database:** pausing saves nothing once the database is rarely idle.
+- **A ledger that is always current:** one job that reads everything new would no longer fit.
+
+## Where to look
+
+| Time | Read |
+|---|---|
+| **2 minutes** | [Decision 0007](docs/adr/0007-evidence-and-meaning-apart.md): why evidence and meaning are apart |
+| **10 minutes** | [Architecture](docs/architecture.md): requirements, flows, failures and trade-offs |
+| **30 minutes** | The [ledger design](docs/lld/ledger.md), then its [runner](personal_finance/ledger/runner.py) and [tests](tests/ledger/test_runner.py) |
+
+The [documentation guide](docs/README.md) lists everything else, including the [data model](docs/data-model.md) and
+[monitoring](docs/monitoring.md).
+
+## Run the tests
+
+You need Python 3.14 and pip 25.1 or later. In a virtual environment, from the repository root:
 
 ```shell
 python -m pip install -e . --group email-reader-test --group schema-test
 python -m pytest
 ```
 
-The tests need no AWS or Gmail access, and GitHub Actions runs them on pull
-requests. There is no local version of the full pipeline.
-[CONTRIBUTING.md](CONTRIBUTING.md) covers setup and testing.
+No AWS or Gmail access is needed: a test that tries to reach the network fails. There is no local version of the full
+pipeline. [CONTRIBUTING.md](CONTRIBUTING.md) covers the setup and how to add a bank.
 
-## Documentation
+## Status
 
-- [Documentation guide](docs/README.md)
-- [Architecture](docs/architecture.md)
-- [Data model](docs/data-model.md)
-- Modules: [Email Reader](personal_finance/email_reader/README.md),
-  [BookKeeper](personal_finance/book_keeper/README.md),
-  [Ledger](personal_finance/ledger/README.md) and
-  [Database migrations](personal_finance/data-auto-deploy/README.md)
-- [Monitoring](docs/monitoring.md)
-- [Architecture decisions](docs/adr/README.md)
-- Low-level design: [ledger](docs/lld/ledger.md) and [gains](docs/lld/investment-gains.md)
-- [Roadmap](docs/roadmap.md) and [proposals](docs/proposals.md)
-- [Contributing guide](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [Changelog](CHANGELOG.md)
+- **Works today:** bank, card, investment, pension and salary documents, payment alerts, the ledger, and the cost and gain of
+  each sale.
+- **Next:** a dashboard. Yearly tax figures and messages from alarms are [planned](docs/proposals.md).
+- **Limits:** one user, one mailbox and one environment. See the
+  [known limitations](docs/architecture.md#14-known-limitations).
 
-## Limitations
-
-The system is built for one user and one Gmail account, and its
-[alarms](docs/monitoring.md) send no messages yet. See the [full list](docs/architecture.md#14-known-limitations).
+**Built with** Python, AWS Lambda, SQS, SNS, EventBridge, DynamoDB, S3, Aurora PostgreSQL, CloudWatch, CloudFormation and
+GitHub Actions.
 
 ## License
 
-All rights reserved. The code is published for viewing and reference only. See
-[LICENSE](LICENSE).
+All rights reserved. The code is published for viewing and reference only. See [LICENSE](LICENSE).
