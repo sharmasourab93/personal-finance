@@ -12,6 +12,11 @@ Notable changes to this project, newest first, with the pull request and the mer
 - The test workflow measures coverage when every area runs, and includes the PostgreSQL checks. A merge to `dev` updates the
   badge.
 
+### Alert templates in one file for each bank
+
+- `notification_processor.py` of the Email Reader is now the folder `file_processor/notifications/`. The templates, the
+  accepted emails and the saved fields did not change.
+
 ### One monthly run on the 25th (#57)
 
 - The scans of all statements and alerts moved from the 1st to the 25th at 02:00 India time, when the statements and card

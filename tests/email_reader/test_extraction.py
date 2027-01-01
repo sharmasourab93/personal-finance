@@ -956,7 +956,7 @@ def test_each_investment_label_uses_its_own_rules():
     from email_reader.core import attachment_selection as selection
     from email_reader.email_discovery import _is_eligible
     from email_reader.file_processor.coin import COIN_LABELS
-    from email_reader.file_processor.notification_processor import (
+    from email_reader.file_processor.notifications import (
         notification_template,
     )
     from email_reader.file_processor.vested import VESTED_LABELS

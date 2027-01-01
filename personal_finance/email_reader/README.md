@@ -58,7 +58,7 @@ python -m pytest tests/email_reader      # from the repository root
 The tests use made-up emails, and need no Gmail or AWS access. There is no local version of the whole flow.
 
 **Add a label:** it needs a row in the DynamoDB table of labels, and its settings. An alert also needs a
-template in [`notification_processor.py`](file_processor/notification_processor.py).
+template in the file of its bank in [`notifications/`](file_processor/notifications), and a line in `registry.py` there.
 
 ## Read more
 
