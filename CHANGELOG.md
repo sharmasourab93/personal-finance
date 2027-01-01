@@ -17,6 +17,11 @@ Notable changes to this project, newest first, with the pull request and the mer
   low-level designs.
 - [One page of proposals](docs/proposals.md) replaces the pages of each phase. The dashboard is next.
 
+### Delete a stack safely
+
+- **Delete CloudFormation Stack** now works for the stacks of this project. It only lists the contents unless the preview
+  option is off, and it refuses the stacks with files, the database and the email tables.
+
 ### One deployment workflow for every Lambda
 
 - **Deploy Personal Finance Lambda** deploys the Email Reader, BookKeeper, the ledger, or all of them. It can also only
