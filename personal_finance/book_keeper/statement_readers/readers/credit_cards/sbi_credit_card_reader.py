@@ -209,6 +209,7 @@ class SbiCreditCardReader:
             )
         summary = self._validate_summary(first_page_text, transactions)
         rewards = self._validate_rewards(first_page_text)
+        limit = self._credit_limit(first_page_text)
         return StatementResult(
             reader_key=self.reader_key,
             institution="SBI",
@@ -225,10 +226,26 @@ class SbiCreditCardReader:
                     + Decimal(summary["fees_taxes_interest"])
                 ),
                 "reported_credit_total": summary["credits"],
+                **({"credit_limit": limit} if limit else {}),
                 # Stored statements without EMI lines keep their metadata.
                 **({"emi_notes": emi_notes} if emi_notes else {}),
             },
         )
+
+    @staticmethod
+    def _credit_limit(text: str) -> str | None:
+        """Read the limit that is printed beside the cash limit, if any.
+
+        It is not part of the totals, so a statement without it is still valid.
+        """
+
+        match = re.search(
+            r"^Credit Limit\b[^\n]*\bCash Limit\b[^\n]*\bStatement Date\b"
+            rf"[^\n]*\n(?P<limit>{MONEY_PATTERN})\s+{MONEY_PATTERN}\s+\d",
+            text,
+            re.M,
+        )
+        return str(parse_money(match["limit"])) if match else None
 
     def _emi_note(
         self, note: re.Match[str], start: date, end: date, page_number: int

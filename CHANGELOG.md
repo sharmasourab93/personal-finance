@@ -8,6 +8,11 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Credit limits
+
+- The HDFC, ICICI and SBI Card readers store the printed credit limit of each statement. `quality.v_findings` uses it
+  before a limit that was typed into `card_limits`. The older HDFC layout has no limit yet.
+
 ### Alarms and dashboard
 
 - A new stack holds one failure alarm for each of the Email Reader, BookKeeper and the ledger. It searches the logs and

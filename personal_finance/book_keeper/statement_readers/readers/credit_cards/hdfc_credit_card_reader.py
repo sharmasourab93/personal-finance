@@ -66,6 +66,14 @@ class HdfcCreditCardReader:
         re.M,
     )
 
+    # The older layout is not known to print its limit in this way.
+    _limit_pattern = re.compile(
+        r"^TOTAL CREDIT LIMIT\n\(Including Cash\) AVAILABLE CREDIT LIMIT "
+        r"AVAILABLE CASH LIMIT[^\n]*\n(?:[^\n]*\n)?"
+        r"C([\d,]+(?:\.\d{2})?) -?C[^\n ]+ -?C[^\n ]+$",
+        re.M,
+    )
+
     @property
     def reader_key(self) -> str:
         """Return the stable output grouping key."""
@@ -120,6 +128,8 @@ class HdfcCreditCardReader:
                     )
 
         summary = self._validate_summary(context, transactions)
+        # It is not part of the totals, so a statement without it is valid.
+        limit = self._limit_pattern.search(all_text)
 
         return StatementResult(
             reader_key=self.reader_key,
@@ -136,6 +146,11 @@ class HdfcCreditCardReader:
                     + Decimal(summary["finance_charges"])
                 ),
                 "reported_credit_total": summary["credits"],
+                **(
+                    {"credit_limit": str(parse_money(limit[1]))}
+                    if limit
+                    else {}
+                ),
             },
         )
 

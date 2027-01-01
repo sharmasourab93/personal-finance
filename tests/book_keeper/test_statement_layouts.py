@@ -2,6 +2,9 @@
 
 from decimal import Decimal
 from unittest import TestCase
+from unittest.mock import Mock
+
+from pdfplumber.page import Page
 
 from book_keeper.book_keeper import _failure_status, failure_code
 from book_keeper.statement_readers.exceptions import (
@@ -48,6 +51,25 @@ Date Transaction Description Amount (in Rs.)
             result.transactions[0].metadata.get("transaction_time")
         )
         self.assertEqual(result.metadata["reported_debit_total"], "1005.00")
+
+    def test_printed_credit_limit_is_stored(self):
+        for row, expected in (
+            ("C1,00,000 C90,000 C40,000", "100000"),
+            ("C1,00,000 -C500 C0", "100000"),
+            # Only what is left of the limit must not be taken for the limit.
+            ("C90,000 C40,000", None),
+        ):
+            with self.subTest(row=row):
+                result = HdfcCreditCardReader().read(
+                    context_for(
+                        "TOTAL CREDIT LIMIT\n(Including Cash) AVAILABLE CREDIT "
+                        "LIMIT AVAILABLE CASH LIMIT MINIMUM DUE DUE DATE\n"
+                        f"C100.00 01 Jan, 2026\n{row}\n{self.statement}"
+                    )
+                )
+                self.assertEqual(result.metadata.get("credit_limit"), expected)
+        result = HdfcCreditCardReader().read(context_for(self.statement))
+        self.assertNotIn("credit_limit", result.metadata)
 
     def test_malformed_row_and_changed_summary_fail(self):
         with self.assertRaises(ExtractionError):
@@ -154,6 +176,32 @@ class SplitIciciTests(TestCase):
             [t.metadata["page_number"] for t in result.transactions], [1, 2]
         )
         self.assertEqual(result.metadata["reported_credit_total"], "5.00")
+
+    def test_credit_limit_needs_the_same_visible_figure(self):
+        printed = (
+            "Credit Limit (Including cash) Available Credit (Including cash) "
+            "Cash Limit Available Cash\nInterest will be charged if your\n"
+            "total due `{} `90,000.00 `10,000.00 `10,000.00\n"
+        )
+        for visible, expected in (
+            ("1,00,000.00", "100000.00"),
+            ("2,00,000.00", None),
+            ("AR,RRR.RR", None),
+        ):
+            with self.subTest(visible=visible):
+                ctx = self.context()
+                cover = ctx.pdf_document.pdf.pages[0]
+                text = cover.extract_text.return_value
+                hidden = Mock(spec=Page)
+                hidden.extract_text.return_value = (
+                    printed.format("1,00,000.00") + text
+                )
+                cover.dedupe_chars.return_value = hidden
+                cover.extract_text.return_value = (
+                    printed.format(visible) + text
+                )
+                result = IciciCreditCardReader().read(ctx)
+                self.assertEqual(result.metadata.get("credit_limit"), expected)
 
     def test_custom_font_beats_hidden_amount_and_rejects_bad_glyph(self):
         ctx = self.context()

@@ -1350,6 +1350,22 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(
             [r for _, r in self.findings(limit, card)], [look, ok, look, ok]
         )
+        # A limit that the statement prints comes before the typed one.
+        self.admin.execute(
+            """UPDATE source.bookkeeper_tracker SET statement_metadata =
+                   statement_metadata || '{"credit_limit": "1000000.00"}'
+               WHERE institution_code = %s""",
+            (card,),
+        )
+        self.assertEqual(
+            [r for _, r in self.findings(limit, card)], [ok, ok, ok, ok]
+        )
+        self.admin.execute(
+            """UPDATE source.bookkeeper_tracker SET statement_metadata =
+                   statement_metadata - 'credit_limit'
+               WHERE institution_code = %s""",
+            (card,),
+        )
 
         # An explained finding stops the alert.
         summary = """SELECT account, status, look, accepted, look_at

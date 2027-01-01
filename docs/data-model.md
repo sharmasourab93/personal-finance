@@ -243,7 +243,7 @@ The `quality` schema checks the source tables from 1 April 2025. It never change
 | `v_source_checks` | One line for each check and account, without amounts. Start here. |
 | `v_findings` | Every item behind those lines, with private values |
 | `v_statements` | The printed balances of each bank and card statement |
-| `card_limits` | Credit limits, typed by hand because no reader stores them |
+| `card_limits` | Credit limits, typed by hand for statements that do not store their own. The HDFC, ICICI and SBI Card readers store it as `credit_limit` in the statement metadata. A limit that a person supplied for an old statement also has `credit_limit_source`. |
 | `accepted_findings` | Findings that a person explained |
 
 | Status | Meaning |
@@ -251,7 +251,7 @@ The `quality` schema checks the source tables from 1 April 2025. It never change
 | `OK` | Nothing to do |
 | `LOOK` | Something does not agree. `look_at` lists the dates. |
 | `WAITING` | The bank statement for that date is not stored yet |
-| `NOT CHECKED` | A figure is missing, such as a limit that was not typed |
+| `NOT CHECKED` | A figure is missing, such as a limit that is neither stored nor typed |
 | `INFO` | Nothing to compare, such as a refund |
 
 **What they cannot see:**

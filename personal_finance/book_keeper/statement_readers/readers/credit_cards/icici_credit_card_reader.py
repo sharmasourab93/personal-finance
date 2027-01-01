@@ -66,6 +66,13 @@ class IciciCreditCardReader:
         "Previous Balance Purchases / Charges Cash Advances Payments / Credits"
     )
 
+    _limit_pattern = re.compile(
+        r"^Credit Limit \(Including cash\) Available Credit \(Including cash\) "
+        r"Cash Limit Available Cash\n(?:[^\n]*\n)?"
+        r"[^\n\d]*(?P<limit>[\d,]+\.\d{2})(?: \x60?-?[\d,]+\.\d{2}){3}$",
+        re.M,
+    )
+
     @property
     def reader_key(self) -> str:
         """Return the stable output grouping key."""
@@ -124,6 +131,7 @@ class IciciCreditCardReader:
             split_table=split_table,
         )
         rewards_summary = self._parse_rewards(all_text)
+        limit = self._credit_limit(pages[0])
         for direction in ("debit", "credit"):
             key = f"reported_{direction}_total"
             if key in totals and sum(
@@ -143,8 +151,26 @@ class IciciCreditCardReader:
             source_uri=context.statement_input.source_uri,
             account_identifier=account_identifier,
             transactions=transactions,
-            metadata={"rewards_summary": rewards_summary, **totals},
+            metadata={
+                "rewards_summary": rewards_summary,
+                **totals,
+                **({"credit_limit": limit} if limit else {}),
+            },
         )
+
+    def _credit_limit(self, page: pdfplumber.page.Page) -> str | None:
+        """Read the printed limit, unless a visible layer covers it.
+
+        It is not part of the totals, so a statement without it is still valid.
+        """
+        visible = page.extract_text(x_tolerance=1, y_tolerance=3) or ""
+        found = [
+            self._limit_pattern.search(text)
+            for text in (self._metadata_text(page), visible)
+        ]
+        if None in found or found[0]["limit"] != found[1]["limit"]:
+            return None
+        return str(parse_money(found[0]["limit"]))
 
     def _printed_totals(
         self, page: pdfplumber.page.Page, text: str
