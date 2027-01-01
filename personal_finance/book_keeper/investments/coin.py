@@ -129,12 +129,17 @@ def _unique(pairs):
 class CoinReader:
     """Read Coin and Vested exports.
 
-    The configured prefix includes the investments directory.
+    The configured prefix includes the investments directory. Zerodha and
+    Vested may also have their own folders, which hold no other emails.
     """
 
     def __init__(self, bucket: str, prefix: str, store=None):
         self.bucket = bucket
         self.prefix = prefix
+        self.own_folders = {
+            prefix + "zerodha/": "coin-v1",
+            prefix + "Vested/": "vested-v1",
+        }
         self.store = store or S3DocumentStore()
 
     def accepts(self, revision: StatementRevision) -> bool:
@@ -145,10 +150,14 @@ class CoinReader:
             and revision.key.startswith(self.prefix)
         )
 
+    def _own_folder(self, revision):
+        return next(filter(revision.key.startswith, self.own_folders), None)
+
     def check_path(self, revision):
+        folder = self._own_folder(revision) or self.prefix
         match = re.fullmatch(
             r"([0-9]{4})/([A-Z][a-z]{2})/([0-9a-f]{64})\.json",
-            revision.key[len(self.prefix) :],
+            revision.key[len(folder) :],
         )
         if (
             not self.accepts(revision)
@@ -189,6 +198,11 @@ class CoinReader:
             family = data["family"]
             vested = data["schema_version"] == "vested-v1"
             _require(data["message_key"] == path[3])
+            folder = self._own_folder(revision)
+            _require(
+                folder is None
+                or data["schema_version"] == self.own_folders[folder]
+            )
             _require(
                 vested
                 or data["schema_version"] == "coin-v1"

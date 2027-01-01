@@ -8,6 +8,12 @@ by merged pull request, newest first. Dates are merge dates.
 
 ## [Unreleased]
 
+### Folders for Vested and Zerodha emails
+
+- The emails of Zerodha and of Vested can have their own S3 folders, `statements/investments/zerodha` and
+  `statements/investments/Vested`. They are saved there by year and month, and BookKeeper reads them from there. The
+  shared folder `statements/investments` still works.
+
 ### S3 folder of each label
 
 - The Email Reader takes the S3 folder of a label from `s3_path` in the `EmailLabels` table, and no longer from SSM.

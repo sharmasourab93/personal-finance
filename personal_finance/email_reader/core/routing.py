@@ -22,6 +22,12 @@ from email_reader.core.models import (
 _PDF_EXTENSION = ".pdf"
 _DEFAULT_PDF_FILENAME = "document.pdf"
 _MAX_S3_KEY_BYTES = 1024
+# BookKeeper reads investment emails only from these folders.
+_INVESTMENT_FOLDERS = {
+    ("statements",): "investments/",
+    ("statements", "investments", "zerodha"): "",
+    ("statements", "investments", "Vested"): "",
+}
 _MONTHS = (
     "Jan",
     "Feb",
@@ -128,7 +134,8 @@ def email_json_destination(
     """Address one transaction email by month and message identity.
 
     The month is the local receipt time for notifications and the first
-    processing time for older registrations.
+    processing time for older registrations. Investment emails go to the shared
+    ``investments`` folder, or directly to the folder of Zerodha or Vested.
     """
     parent = _statement_prefix(prefix)
     source = json.dumps(
@@ -136,13 +143,13 @@ def email_json_destination(
         separators=(",", ":"),
     )
     message_key = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    if investment and (
-        len(parent.rstrip("/").split("/")) != 2
-        or not parent.endswith("/statements/")
-    ):
-        raise EmailReaderError("invalid_statement_s3_prefix")
-    category = "investments" if investment else "transactions"
-    folder = f"{category}/{month.year:04d}/{_MONTHS[month.month - 1]}"
+    category = "transactions/"
+    if investment:
+        folders = tuple(parent.rstrip("/").split("/")[1:])
+        if folders not in _INVESTMENT_FOLDERS:
+            raise EmailReaderError("invalid_statement_s3_prefix")
+        category = _INVESTMENT_FOLDERS[folders]
+    folder = f"{category}{month.year:04d}/{_MONTHS[month.month - 1]}"
     key = f"{parent}{folder}/{message_key}.json"
     if len(key.encode("utf-8")) > _MAX_S3_KEY_BYTES:
         raise EmailReaderError("invalid_statement_s3_prefix")
