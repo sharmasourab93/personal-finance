@@ -122,18 +122,6 @@ def build_email_discovery(
         settings.get("DYNAMODB_TABLE_NAME", ""),
     )
 
-    def resolve_prefix(label: str) -> str | None:
-        """Look up a route in SSM when labels overlap and a row has none."""
-        from email_reader.core.secrets import (
-            ReferencedStatementSettingsProvider,
-        )
-
-        provider = ReferencedStatementSettingsProvider(
-            _secret_resolver(aws_session, settings)
-        )
-        connection = _statement_connection(connection_id, settings)
-        return provider.get_settings(connection, label).s3_prefix
-
     return EmailDiscovery(
         dynamodb=dynamodb,
         reader=_gmail_reader(
@@ -144,7 +132,6 @@ def build_email_discovery(
         labels_table=settings.get("DYNAMODB_LABELS_TABLE_NAME", ""),
         transactions_table=transactions_table,
         connection_id=connection_id,
-        resolve_prefix=resolve_prefix,
     )
 
 

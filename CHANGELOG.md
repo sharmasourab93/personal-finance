@@ -10,8 +10,9 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### S3 folder of each label
 
-- The Email Reader takes the S3 folder of a label from `s3_path` in the `EmailLabels` table. It uses the statement
-  passwords parameter only while a row has none. PDF passwords stay in SSM.
+- The Email Reader takes the S3 folder of a label from `s3_path` in the `EmailLabels` table, and no longer from SSM.
+  The statement passwords parameter needs only `"label": "password"`. Older entries with a path still work, and their
+  path is ignored.
 - `EmailLabels` has point-in-time recovery.
 
 ### Credit limits

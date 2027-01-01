@@ -33,6 +33,7 @@ _LABEL = "Bank/Example/Statements"
 _BANK_PREFIX = "fixture/statements/bank/Example/"
 _PASSWORD = "fixture-password"
 _SETTINGS = {
+    "DYNAMODB_LABELS_TABLE_NAME": "Labels",
     "DYNAMODB_EMAIL_TRANSACTIONS_TABLE_NAME": "EmailTransactions",
     "EMAIL_TRANSACTIONS_STREAM_ARN": _STREAM_ARN,
     "EMAIL_EXTRACTION_QUEUE_ARN": _QUEUE_ARN,
@@ -91,6 +92,19 @@ def email_message(filename="Bank Statement.pdf"):
     return EmailMessage("email-id", (attachment,))
 
 
+def label_rows(label, path, **fields):
+    """The label table with one row, as DynamoDB returns it."""
+    row = {
+        "connection_id": {"S": "default"},
+        "label_id": {"S": "watched"},
+        "Label_Name": {"S": label},
+        **fields,
+    }
+    if path is not None:
+        row["s3_path"] = {"S": path}
+    return {"Items": [row], "Count": 1, "ScannedCount": 1}
+
+
 def parameter_response(settings):
     return {"Parameter": {"Value": json.dumps(settings)}}
 
@@ -121,8 +135,9 @@ def lambda_handler(aws_clients, monkeypatch):
     }
     aws_clients.dynamodb.update_item.return_value = {}
     aws_clients.ssm.get_parameter.return_value = parameter_response(
-        {_LABEL: [_PASSWORD, _BANK_PREFIX]}
+        {_LABEL: _PASSWORD}
     )
+    aws_clients.dynamodb.scan.return_value = label_rows(_LABEL, _BANK_PREFIX)
     for key, value in _SETTINGS.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr("boto3.Session", Mock(return_value=session))
@@ -254,14 +269,14 @@ def test_transaction_retry_keeps_json_key_and_bytes_across_month_boundary(
     transaction_mail.now.return_value = datetime(
         2027, 1, 1, tzinfo=timezone.utc
     )
-    aws_clients.ssm.get_parameter.return_value = parameter_response(
-        {_LABEL: {"s3_prefix": "different-prefix"}}
+    aws_clients.dynamodb.scan.return_value = label_rows(
+        _LABEL, "different-prefix"
     )
 
     assert lambda_handler(event, None) == {"batchItemFailures": []}
 
     transaction_mail.now.assert_called_once_with(timezone.utc)
-    aws_clients.ssm.get_parameter.assert_called_once()
+    aws_clients.dynamodb.scan.assert_called_once()
     assert aws_clients.s3.put_object.call_count == 2
     assert aws_clients.s3.put_object.call_args.kwargs == first_upload
     assert first_upload["Key"].startswith(
@@ -533,13 +548,17 @@ def test_queue_retries_when_s3_cannot_verify_an_existing_upload(
     assert "private-existing-etag" not in caplog.text
 
 
-def test_structured_statement_settings_route_an_upper_case_pdf(
-    lambda_handler, aws_clients, gmail_reads
+@pytest.mark.parametrize(
+    "entry", [_PASSWORD, [_PASSWORD, "older/path"]], ids=["password", "older"]
+)
+def test_the_label_table_routes_an_upper_case_pdf(
+    lambda_handler, aws_clients, gmail_reads, entry
 ):
     prefix = "custom/Fixture Cards + Co%"
     aws_clients.ssm.get_parameter.return_value = parameter_response(
-        {_LABEL: {"password": _PASSWORD, "s3_prefix": prefix}}
+        {_LABEL: entry}
     )
+    aws_clients.dynamodb.scan.return_value = label_rows(_LABEL, prefix)
     gmail_reads.message.return_value = email_message("Card Statement.PDF")
 
     assert lambda_handler({"Records": [queue_record()]}, None) == {
@@ -556,32 +575,34 @@ def test_structured_statement_settings_route_an_upper_case_pdf(
 
 
 @pytest.mark.parametrize(
-    ("label", "settings", "reason"),
+    ("path", "settings", "reason"),
     [
-        ("Legacy/Password/Only", _PASSWORD, "statement_route_not_configured"),
-        (_LABEL, [_PASSWORD], "invalid_statement_configuration"),
-        (_LABEL, [_PASSWORD, " "], "invalid_statement_configuration"),
+        # A path in SSM no longer counts.
         (
-            _LABEL,
+            None,
+            [_PASSWORD, _BANK_PREFIX],
+            "statement_route_not_configured",
+        ),
+        (_BANK_PREFIX, [_PASSWORD], "invalid_statement_configuration"),
+        (
+            _BANK_PREFIX,
             [_PASSWORD, _BANK_PREFIX, "extra"],
             "invalid_statement_configuration",
         ),
         (
-            _LABEL,
-            {"password": _PASSWORD, "s3_prefix": "statements/../Fixture/"},
+            "statements/../Fixture/",
+            _PASSWORD,
             "invalid_statement_s3_prefix",
         ),
     ],
 )
-def test_invalid_or_legacy_statement_settings_do_not_upload(
-    lambda_handler, aws_clients, gmail_reads, label, settings, reason
+def test_an_invalid_path_or_password_does_not_upload(
+    lambda_handler, aws_clients, gmail_reads, path, settings, reason
 ):
-    aws_clients.dynamodb.get_item.return_value["Item"]["selected_label"] = {
-        "S": label
-    }
     aws_clients.ssm.get_parameter.return_value = parameter_response(
-        {label: settings}
+        {_LABEL: settings}
     )
+    aws_clients.dynamodb.scan.return_value = label_rows(_LABEL, path)
 
     assert lambda_handler({"Records": [queue_record()]}, None) == {
         "batchItemFailures": [{"itemIdentifier": "task-42"}]
@@ -597,7 +618,7 @@ def test_wrong_pdf_password_can_be_redriven_after_correction(
     lambda_handler, aws_clients, gmail_reads
 ):
     aws_clients.ssm.get_parameter.return_value = parameter_response(
-        {_LABEL: {"password": "incorrect-password", "s3_prefix": _BANK_PREFIX}}
+        {_LABEL: "incorrect-password"}
     )
 
     assert lambda_handler({"Records": [queue_record()]}, None) == {
@@ -614,7 +635,7 @@ def test_wrong_pdf_password_can_be_redriven_after_correction(
         "S": "FAILED"
     }
     aws_clients.ssm.get_parameter.return_value = parameter_response(
-        {_LABEL: {"password": _PASSWORD, "s3_prefix": _BANK_PREFIX}}
+        {_LABEL: _PASSWORD}
     )
 
     assert lambda_handler(
@@ -946,20 +967,8 @@ class NotificationPipeline:
         self.row = None
         self.objects = {}
         self.extra_parts = []
-        self.settings = {label: ["", "fixture/route/"]}
-        aws.dynamodb.scan.return_value = {
-            "Items": [
-                {
-                    "connection_id": {"S": "default"},
-                    "label_id": {"S": "watched"},
-                    "Label_Name": {"S": label},
-                    "is_pdf": {"BOOL": False},
-                    "is_email_notif": {"BOOL": True},
-                }
-            ],
-            "Count": 1,
-            "ScannedCount": 1,
-        }
+        self.label = label
+        self.route("fixture/route/")
         aws.dynamodb.put_item.side_effect = self.put_item
         aws.dynamodb.get_item.side_effect = lambda **_: (
             {} if self.row is None else {"Item": self.row}
@@ -967,8 +976,15 @@ class NotificationPipeline:
         aws.dynamodb.update_item.side_effect = self.update_item
         aws.s3.put_object.side_effect = self.put_object
         aws.s3.head_object.side_effect = lambda Bucket, Key: self.objects[Key]
-        aws.ssm.get_parameter.side_effect = lambda **_: parameter_response(
-            self.settings
+        aws.ssm.get_parameter.side_effect = lambda **_: parameter_response({})
+
+    def route(self, path):
+        """Set the path of the watched label."""
+        self.aws.dynamodb.scan.return_value = label_rows(
+            self.label,
+            path,
+            is_pdf={"BOOL": False},
+            is_email_notif={"BOOL": True},
         )
 
     def put_item(self, **request):
@@ -1146,7 +1162,7 @@ def test_notification_retry_keeps_its_reservation_after_a_route_change(
     assert "extraction_status" not in pipeline.row
     reserved = pipeline.row["mail_export"]
 
-    pipeline.settings = {"Bank/ICICI/ICICI-CC": ["", "another/route/"]}
+    pipeline.route("another/route/")
     pipeline.aws.s3.put_object.side_effect = pipeline.put_object
 
     assert pipeline.extract() == {"batchItemFailures": []}
@@ -1197,20 +1213,17 @@ def test_notification_without_a_transaction_writes_no_json(
 
 
 @pytest.mark.parametrize(
-    ("settings", "reason"),
+    ("path", "reason"),
     [
-        ({}, "statement_route_not_configured"),
-        (
-            {"Bank/SBI": {"s3_prefix": "a/../b"}},
-            "invalid_statement_s3_prefix",
-        ),
+        (None, "statement_route_not_configured"),
+        ("a/../b", "invalid_statement_s3_prefix"),
     ],
 )
 def test_notification_without_a_valid_route_is_saved_as_failed(
-    notification_pipeline, settings, reason
+    notification_pipeline, path, reason
 ):
     pipeline = notification_pipeline("Bank/SBI")
-    pipeline.settings = settings
+    pipeline.route(path)
     pipeline.discover()
 
     assert pipeline.extract()["batchItemFailures"]

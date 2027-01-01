@@ -234,14 +234,8 @@ class EmailDiscovery:
         labels_table: str,
         transactions_table: str,
         connection_id: str,
-        resolve_prefix: Callable[[str], str | None] | None = None,
     ) -> None:
-        """Bind a reader and store to one connection and distinct tables.
-
-        ``resolve_prefix`` returns the S3 prefix of a label whose row has no
-        ``s3_path``. It is called only
-        when a message carries several unrelated notification labels.
-        """
+        """Bind a reader and store to one connection and distinct tables."""
         if (
             any(
                 not isinstance(value, str) or not value.strip()
@@ -255,7 +249,6 @@ class EmailDiscovery:
         self._labels_table = labels_table
         self._transactions_table = transactions_table
         self._connection_id = connection_id
-        self._resolve_prefix = resolve_prefix
 
     @staticmethod
     def _check_time(context: object) -> None:
@@ -273,7 +266,7 @@ class EmailDiscovery:
         """Decide whether this label routes a message with several labels.
 
         A child wins over its parent. Unrelated labels must share a template
-        and an S3 prefix, and then the first exact name wins.
+        and an S3 path, and then the first exact name wins.
         """
         present = {
             key: labels[key] for key in message_label_ids if key in labels
@@ -295,20 +288,11 @@ class EmailDiscovery:
             if any(value is not templates[0] for value in templates):
                 raise EmailReaderError("conflicting_notification_labels")
             prefixes = {
-                (label_path(present[key]) or self._prefix(name) or "").rstrip(
-                    "/"
-                )
-                for key, name in leaves.items()
+                (label_path(present[key]) or "").rstrip("/") for key in leaves
             }
             if len(prefixes) != 1 or "" in prefixes:
                 raise EmailReaderError("conflicting_notification_labels")
         return label_id == min(leaves, key=lambda key: (leaves[key], key))
-
-    def _prefix(self, label_name: str) -> str | None:
-        """Read a route from SSM only while the label's row has no path."""
-        if self._resolve_prefix is None:
-            return None
-        return self._resolve_prefix(label_name)
 
     @staticmethod
     def _within_limits[T](request: Callable[[], T], context: object) -> T:

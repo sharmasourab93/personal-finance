@@ -33,15 +33,12 @@ class LabelSettingsProvider:
     def get_settings(
         self, connection: Connection, label: str
     ) -> StatementSettings:
-        """Use the path from SSM only while the label's row has none."""
+        """A label without a path has no route, and its emails fail."""
         settings = self._passwords.get_settings(connection, label)
-        path = self._path(connection, label)
-        return settings if path is None else replace(settings, s3_prefix=path)
+        return replace(settings, s3_prefix=self._path(connection, label))
 
     def _path(self, connection: Connection, label: str) -> str | None:
         """Read the table each time, so that a retry sees a corrected path."""
-        if not self._table_name:
-            return None
         # An email keeps the name of its label, not always the label ID.
         paths = {
             label_path(row)

@@ -19,22 +19,18 @@ def _row(path=_MISSING, *, name="label", connection="connection"):
     return row if path is _MISSING else {**row, "s3_path": path}
 
 
-def _provider(rows, *, ssm=StatementSettings("pass", "old/path"), table="t"):
+def _provider(rows):
     dynamodb = Mock(spec=EmailReaderDynamoDBApi)
     dynamodb.get_items.return_value = rows
     passwords = Mock(spec_set=StatementSettingsProvider)
-    passwords.get_settings.return_value = ssm
+    passwords.get_settings.return_value = StatementSettings("pass")
     return dynamodb, LabelSettingsProvider(
-        dynamodb, table_name=table, passwords=passwords
+        dynamodb, table_name="labels", passwords=passwords
     )
 
 
-@pytest.mark.parametrize(
-    "ssm",
-    [StatementSettings("pass", "old/path"), StatementSettings("pass")],
-)
-def test_the_table_gives_the_path_and_ssm_the_password(ssm):
-    _, provider = _provider([_row("new/path")], ssm=ssm)
+def test_the_table_gives_the_path_and_ssm_the_password():
+    _, provider = _provider([_row("new/path")])
 
     assert provider.get_settings(_CONNECTION, "label") == StatementSettings(
         "pass", "new/path"
@@ -51,11 +47,11 @@ def test_the_table_gives_the_path_and_ssm_the_password(ssm):
         [_row("new/path", connection="other")],
     ],
 )
-def test_a_label_without_a_path_still_uses_ssm(rows):
+def test_a_label_without_a_path_has_no_route(rows):
     _, provider = _provider(rows)
 
     assert provider.get_settings(_CONNECTION, "label") == StatementSettings(
-        "pass", "old/path"
+        "pass"
     )
 
 
@@ -71,7 +67,7 @@ def test_a_label_without_a_path_still_uses_ssm(rows):
         [_row("a/b"), _row()],
     ],
 )
-def test_an_invalid_or_unclear_path_never_falls_back(rows):
+def test_an_invalid_or_unclear_path_is_rejected(rows):
     _, provider = _provider(rows)
 
     with pytest.raises(EmailReaderError) as failure:
@@ -80,7 +76,7 @@ def test_an_invalid_or_unclear_path_never_falls_back(rows):
     assert failure.value.code == "invalid_statement_s3_prefix"
 
 
-def test_a_failed_read_never_falls_back():
+def test_a_failed_read_is_not_a_missing_path():
     dynamodb, provider = _provider([])
     dynamodb.get_items.side_effect = DynamoDBError("dynamodb_request_failed")
 
@@ -96,10 +92,3 @@ def test_a_retry_sees_a_corrected_path():
     settings = provider.get_settings(_CONNECTION, "label")
 
     assert settings.s3_prefix == "right/path"
-
-
-def test_without_a_table_name_only_ssm_is_used():
-    dynamodb, provider = _provider([_row("new/path")], table="")
-
-    assert provider.get_settings(_CONNECTION, "label").s3_prefix == "old/path"
-    dynamodb.get_items.assert_not_called()

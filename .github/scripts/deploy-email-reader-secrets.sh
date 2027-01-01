@@ -76,7 +76,7 @@ publish_secure_string() (
       ;;
     statement-passwords)
       parameter_name="$STATEMENT_PASSWORDS_SSM_PARAMETER_NAME"
-      requirement='STATEMENT_PASSWORDS must map labels to [password, s3_prefix] pairs, named settings objects, or legacy password strings.'
+      requirement='STATEMENT_PASSWORDS must map each label to its PDF password, or to an empty string. Older entries with a path are still accepted.'
       ;;
     aurora-connection)
       parameter_name="${AURORA_CONNECTION_SSM_PARAMETER_NAME:-}"
@@ -98,18 +98,13 @@ publish_secure_string() (
   if [[ "$OPERATION" == create-or-update ]]; then overwrite=true; fi
   if ! jq -n --arg name "$parameter_name" --arg target "$SECRET_TARGET" --argjson overwrite "$overwrite" '
     def valid_statement_entry:
-      (if type == "array" and length == 2 then
-         if .[0] == "" then {s3_prefix: .[1]}
-         else {password: .[0], s3_prefix: .[1]} end
+      # The S3 path is in the EmailLabels table. Older entries still have one.
+      (if type == "array" and length == 2 then .[0]
+       elif type == "object" and length > 0
+         and all(keys_unsorted[]; . == "s3_prefix" or . == "password") then
+         if has("password") then .password else "" end
        else . end)
-      | if type == "string" then true
-      elif type == "object" then
-        all(keys_unsorted[]; . == "s3_prefix" or . == "password")
-        and (.s3_prefix | if type == "string" then test("\\S") else false end)
-        and (if has("password") then
-               (.password | if type == "string" then length > 0 else false end)
-             else true end)
-      else false end;
+      | type == "string";
     def valid_aurora_connection:
       env.AWS_REGION as $region
       | env.AWS_ACCOUNT_ID as $account

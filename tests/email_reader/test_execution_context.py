@@ -282,30 +282,6 @@ def test_discovery_bound_reader_rejects_other_connections_before_secret_lookup(
     mock_gmail.assert_not_called()
 
 
-def test_overlap_route_uses_the_statement_settings(dynamodb, monkeypatch):
-    constructor = Mock()
-    monkeypatch.setattr(execution_context, "EmailDiscovery", constructor)
-    session = Mock(spec=boto3.Session)
-    ssm = session.client.return_value = aws_client("ssm")
-    ssm.get_parameter.return_value = {
-        "Parameter": {"Value": json.dumps({"label": ["", "cards/a"]})}
-    }
-    build_email_discovery(
-        dynamodb=dynamodb,
-        environment={
-            **_SETTINGS,
-            "STATEMENT_PASSWORDS_REFERENCE": "/test/statements",
-        },
-        aws_session=session,
-    )
-    session.client.assert_not_called()
-
-    resolve = constructor.call_args.kwargs["resolve_prefix"]
-
-    assert resolve("label") == "cards/a"
-    assert resolve("missing") is None
-
-
 def test_extraction_takes_the_path_from_the_label_table(dynamodb, monkeypatch):
     constructor = Mock()
     monkeypatch.setattr(execution_context, "EmailExtraction", constructor)

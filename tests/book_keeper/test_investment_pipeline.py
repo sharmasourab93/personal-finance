@@ -28,6 +28,7 @@ from email_reader.core.models import (
     ExtractionRegistration,
 )
 from email_reader.core.secrets import ReferencedStatementSettingsProvider
+from email_reader.dynamodb.label_settings import LabelSettingsProvider
 from email_reader.email_extraction import (
     EmailExtraction,
     PdfAttachmentExporter,
@@ -123,11 +124,23 @@ class Pipeline:
             part.filename
         ]
         secrets = Mock()
-        secrets.resolve.return_value = {_LABEL: [_PASSWORD, _ACTIVE]}
+        secrets.resolve.return_value = {_LABEL: _PASSWORD}
+        labels = Mock()
+        labels.get_items.return_value = [
+            {
+                "connection_id": "default",
+                "Label_Name": _LABEL,
+                "s3_path": _ACTIVE,
+            }
+        ]
         extraction = EmailExtraction(
             repository=repository,
             readers=Mock(resolve=Mock(return_value=reader)),
-            statement_settings=ReferencedStatementSettingsProvider(secrets),
+            statement_settings=LabelSettingsProvider(
+                labels,
+                table_name="labels",
+                passwords=ReferencedStatementSettingsProvider(secrets),
+            ),
             exporter=PdfAttachmentExporter(
                 pdf=PdfProcessor(),
                 storage=Mock(put_pdf=Mock(side_effect=self._put)),
