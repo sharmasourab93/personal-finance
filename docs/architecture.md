@@ -97,7 +97,7 @@ the flow stays the same. A layout without a reader is rejected, never guessed.
 
 | ID | Quality | How the design meets it |
 |---|---|---|
-| N1 | **Correctness:** reject data that looks wrong | Exactly one reader must match, and unclear rows are rejected. Totals are compared where the reader supports it. Amounts are exact decimals. |
+| N1 | **Correctness:** reject data that looks wrong | Exactly one reader must match. One unclear row refuses the whole document, so nothing is saved in part and no row is skipped silently. Totals are compared where the reader supports it. Amounts are exact decimals. |
 | N2 | **Idempotency:** repeated work changes nothing | Conditional writes in DynamoDB, claims and unique indexes in Aurora, and ledger stages that skip what exists |
 | N3 | **Reliability:** a failure does not lose work | Queues, three attempts and dead-letter queues. A ledger run continues where it stopped. |
 | N4 | **Isolation:** one bad document does not block others | One task or message per invocation, and one database transaction per document |
