@@ -49,7 +49,7 @@ flowchart LR
 | **Documents and alerts** | Live on `dev` | Collects statements, investment documents and email alerts, and saves their rows |
 | **Salary, pension and assets** | Live on `dev` | Keeps payslips, NPS, PPF, EPF and everything that is owned |
 | **Ledger** | Live on `dev` | Says what each payment means, and joins alerts to their statements |
-| **[Investment gains](proposals/investment-gains.md)** | Built | Calculates the cost and gain of each sale |
+| **[Investment gains](#3-investment-gains)** | Built | Calculates the cost and gain of each sale |
 | **[Dashboard](#4-dashboard)** | **Next. Its design is pending.** | The one place to review, correct and plan |
 | **[Quality report](#5-quality-report)** | Planned | Shows each month what is missing or does not agree |
 | **[Taxation](#6-taxation)** | Planned | Compares the yearly figures with the official documents |
@@ -95,10 +95,14 @@ See [how the ledger works](lld/ledger.md).
 
 ## 3. Investment gains
 
-**Built.** A command finds which purchase each sale used, and calculates its cost, fees and gain. What follows is the evidence
-of each sale in one view, the comparison with official reports, the yearly close, and gains in the summaries.
+**Built.** A command calculates the cost and gain of each sale. See [how it works](lld/investment-gains.md). What follows:
 
-See [investment gains](proposals/investment-gains.md).
+| Next part | What it gives |
+|---|---|
+| **Evidence** | Each sale says `proven`, `partly proven` or `not known` |
+| **Comparison** | Our gains next to the reports of brokers and registrars. They are compared, and never copied. |
+| **Yearly close** | A person approves a year when every sale is proven and every check passes. Later changes are shown, and do not alter it. |
+| **Gains in the summaries** | A sale is split into its cost, which comes back, and its gain |
 
 ## 4. Dashboard
 

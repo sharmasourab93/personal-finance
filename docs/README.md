@@ -10,7 +10,8 @@ Start with the [project README](../README.md) for a one-page introduction.
 | [Architecture decisions](adr/README.md) | Why the main choices were made, and what they cost | 2 minutes each |
 | [Roadmap](roadmap.md) | What has been built, and what comes next | 2 minutes |
 | [Proposals](proposals.md) | What is live, what comes next, and what is only an idea | 4 minutes |
-| [Ledger in detail](lld/ledger.md) | The low-level design: stages, matching, open records and runs | Optional |
+| [Ledger in detail](lld/ledger.md) | Low-level design: stages, matching, open records and runs | Optional |
+| [Gains in detail](lld/investment-gains.md) | Low-level design: rules, steps and reasons | Optional |
 
 **Short on time?** Read sections 1 to 7 of the architecture, then
 [decision 0007](adr/0007-evidence-and-meaning-apart.md).

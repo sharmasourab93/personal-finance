@@ -38,6 +38,7 @@ and documentation disagree, trust the code and report the mismatch.
 | `personal_finance/data-auto-deploy/` | Migration runner and ordered SQL |
 | `infra/cfn/`, `infra/params/` | CloudFormation templates and their parameters |
 | `.github/scripts/`, `.github/workflows/` | Tests, Lambda builds and deployments |
+| `docs/` | Architecture, data model and [proposals](docs/proposals.md). `docs/lld/` has the low-level designs of the ledger and the gains. |
 | `tests/` | One folder for each area: `book_keeper`, `email_reader`, `ledger`, `data_auto_deploy`, `monitoring` and `privacy` |
 
 `book_keeper/receipt_readers/` is not implemented. `ledger.outside_gains` and `ledger.year_closes` are empty, and

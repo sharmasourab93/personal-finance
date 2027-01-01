@@ -1,8 +1,8 @@
 # Architecture
 
 This is the **high-level design**: what the system does, its modules, how data moves through them, and why. Tables and
-columns are in the [data model](data-model.md). The ledger has a
-[low-level design](lld/ledger.md), and the [proposals](proposals.md) say what comes next.
+columns are in the [data model](data-model.md). The [ledger](lld/ledger.md) and the
+[gains](lld/investment-gains.md) have low-level designs, and the [proposals](proposals.md) say what comes next.
 
 The system collects bank, card and investment documents from Gmail, checks them, stores each one once in PostgreSQL, and
 then works out what every payment means. It is built for one user, light use and low running cost.
@@ -89,7 +89,7 @@ and what the document said stays in `source`. See [decision 0007](adr/0007-evide
 | F7 | Save each document and its rows once. Detect copies, and hold conflicting versions for review. | Live |
 | F8 | Build a ledger that says what each payment means, and counts nothing twice | Live. Its monthly schedule is not on yet. |
 | F9 | Calculate the cost and gain of each sale | Live, as a command that a person starts |
-| F10 | Report income, spending and investments | SQL views. There is no dashboard. |
+| F10 | Report income, spending and investments | SQL views. The [dashboard](proposals.md#4-dashboard) is next. |
 | F11 | Apply database changes in order and only once | Live |
 
 **Live** means that it is in use on `dev`, the only environment, and has automated tests with made-up data.
@@ -301,7 +301,7 @@ flowchart LR
 ```
 
 An old calculation is never changed. A sale without a known cost gets a reason instead of a gain. The
-[gains page](proposals/investment-gains.md) has the rules.
+[low-level design](lld/investment-gains.md) has the rules and the reasons.
 
 ## 8. Where it runs
 

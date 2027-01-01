@@ -78,6 +78,7 @@ requests. There is no local version of the full pipeline.
   [Database migrations](personal_finance/data-auto-deploy/README.md)
 - [Monitoring](docs/monitoring.md)
 - [Architecture decisions](docs/adr/README.md)
+- Low-level design: [ledger](docs/lld/ledger.md) and [gains](docs/lld/investment-gains.md)
 - [Roadmap](docs/roadmap.md) and [proposals](docs/proposals.md)
 - [Contributing guide](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)

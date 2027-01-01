@@ -232,7 +232,7 @@ units were sold: always the ones that were bought first in that account.
 - 80 units of January are left. They cost 960 and wait for the next sale.
 
 It does the same for funds, shares, bonds and US shares, and includes the fees. For what CDSL holds, it also compares the
-units and the cost that are left. Each gain keeps its proof: the order, contract note or bank row behind it. It does not calculate tax.
+units and the cost that are left. Each gain keeps its proof: the order, contract note or bank row behind it. [Tax](proposals.md#6-taxation) is a later step.
 
 ```mermaid
 erDiagram
@@ -255,20 +255,7 @@ erDiagram
 | `outside_gains` | Totals of official reports, to compare with | Empty |
 | `year_closes` | The years that a person approved | Empty |
 
-The units that were bought first in an account are sold first. An empty cost means unknown, not zero. A person starts the
-calculation after a ledger run, from `personal_finance/`, with AWS credentials and `AURORA_CONNECTION`:
-
-```shell
-python -m ledger.calculate_gains         # shows the result and saves nothing
-python -m ledger.calculate_gains --save
-```
-
-- It saves a new calculation only when the result changed, and never changes an old one.
-- It needs the accounts in `holding_accounts`. Their names are the same as in `investment_transactions`. Their identifiers
-  are the numbers that CDSL prints, `broker:zerodha` for the account of the broker, and `us` for the US account.
-- The screen shows private totals, so never run it where the output is kept.
-
-The [gains page](proposals/investment-gains.md) explains the rules and each reason.
+An empty cost means unknown, not zero. The [low-level design](lld/investment-gains.md) has the rules, the reasons and how to run it.
 
 ## 5. Analytics: views for reading
 
@@ -285,7 +272,7 @@ A view stays in `ledger` when the ledger needs it to match, check or decide. A v
 | `v_investment_transactions` | Every purchase, sale and other change of an asset |
 | `v_card_spends` | The monthly spending on each card. It reads only `source`. |
 
-**Gains are not in these views yet.** A sale still counts whole as redeemed.
+**Gains are not in these views yet.** A sale still counts whole as redeemed, until [gains are added](proposals.md#3-investment-gains).
 
 ## 6. Source checks
 

@@ -17,7 +17,7 @@ what would change it.
 Dates are when the change was merged. All records were written afterwards: 0001 to
 0005 in December 2026, with reasons from the maintainer, and 0006 to 0008 in
 January 2027, with reasons from the [ledger](../lld/ledger.md) and
-[gains](../proposals/investment-gains.md) designs. The alternatives were reviewed
+[gains](../lld/investment-gains.md) designs. The alternatives were reviewed
 when writing, unless a record says otherwise.
 
 ## Adding a record

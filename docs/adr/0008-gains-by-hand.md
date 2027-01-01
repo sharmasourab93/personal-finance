@@ -40,4 +40,4 @@ Gains become part of the monthly summaries, or the tax file is built.
 
 - [Command](../../personal_finance/ledger/calculate_gains.py), [calculation](../../personal_finance/ledger/gains) and
   [tests](../../tests/ledger/test_gains.py)
-- [Investment gains](../proposals/investment-gains.md)
+- [Investment gains](../lld/investment-gains.md)

@@ -35,7 +35,8 @@ by merged pull request, newest first. Dates are merge dates.
 
 - [One page](docs/proposals.md) says what is live, what comes next and what is only an idea. The dashboard is the next
   phase, and its design is pending. The pages of finished phases were removed.
-- The [low-level design of the ledger](docs/lld/ledger.md) keeps what is needed to run it.
+- The low-level designs of the [ledger](docs/lld/ledger.md) and the [gains](docs/lld/investment-gains.md) keep what is needed to
+  run them.
 
 ### Official fund prices
 
@@ -44,7 +45,7 @@ by merged pull request, newest first. Dates are merge dates.
 
 ### Design for investment gains
 
-- A [proposal](docs/proposals/investment-gains.md) describes how the cost, gain and fees of each sale will be calculated
+- A [design](docs/lld/investment-gains.md) describes how the cost, gain and fees of each sale will be calculated
   and proven, and how a financial year is closed. Its base is the purchases and sales that are kept by hand.
 
 ### Folders for Vested and Zerodha emails
