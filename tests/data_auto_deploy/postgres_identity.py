@@ -2560,6 +2560,78 @@ class IdentityTests(unittest.TestCase):
             with self.subTest(values), self.assertRaises(CheckViolation):
                 self.admin.execute(add, values)
 
+    def test_investment_transactions(self):
+        """Refuse amounts that do not fit, and return only what is sold."""
+        from psycopg.errors import CheckViolation, UniqueViolation
+
+        add = """INSERT INTO source.investment_transactions
+            (source_reference, kind, transaction_date, isin, name, units,
+             price, amount, stamp_duty, securities_tax, proof)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'made up')"""
+        sold, held, parent, child = (f"INF00000000{n}" for n in range(1, 5))
+        for values in (
+            ("1", "opening", "2025-03-31", sold, "Old", 50, None, 400, None),
+            ("2", "buy", "2025-04-01", sold, "Old", 50, 11.999, 600, 0.05),
+            ("3", "sell", "2025-09-01", sold, "New", 100, 12, 1199.99, None),
+            ("4", "buy", "2025-04-01", held, "Held", 10, 10, 100, None),
+            ("5", "sell", "2025-05-01", held, "Held", 4, 12, 48, None),
+            ("6", "buy", "2025-04-01", parent, "Parent", 10, 100, 1000, None),
+            ("7", "sell", "2025-06-01", parent, "Parent", 10, 77, 770, None),
+            ("8", "sell", "2025-06-01", child, "Child", 10, 24, 240, None),
+        ):
+            tax = 0.01 if values[0] == "3" else None
+            self.admin.execute(add, (*values, tax))
+        for symbol, isin, kind, units, cost in (
+            # An opening repeats purchases of the new table, so it is left out.
+            ("RETURNP", parent, "opening", 10, 1000),
+            ("RETURNP", parent, "demerger", 0, -300),
+            ("RETURNC", child, "demerger", 10, 300),
+        ):
+            self.admin.execute(
+                """INSERT INTO source.holding_changes
+                   (event, kind, change_date, symbol, isin, units, cost)
+                   VALUES (%s, %s, '2025-05-01', %s, %s, %s, %s)""",
+                (f"returns {kind}", kind, symbol, isin, units, cost),
+            )
+        self.assertEqual(
+            self.admin.execute(
+                """SELECT isin, name, units_held, status, gain,
+                          return_percent
+                   FROM source.v_investment_returns ORDER BY isin"""
+            ).fetchall(),
+            [
+                (
+                    sold,
+                    "New",
+                    0,
+                    "sold",
+                    Decimal("199.99"),
+                    Decimal("19.9990"),
+                ),
+                (held, "Held", 6, "held", None, None),
+                (parent, "Parent", 0, "sold", 70, 10),
+                (child, "Child", 0, "sold", -60, -20),
+            ],
+        )
+        day = "2025-04-01"
+        for error, values in (
+            # The amount, the units or the price is wrong.
+            (CheckViolation, ("9", "buy", day, sold, "x", 10, 10, 95, None)),
+            # A fee makes a purchase dearer, not cheaper.
+            (CheckViolation, ("9", "buy", day, sold, "x", 10, 10, 99, 1)),
+            (
+                CheckViolation,
+                ("9", "sell", day, sold, "x", 10, None, 100, None),
+            ),
+            (
+                CheckViolation,
+                ("9", "opening", day, sold, "x", 10, 10, 100, None),
+            ),
+            (UniqueViolation, ("1", "buy", day, sold, "x", 10, 10, 100, None)),
+        ):
+            with self.subTest(values), self.assertRaises(error):
+                self.admin.execute(add, (*values, None))
+
     def test_us_transactions(self):
         """Save emails, add typed rows, and check the views and review."""
         from psycopg.errors import (
