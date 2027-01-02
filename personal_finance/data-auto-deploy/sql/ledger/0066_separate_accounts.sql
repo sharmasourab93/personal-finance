@@ -52,21 +52,25 @@ WITH printed AS (
 )
 SELECT n.institution_code, n.account_reference, n.last_digits, n.last_seen,
        coalesce(l.account_id, o.account_id) AS account_id,
-       l.account_id IS NOT NULL AS is_listed
+       l.account_id IS NOT NULL AS is_listed,
+       l.accounts > 1 AS fits_several
 FROM numbers AS n
 LEFT JOIN only_account AS o USING (institution_code)
-LEFT JOIN LATERAL (
+CROSS JOIN LATERAL (
     -- Some alerts print fewer than four digits. They count when they fit only
     -- one account.
-    SELECT min(a.account_id) AS account_id
+    SELECT count(DISTINCT a.account_id) AS accounts,
+           CASE WHEN count(DISTINCT a.account_id) = 1
+                THEN min(a.account_id) END AS account_id
     FROM ledger.account_numbers AS a
     WHERE a.institution_code = n.institution_code
       AND length(n.last_digits) >= 2
       AND right(a.last_digits, length(n.last_digits)) = n.last_digits
-    HAVING count(DISTINCT a.account_id) = 1
-) AS l ON true;
+) AS l;
 
--- The days that each bank or card statement covers, and its account.
+-- The days that each bank or card statement covers, and its account. A statement
+-- without rows names no account. When its bank has several, it is left out, so
+-- that it never hides the alerts of another account.
 CREATE VIEW ledger.v_statement_periods AS
 WITH rows AS (
     SELECT s.statement_uuid,
@@ -94,7 +98,11 @@ SELECT b.statement_uuid, b.institution_code, b.statement_type,
 FROM source.bookkeeper_tracker AS b
 LEFT JOIN rows AS r USING (statement_uuid)
 WHERE b.status = 'COMPLETED'
-  AND b.statement_type IN ('bank_account', 'credit_card');
+  AND b.statement_type IN ('bank_account', 'credit_card')
+  AND (r.statement_uuid IS NOT NULL OR (
+      SELECT count(*) FROM ledger.accounts AS a
+      WHERE a.institution_code = b.institution_code
+  ) <= 1);
 
 -- The same as in 0060, and a statement covers only the alerts of its own
 -- account. When either account is unknown, it still covers them.
@@ -240,16 +248,20 @@ WITH used_accounts AS (
     SELECT institution_code, count(*) AS accounts FROM ledger.accounts
     WHERE institution_code IS NOT NULL GROUP BY institution_code
 ), numbers AS (
-    SELECT institution_code, last_digits, bool_and(is_listed) AS is_listed
+    SELECT institution_code, last_digits, bool_and(is_listed) AS is_listed,
+           bool_or(fits_several) AS fits_several
     FROM ledger.v_account_references
     WHERE last_seen >= DATE '2025-04-01'
     GROUP BY institution_code, last_digits
 ), printed_numbers AS (
     SELECT n.institution_code, count(n.last_digits) AS printed,
-           count(n.last_digits) FILTER (WHERE NOT n.is_listed) AS not_listed
+           count(n.last_digits) FILTER (
+               WHERE NOT n.is_listed AND NOT n.fits_several
+           ) AS not_listed,
+           count(n.last_digits) FILTER (WHERE n.fits_several) AS unclear
     FROM numbers AS n
     -- An alert can print fewer digits of a number that is here already.
-    WHERE NOT EXISTS (
+    WHERE n.fits_several OR NOT EXISTS (
         SELECT 1 FROM numbers AS l
         WHERE l.institution_code = n.institution_code
           AND length(l.last_digits) > length(n.last_digits)
@@ -321,10 +333,12 @@ SELECT 'account number', p.institution_code,
        CASE WHEN p.printed = 0 THEN 'NOT CHECKED'
             WHEN p.not_listed > 0 AND (p.printed > 1 OR o.accounts > 1)
                 THEN 'LOOK'
+            WHEN p.unclear > 0 THEN 'LOOK'
             ELSE 'OK' END,
        CASE WHEN p.printed = 0 THEN 'no number is printed'
             WHEN p.not_listed > 0 AND (p.printed > 1 OR o.accounts > 1)
                 THEN 'list every number in ledger.account_numbers'
+            WHEN p.unclear > 0 THEN 'a short number fits several accounts'
             ELSE 'the numbers that are printed' END,
        NULL::date, NULL::numeric
 FROM printed_numbers AS p

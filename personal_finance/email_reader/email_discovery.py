@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
@@ -97,6 +97,7 @@ class _Scan:
     registered: int = 0
     skipped: int = 0
     latest: int | None = None
+    unreadable: list[EmailReaderError] = field(default_factory=list)
 
     def saw(self, timestamp: int) -> None:
         self.latest = max(self.latest or 0, timestamp)
@@ -621,7 +622,6 @@ class EmailDiscovery:
         """Register each new message of a label from first_ms until end_ms."""
         label_id, label_name = row["label_id"], row["Label_Name"]
         filters = {"attachments_only": True} if has_attachment else {}
-        unreadable: list[EmailReaderError] = []
         scan.stage = "list_messages"
         for reference in self._reader.iter_messages(
             self._connection_id,
@@ -658,7 +658,7 @@ class EmailDiscovery:
                     label_index=label_index,
                     message_id=reference["id"],
                 )
-                unreadable.append(error)
+                scan.unreadable.append(error)
                 record = None
             if (
                 record is None
@@ -686,9 +686,9 @@ class EmailDiscovery:
             sleep(max(0.0, pause))
             scan.stage = "list_messages"
 
-        if unreadable:
+        if scan.unreadable:
             scan.stage = "finish_label"
-            raise unreadable[0]
+            raise scan.unreadable[0]
 
     def _look_back(
         self,
@@ -704,6 +704,7 @@ class EmailDiscovery:
 
         Add them to the result, and return False when the time is used up. The
         checkpoint does not change, so the next scan looks at these days again.
+        An email that could not be read still fails the label.
         """
         prefix = "pdf_" if has_attachment else ""
         processed = row.get("PdfProcessed" if prefix else "Processed", False)
@@ -734,6 +735,8 @@ class EmailDiscovery:
             )
         except EmailReaderError as error:
             if error.code in (*_LIMIT_CODES, "insufficient_execution_time"):
+                if scan.unreadable:
+                    raise scan.unreadable[0] from None
                 return False
             _log_discovery_failure(scan.stage, error, label_index=label_index)
             raise

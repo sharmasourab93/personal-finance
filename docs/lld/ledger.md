@@ -87,6 +87,7 @@ the same account. From then on:
 - A statement covers only the alerts of its own account, so the others stay in the totals.
 - A number that is not listed, or fits two accounts, stays unknown. Its rows are treated as before, and the check
   `account number` shows it.
+- A statement without rows names no account. It covers no alerts, and its balance is not compared.
 
 Fixed deposits are still matched for the whole bank.
 

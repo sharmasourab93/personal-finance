@@ -425,6 +425,36 @@ def test_an_unreadable_late_email_fails_only_its_label(
     assert store.update_fields.call_count == 2
 
 
+@pytest.mark.parametrize(
+    "stopped_by", ["insufficient_execution_time", "gmail_rate_limited"]
+)
+def test_an_unreadable_late_email_is_reported_when_the_look_back_stops(
+    discovery, store, reader, stopped_by
+):
+    saved = _two_labels(store, reader, late=3)
+    metadata = reader.get_message_metadata.side_effect
+
+    def broken(connection_id, message_id):
+        if message_id.endswith("-1"):
+            raise GmailReaderError("invalid_gmail_response")
+        if message_id.endswith("-2"):
+            raise GmailReaderError(stopped_by)
+        return metadata(connection_id, message_id)
+
+    reader.get_message_metadata.side_effect = broken
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run(_NOTIFICATIONS)
+    assert {
+        (row["label_id"], row["code"]) for row in raised.value.failures
+    } == {
+        ("bank", "invalid_gmail_response"),
+        ("cards", "invalid_gmail_response"),
+    }
+    # Everything that could be read is saved, and so are the checkpoints.
+    assert sorted(saved()) == ["bank-0", "bank-new", "cards-0", "cards-new"]
+    assert store.update_fields.call_count == 2
+
+
 def test_pdf_scan_cannot_skip_older_transactions_on_the_same_label(
     discovery, store, reader
 ):

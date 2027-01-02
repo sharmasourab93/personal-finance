@@ -1142,6 +1142,44 @@ class LedgerJobTests(unittest.TestCase):
             "card_a, unknown account", self.checks("account balance")
         )
 
+    def test_a_short_number_that_fits_two_cards_is_shown(self):
+        """Every number is listed, and still the alert names no card."""
+        card = {"kind": "credit_card"}
+        self.account("First", "card", "card_a", "1111")
+        self.account("Second", "card", "card_a", "2111")
+        self.row("card_a", 70, "SHOP", number="1111", **card)
+        self.row("card_a", 60, "BOOKS", number="2111", **card)
+        self.run_job()
+        self.assertEqual(self.checks("account number"), {"card_a": "OK"})
+        self.alert("card_a", 90, "CAFE", number="XX111", **card)
+        self.run_job()
+        self.assertEqual(
+            self.one("""SELECT result, finding FROM ledger.v_checks
+                WHERE check_name = 'account number'"""),
+            ("LOOK", "a short number fits several accounts"),
+        )
+
+    def test_an_empty_statement_hides_no_alert_of_another_card(self):
+        card = {"kind": "credit_card"}
+        self.account("First", "card", "card_a", "1111")
+        alert = self.alert("card_a", 90, "CAFE", number="1111", **card)
+        empty = self.document("card_a", "credit_card")
+        self.admin.execute(
+            """UPDATE source.bookkeeper_tracker
+               SET statement_period_start = %s, statement_period_end = %s
+               WHERE statement_uuid = %s""",
+            (DAY, DAY, empty),
+        )
+        self.run_job()
+        # It can only be the statement of this card.
+        self.assertEqual(self.view(notification_id=alert)[-1], "review")
+        spent = "SELECT sum(spent_in_alerts) FROM analytics.v_card_spends"
+        self.assertEqual(self.one(spent), (None,))
+
+        self.account("Second", "card", "card_a", "2222")
+        self.assertEqual(self.view(notification_id=alert)[-1], "unmatched")
+        self.assertEqual(self.one(spent), (90,))
+
     def test_a_transfer_between_two_accounts_of_one_bank(self):
         self.account("First", "bank", "bank_a", "1111", opening=5000)
         self.account("Second", "bank", "bank_a", "2222")
