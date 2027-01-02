@@ -460,6 +460,7 @@ Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub 
 5. Monitoring
 
 [One workflow](../.github/workflows/deploy-lambda.yml) deploys the Lambdas: one of them, or all.
+[Another](../.github/workflows/delete-cloudformation-stack.yml) deletes a stack, but never one that holds data.
 
 A person starts each of these workflows. **Only SQL deploys by itself:** merging a changed migration into `dev` applies it. The
 [migration runner](../personal_finance/data-auto-deploy/deploy.py) records checksums, takes a lock, stops at the first

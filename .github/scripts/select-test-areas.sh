@@ -53,7 +53,8 @@ while IFS= read -r file; do
     .github/scripts/build-lambda.sh)
       areas+=(book_keeper email_reader ledger nat_switch deployment) ;;
     tests/deployment/* | .github/scripts/package-lambda.sh | \
-      .github/workflows/deploy-lambda.yml)
+      .github/workflows/deploy-lambda.yml | \
+      .github/workflows/delete-cloudformation-stack.yml)
       areas+=(deployment) ;;
     tests/privacy/* | .githooks/* | .gitignore | \
       .github/scripts/check-sensitive-data.py | \
