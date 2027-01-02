@@ -7,6 +7,7 @@ import json
 import logging
 from dataclasses import replace
 from datetime import datetime, timezone
+from email.utils import getaddresses
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
         Connection,
         Destination,
         EmailAttachment,
+        EmailContent,
         EmailMessage,
         ExtractionRegistration,
         MailExport,
@@ -95,6 +97,7 @@ _TERMINAL_DOCUMENT_ERRORS = frozenset(
         "unsupported_notification_issuer",
         "unsupported_notification_label",
         "unsupported_notification_subject",
+        "unverified_notification_sender",
     }
 )
 _MIN_REMAINING_TIME_MS = 10_000
@@ -119,6 +122,23 @@ def _log_extraction_failure(stage: str, error: Exception) -> None:
         reason,
         extra={"event": "stage_failed", "stage": stage, "reason": reason},
     )
+
+
+def _check_verified_sender(content: EmailContent) -> None:
+    """Refuse an email when Gmail did not confirm the domain of its sender."""
+    addresses = getaddresses([content.sender])
+    domain = addresses[0][1].rpartition("@")[2].lower()
+    if (
+        len(addresses) != 1
+        or not domain
+        or not any(
+            domain == verified
+            or domain.endswith("." + verified)
+            or verified.endswith("." + domain)
+            for verified in content.verified_domains
+        )
+    ):
+        raise EmailReaderError("unverified_notification_sender")
 
 
 class EmailExtraction:
@@ -436,6 +456,7 @@ class EmailExtraction:
                 if registration.password_alias in VESTED_LABELS
                 else export_table(message.content)
             )
+            _check_verified_sender(message.content)
             document["received_at"] = received.isoformat()
             settings = self._settings_for(registration)
             proposed = self._mail_exporter.prepare(
@@ -559,6 +580,7 @@ class MailTextExporter:
             subject=content.subject,
             body=document["body"],
         )
+        _check_verified_sender(content)
         document["body"] = extract_notification(
             label=label, body=document["body"]
         )

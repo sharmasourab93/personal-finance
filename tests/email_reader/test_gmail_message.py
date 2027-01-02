@@ -730,6 +730,76 @@ def _encoded_body(kind, text):
     return {"mimeType": kind, "body": {"data": data}}
 
 
+_GOOGLE = "mx.google.com;\r\n       "
+
+
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        (
+            [
+                _GOOGLE + "dkim=pass header.i=@mail.example.com header.s=s1"
+                " header.b=AbCd;\r\n spf=pass (google.com: domain of"
+                " a@other.example designates 192.0.2.1 as permitted sender)"
+                " smtp.mailfrom=a@other.example;\r\n"
+                " dmarc=pass (p=REJECT sp=REJECT dis=NONE)"
+                " header.from=example.com"
+            ],
+            ("mail.example.com", "example.com"),
+        ),
+        ([_GOOGLE + "dkim=pass header.d=Example.com"], ("example.com",)),
+        ([], ()),
+        ([_GOOGLE + "dmarc=fail header.from=example.com"], ()),
+        ([_GOOGLE + "dkim=neutral header.i=@example.com"], ()),
+        ([_GOOGLE + "spf=pass smtp.mailfrom=a@example.com"], ()),
+        # Another server can claim anything.
+        (["mx.example.net; dmarc=pass header.from=example.com"], ()),
+        # The sender wrote the second one. Gmail wrote the first.
+        (
+            [
+                _GOOGLE + "dmarc=fail header.from=example.com",
+                _GOOGLE + "dmarc=pass header.from=example.com",
+            ],
+            (),
+        ),
+        # The sender also chooses the words in quotes and comments.
+        (
+            [
+                _GOOGLE + 'spf=pass smtp.mailfrom="; dmarc=pass'
+                ' header.from=example.com"@evil.example'
+            ],
+            (),
+        ),
+        (
+            [
+                _GOOGLE
+                + "spf=fail (a (b); dmarc=pass header.from=example.com)"
+                " smtp.mailfrom=evil.example"
+            ],
+            (),
+        ),
+    ],
+)
+def test_only_the_result_of_gmail_verifies_a_domain(gmail, results, expected):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            **_encoded_body("text/plain", "Body"),
+            "headers": [
+                {"name": "Delivered-To", "value": "account@example.net"},
+                *(
+                    {"name": "Authentication-Results", "value": value}
+                    for value in results
+                ),
+                {"name": "From", "value": "alerts@example.com"},
+            ],
+        }
+    )
+    content = reader.read_message("account", "wanted").content
+    assert content.verified_domains == expected
+
+
 @pytest.mark.parametrize("html", ["", "<p>Structured</p>"])
 def test_notification_prefers_html_but_keeps_plain_fallback(gmail, html):
     reader, users = gmail

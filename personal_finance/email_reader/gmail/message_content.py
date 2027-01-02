@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from email.message import Message
 from html.parser import HTMLParser
@@ -12,6 +13,13 @@ from email_reader.core.models import EmailBodyPart, EmailContent
 from email_reader.gmail.response import _headers_by_name, _received_times
 
 BODY_TYPES = {"text/plain", "text/html"}
+# For example: dkim=pass header.i=@example.com header.s=s1 header.b=AbCd
+_PASSED = re.compile(
+    r"(?:dmarc=pass\s.*?\bheader\.from="
+    r"|dkim=pass\s.*?\bheader\.(?:i=\S*@|d=))"
+    r"([a-z0-9.-]+)(?:\s.*)?",
+    re.DOTALL,
+)
 
 
 def part_headers(part: Mapping[str, Any]) -> dict[str, str]:
@@ -75,6 +83,36 @@ def message_content(
         subject=headers.get("subject", ""),
         received_at=received_at,
         parts=parts,
+        verified_domains=_verified_domains(payload.get("headers", [])),
+    )
+
+
+def _verified_domains(headers: list[dict[str, str]]) -> tuple[str, ...]:
+    """Return the domains that Gmail itself checked with DMARC or DKIM.
+
+    Gmail adds its result above every header that came with the email. So only
+    the first one counts, because a sender can write the others.
+    """
+    found = next(
+        (
+            header["value"]
+            for header in headers
+            if header["name"].lower() == "authentication-results"
+        ),
+        "",
+    )
+    # Quoted text and comments can hold words that the sender chose.
+    found = re.sub(r'"(?:[^"\\]|\\.)*"', "", found)
+    comments = 1
+    while comments:
+        found, comments = re.subn(r"\([^()]*\)", " ", found)
+    server, *results = (part.strip().lower() for part in found.split(";"))
+    if server != "mx.google.com":
+        return ()
+    return tuple(
+        match[1]
+        for result in results
+        if (match := _PASSED.fullmatch(result)) is not None
     )
 
 

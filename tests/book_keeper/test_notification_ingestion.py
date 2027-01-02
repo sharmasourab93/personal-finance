@@ -167,6 +167,7 @@ def test_reads_what_email_reader_writes_for_every_label(label):
         sample.subject,
         "",
         (EmailBodyPart(sample.mime_type, sample.content),),
+        verified_domains=(sample.sender.rpartition("@")[2].rstrip(">"),),
     )
     stored = {}
     storage = Mock()

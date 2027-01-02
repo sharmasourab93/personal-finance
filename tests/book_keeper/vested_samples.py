@@ -35,7 +35,12 @@ def _list(**fields):
 
 def content(subject, html, sender=SENDER):
     return EmailContent(
-        sender, "", subject, "", (EmailBodyPart("text/html", html),)
+        sender,
+        "",
+        subject,
+        "",
+        (EmailBodyPart("text/html", html),),
+        verified_domains=(sender.rpartition("@")[2].rstrip(">"),),
     )
 
 

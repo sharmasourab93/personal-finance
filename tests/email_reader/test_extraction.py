@@ -698,7 +698,18 @@ def test_coin_reservation_and_masked_logging(
         "Coin by Zerodha - Allotment report - 01-01-2026",
         "",
         (EmailBodyPart("text/html", html),),
+        verified_domains=("zerodha.net",),
     )
+    # The same email, but Gmail did not confirm who sent it.
+    for verified in ((), ("example.com",), ("notzerodha.net",)):
+        ports.reader.read_message.return_value = EmailMessage(
+            _IDENTITY["message_id"],
+            (),
+            replace(content, verified_domains=verified),
+        )
+        result = extraction.run(**_IDENTITY)
+        assert result.error_code == "unverified_notification_sender"
+        ports.storage.put_metadata.assert_not_called()
     ports.reader.read_message.return_value = EmailMessage(
         _IDENTITY["message_id"], (), content
     )

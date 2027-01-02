@@ -200,6 +200,8 @@ class EmailContent:
     subject: str = field(repr=False)
     received_at: str = field(repr=False)
     parts: tuple[EmailBodyPart, ...] = field(repr=False)
+    # The domains that the mail provider checked. Anyone can type a sender.
+    verified_domains: tuple[str, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
