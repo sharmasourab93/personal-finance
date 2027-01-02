@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Personal Finance event bus, the rules for email discovery and the ledger job, and their schedules.
+Description: Personal Finance event bus, the rules for email discovery and the ledger job, their schedules, and the monthly database snapshot.
 
 Parameters:
   ProjectName:
@@ -103,6 +103,113 @@ Resources:
               - Effect: Allow
                 Action: events:PutEvents
                 Resource: !GetAtt EventBus.Arn
+
+  SnapshotRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !GetAtt ScheduleGroup.Arn
+      Policies:
+        - PolicyName: ReplaceMonthlySnapshots
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: rds:CreateDBClusterSnapshot
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${ProjectName}-${EnvironmentName}-book-keeper"
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster-snapshot:${ProjectName}-${EnvironmentName}-monthly-odd"
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster-snapshot:${ProjectName}-${EnvironmentName}-monthly-even"
+              # The cluster copies its tags to each snapshot.
+              - Effect: Allow
+                Action: [rds:AddTagsToResource, rds:DeleteDBClusterSnapshot]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster-snapshot:${ProjectName}-${EnvironmentName}-monthly-odd"
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster-snapshot:${ProjectName}-${EnvironmentName}-monthly-even"
+
+  # A snapshot cannot be updated, so each month replaces the one of two months
+  # ago. The snapshot of the month before stays in case the new one fails.
+  # Take both by hand once, or the first delete finds nothing and raises the
+  # alarm. The ledger run of 02:45 ends before 03:30.
+  DeleteOddMonthSnapshot:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: SNAPSHOT_ODD_MONTH_DELETE
+      GroupName: !Ref ScheduleGroup
+      ScheduleExpression: cron(10 3 25 1,3,5,7,9,11 ? *)
+      ScheduleExpressionTimezone: Asia/Kolkata
+      State: ENABLED
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:rds:deleteDBClusterSnapshot"
+        RoleArn: !GetAtt SnapshotRole.Arn
+        # A late delete would remove the new snapshot.
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 600
+        Input: !Sub '{"DbClusterSnapshotIdentifier": "${ProjectName}-${EnvironmentName}-monthly-odd"}'
+
+  CreateOddMonthSnapshot:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: SNAPSHOT_ODD_MONTH_CREATE
+      GroupName: !Ref ScheduleGroup
+      ScheduleExpression: cron(30 3 25 1,3,5,7,9,11 ? *)
+      ScheduleExpressionTimezone: Asia/Kolkata
+      State: ENABLED
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:rds:createDBClusterSnapshot"
+        RoleArn: !GetAtt SnapshotRole.Arn
+        Input: !Sub >-
+          {"DbClusterIdentifier": "${ProjectName}-${EnvironmentName}-book-keeper",
+          "DbClusterSnapshotIdentifier": "${ProjectName}-${EnvironmentName}-monthly-odd"}
+
+  DeleteEvenMonthSnapshot:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: SNAPSHOT_EVEN_MONTH_DELETE
+      GroupName: !Ref ScheduleGroup
+      ScheduleExpression: cron(10 3 25 2,4,6,8,10,12 ? *)
+      ScheduleExpressionTimezone: Asia/Kolkata
+      State: ENABLED
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:rds:deleteDBClusterSnapshot"
+        RoleArn: !GetAtt SnapshotRole.Arn
+        # A late delete would remove the new snapshot.
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 600
+        Input: !Sub '{"DbClusterSnapshotIdentifier": "${ProjectName}-${EnvironmentName}-monthly-even"}'
+
+  CreateEvenMonthSnapshot:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: SNAPSHOT_EVEN_MONTH_CREATE
+      GroupName: !Ref ScheduleGroup
+      ScheduleExpression: cron(30 3 25 2,4,6,8,10,12 ? *)
+      ScheduleExpressionTimezone: Asia/Kolkata
+      State: ENABLED
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:rds:createDBClusterSnapshot"
+        RoleArn: !GetAtt SnapshotRole.Arn
+        Input: !Sub >-
+          {"DbClusterIdentifier": "${ProjectName}-${EnvironmentName}-book-keeper",
+          "DbClusterSnapshotIdentifier": "${ProjectName}-${EnvironmentName}-monthly-even"}
 
   # render-discovery-schedules.py replaces the next line with one schedule for
   # each event in infra/params/email-discovery-schedules.json.

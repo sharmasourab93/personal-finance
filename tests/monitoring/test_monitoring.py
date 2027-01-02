@@ -161,6 +161,50 @@ def test_the_alarms_watch_the_deployed_queues():
     assert len(watched) == 5
 
 
+def _snapshot_schedule(action, kind):
+    text = _template("eventbridge.yml")
+    block = text.split(f"  {action}{kind}MonthSnapshot:\n")[1].split("\n\n")[0]
+    assert "GroupName: !Ref ScheduleGroup\n" in block
+    assert "ScheduleExpressionTimezone: Asia/Kolkata\n" in block
+    assert f":aws-sdk:rds:{action.lower()}DBClusterSnapshot" in block
+    cron = re.search(r"cron\((\d+) (\d+) 25 ([\d,]+) \? \*\)", block)
+    minute = int(cron[2]) * 60 + int(cron[1])
+    months = [int(month) for month in cron[3].split(",")]
+    return (
+        block,
+        minute,
+        months,
+        json.loads(re.search(r"\{\".+\}", block, re.S)[0]),
+    )
+
+
+def test_each_month_replaces_the_snapshot_of_two_months_ago():
+    role = _template("eventbridge.yml").split("  SnapshotRole:\n")[1]
+    role = role.split("\n\n")[0]
+    names = {}
+    for kind, first in (("Odd", 1), ("Even", 2)):
+        block, deleted_at, months, old = _snapshot_schedule("Delete", kind)
+        _, created_at, same_months, new = _snapshot_schedule("Create", kind)
+        assert months == same_months == list(range(first, 13, 2))
+        name = new["DbClusterSnapshotIdentifier"]
+        assert old == {"DbClusterSnapshotIdentifier": name}
+        # A delete that is tried again must end before the new snapshot.
+        retry = int(re.search(r"MaximumEventAgeInSeconds: (\d+)", block)[1])
+        assert deleted_at + retry / 60 < created_at
+        # The ledger starts at 02:45 and can run for 15 minutes.
+        assert created_at > 2 * 60 + 45 + 15
+        cluster = new["DbClusterIdentifier"]
+        assert f'DBClusterIdentifier: !Sub "{cluster}"\n' in _template(
+            "book-keeper-aurora.yml"
+        )
+        assert f':cluster:{cluster}"\n' in role
+        assert role.count(f':cluster-snapshot:{name}"') == 2
+        names[kind] = name
+    # So the snapshot of the month before always stays.
+    assert names["Odd"] != names["Even"]
+    assert "*" not in role
+
+
 def test_the_alarm_watches_the_schedule_group():
     (text,) = _alarms("AWS/Scheduler")
     assert f'Name: !Sub "{_dimension(text).split("}")[0]}' in _template(
