@@ -1,6 +1,6 @@
 # Monitoring
 
-Alarms and a dashboard for the Email Reader, BookKeeper and the ledger, all on `dev`. They are in
+Alarms and a dashboard for the Email Reader, BookKeeper, the ledger and the NAT switch, all on `dev`. They are in
 [monitoring.yml](../infra/cfn/monitoring.yml). They send no messages yet, so look at the dashboard
 `personal-finance-dev` in CloudWatch.
 
@@ -12,7 +12,8 @@ Alarms and a dashboard for the Email Reader, BookKeeper and the ledger, all on `
 3. CloudWatch searches the logs every five minutes and takes the highest attempt of each item. **At three, the alarm turns
    red.** It shows a line for each item, with its reason.
 
-The ledger has no queue, so its first failure counts. Its alarm shows the stage, the reason and the run.
+The ledger and the NAT switch have no queue, so their first failure counts. The alarm of the ledger shows the stage, the reason
+and the run.
 
 An alarm stays red for about an hour after the last failure (`AlarmPeriodSeconds`). The dashboard shows 14 days.
 
@@ -21,6 +22,7 @@ An alarm stays red for about an hour after the last failure (`AlarmPeriodSeconds
 - **Email Reader.** Look up the item as `message_id` in the DynamoDB table of the emails.
 - **BookKeeper.** The item is the name of the file in S3.
 - **Ledger.** The number is the `run_id` in `ledger.runs`. A check saves nothing, so its number is not in the table.
+- **NAT switch.** The item is `nat on`, `nat off` or `nat confirm off`.
 
 To narrow down the dashboard, type a part of a Lambda name, a reason or a file name in the search box at the top. A dot
 shows everything.
@@ -33,6 +35,8 @@ All names start with `personal-finance-dev-`.
 |---|---|---|
 | `email-reader-failures`, `book-keeper-failures`, `ledger-failures` | An email or a document failed its third attempt, or a stage of the ledger failed | Read the reason and the item |
 | `ledger-stopped` | A ledger run ended with an error. If the failure alarm is quiet, it crashed, timed out, ran out of memory or could not start | See **Crashes and timeouts** |
+| `nat-switch-failures` | The NAT instance was not created, or not deleted | Read the reason. If **Last finished work** shows a later success, the second start corrected it. |
+| `nat-switch-stopped` | The NAT switch ended with an error. If the failure alarm is quiet, it crashed, timed out or could not start | See **Crashes and timeouts** |
 | `email-reader-dlq` | A discovery request or a new email failed on every attempt | Correct the cause, then send the event again |
 | `email-reader-extraction-dlq` | An email failed on all three attempts, or the Lambda crashed each time | Correct the cause, then redrive the queue |
 | `sqs-attachment-ingestion-dlq` | A document failed on all three attempts in BookKeeper, or the Lambda crashed each time | Correct the cause, then redrive the queue |
@@ -44,7 +48,7 @@ The queue alarms stay red until the queue is empty.
 ## Deploying
 
 1. Run **Deploy Personal Finance SQS** for `sqs-attachment-ingestion.json`.
-2. Deploy the Email Reader and BookKeeper.
+2. Deploy all Lambdas.
 3. Run **Deploy Personal Finance Monitoring** with the preview option off. The settings are in
    [monitoring.json](../infra/params/monitoring.json).
 
@@ -220,3 +224,29 @@ The queue alarms stay red until the queue is empty.
 | `stage_missing` | The code changed during the run and does not have this stage any more. Abandon the run and start again. |
 | `too_many_failed_records` | Too many records of this stage failed, so nothing of it was saved. This points to a mistake in the code. |
 | `unexpected_error` | An unexpected error. Search the logs of the Lambda at that time. |
+
+### NAT switch
+
+| Reason | Meaning |
+|---|---|
+| `access_denied` | AWS denied access. Check the role of the Lambda. |
+| `account_limit_reached` | The account may not start another instance. |
+| `aws_request_failed` | AWS refused a request. The log line shows the place in the code. |
+| `aws_unavailable` | AWS did not answer on every attempt. Send the event again. |
+| `default_route_in_use` | A private subnet has a default route that the network stack does not know. A person must check it. |
+| `invalid_event` | The Lambda received an event that it does not know. Nothing was changed. |
+| `nat_instance_left` | CloudFormation could not delete the NAT instance. Delete it by hand, because it still costs money. |
+| `nat_instance_missing` | A person deleted the instance. Send `NAT_OFF` and then `NAT_ON`. |
+| `nat_route_missing` | The NAT works, but a private subnet does not use it. Send `NAT_OFF` and then `NAT_ON`. |
+| `nat_setup_failed` | The instance started, but did not report that it forwards traffic. The change was undone. Send `NAT_ON` again. |
+| `nat_still_on` | The NAT should be gone, but still exists. Check what is running, then send `NAT_OFF`. |
+| `nat_unhealthy` | The instance does not pass its health checks. Send `NAT_OFF` and then `NAT_ON`. |
+| `network_template_outdated` | The network stack is older than this Lambda. Run **Deploy Personal Finance Network**. |
+| `no_capacity` | AWS has no room for either size of the instance. Try again later. |
+| `old_part_in_the_way` | Something of an earlier NAT still has the same name or route. Delete it by hand. |
+| `other_egress_mode` | The network uses a NAT gateway. This Lambda does not change that. |
+| `out_of_time` | The 15 minutes were over. CloudFormation continues, so send the event again to see the result. |
+| `stack_missing` | The network stack does not exist. Deploy the network. |
+| `stack_needs_repair` | The network stack is in a state that accepts no update. Repair it in CloudFormation. |
+| `stack_update_failed` | CloudFormation undid the change for another reason. See the events of the network stack. |
+| `unexpected_error` | An unexpected error. The log line shows its type and place. |

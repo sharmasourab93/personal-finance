@@ -10,7 +10,7 @@ if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
   files="$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)"
 fi
 
-all=(book_keeper email_reader ledger data_auto_deploy deployment monitoring privacy)
+all=(book_keeper email_reader ledger data_auto_deploy deployment monitoring nat_switch privacy)
 areas=()
 while IFS= read -r file; do
   case "$file" in
@@ -32,12 +32,17 @@ while IFS= read -r file; do
       areas+=(book_keeper) ;;
     personal_finance/email_reader/* | tests/email_reader/*)
       areas+=(email_reader) ;;
-    # The schedules start both the Email Reader and the ledger.
+    # The NAT switch also reads the network, the queues and the log groups.
+    personal_finance/nat_switch/* | tests/nat_switch/* | \
+      infra/cfn/nat-switch-lambda.yml | infra/cfn/network.yml | \
+      infra/params/network.json)
+      areas+=(nat_switch monitoring) ;;
+    # The schedules start the Email Reader, the ledger and the NAT switch.
     .github/scripts/render-discovery-schedules.py | \
       .github/workflows/invoke-email-discovery.yml | \
       infra/cfn/eventbridge.yml | \
       infra/params/email-discovery-schedules.json)
-      areas+=(email_reader ledger monitoring) ;;
+      areas+=(email_reader ledger monitoring nat_switch) ;;
     personal_finance/data-auto-deploy/* | tests/data_auto_deploy/* | \
       .github/scripts/select-schema-files.py)
       areas+=(data_auto_deploy) ;;
@@ -46,7 +51,7 @@ while IFS= read -r file; do
       areas+=(ledger monitoring) ;;
     # These areas also build and check their package.
     .github/scripts/build-lambda.sh)
-      areas+=(book_keeper email_reader ledger deployment) ;;
+      areas+=(book_keeper email_reader ledger nat_switch deployment) ;;
     tests/deployment/* | .github/scripts/package-lambda.sh | \
       .github/workflows/deploy-lambda.yml | \
       .github/workflows/delete-cloudformation-stack.yml)

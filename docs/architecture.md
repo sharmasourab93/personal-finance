@@ -162,6 +162,7 @@ introduces it.
 | [`email_reader`](../personal_finance/email_reader) | Finds emails, stores their PDFs and turns alert emails into JSON. The only module that reads Gmail. | Lambda |
 | [`book_keeper`](../personal_finance/book_keeper) | Turns a stored document into checked rows, and saves them once | Lambda |
 | [`ledger`](../personal_finance/ledger) | Decides what each row means: matches transfers, income, loans, assets and refunds, then applies rules. It also calculates the gains. | Lambda, and a command for the gains |
+| [`nat_switch`](../personal_finance/nat_switch) | Creates the NAT instance before the monthly work, and deletes it after | Lambda |
 | [`data-auto-deploy`](../personal_finance/data-auto-deploy) | Applies numbered SQL files to the database, in order | GitHub Actions |
 
 **No module calls another one.** They meet only through files, queues and the database, so each can fail and change on its own.
@@ -184,7 +185,7 @@ The [data model](data-model.md) describes the tables of each schema, and how the
 | Area | Technology | Used for |
 |---|---|---|
 | **Language** | Python 3.14 | All modules |
-| **Compute** | AWS Lambda | The three modules that run in AWS |
+| **Compute** | AWS Lambda | The four modules that run in AWS |
 | **Database** | Aurora PostgreSQL 17, Serverless v2 | Documents, the ledger and the gains. Transactions, constraints and locks prevent duplicates. |
 | | RDS Data API | Sends SQL without a direct connection |
 | | DynamoDB and its Streams | Which emails were seen and how far each label was scanned. A new email starts its extraction. |
@@ -195,7 +196,7 @@ The [data model](data-model.md) describes the tables of each schema, and how the
 | **Email** | Gmail API | Reads messages |
 | **PDFs** | pypdf, pdfplumber | Open a file, and read its text and tables |
 | **Settings** | SSM Parameter Store, Secrets Manager | Keep settings out of the code |
-| **Network** | VPC, one NAT instance, gateway endpoints | Keeps the Lambdas and the database private |
+| **Network** | VPC, one NAT instance during the monthly work, gateway endpoints | Keeps the Lambdas and the database private |
 | **Monitoring** | CloudWatch | Logs, metrics, alarms and the dashboard |
 | **Deployment** | CloudFormation, GitHub Actions | Defines the infrastructure, tests each change and deploys it |
 | **Quality** | pytest, PostgreSQL 16, pglast, Black, isort | Tests, checks of migrations, and formatting |
@@ -323,6 +324,7 @@ flowchart LR
     nat --> dataapi["RDS Data API"]
     laptop["Person's computer:<br/>gains command"] --> dataapi
     dataapi --> aurora
+    switch["NAT switch<br/>Lambda"] -.->|"creates and deletes"| nat
 ```
 
 The three boxes are parts of one VPC. Everything outside them is managed by AWS, apart from
@@ -330,8 +332,13 @@ Gmail and the person's computer. All Lambdas write their logs to CloudWatch, whi
 
 - **No Lambda connects to Aurora directly.** They send SQL to the RDS Data API, which runs it on the database. See
   [decision 0003](adr/0003-aurora-serverless.md).
-- **S3 and DynamoDB use gateway endpoints.** Everything else leaves through one NAT instance. When it stops, the Lambdas
+- **S3 and DynamoDB use gateway endpoints.** Everything else leaves through one NAT instance. Without it, the Lambdas
   lose Gmail and the database.
+- **The NAT instance exists only during the monthly work.** The [NAT switch](../personal_finance/nat_switch) creates it at
+  01:30 on the 25th, and deletes it from 04:00, once no work is running. It runs outside the VPC, so it also works without a
+  NAT.
+- **On another day, turn it on first.** An upload, a scan or a ledger run fails without it. Send `NAT_ON` before and `NAT_OFF`
+  after, as in [section 9.1](#91-schedules).
 
 ## 9. Events and schedules
 
@@ -344,6 +351,7 @@ There is no public API. The modules communicate through events, which carry refe
 | Extraction task | Email Reader to itself, through SQS | `EMAIL_EXTRACTION` marker, connection and message ID only |
 | File created | S3 to BookKeeper, through SNS and SQS | S3 bucket, key and version |
 | `LEDGER_JOB` | EventBridge or a person, to the ledger job | `action` and `started_by` |
+| `NAT_SWITCH` | EventBridge or a person, to the NAT switch | `action` and `started_by` |
 
 ### 9.1 Schedules
 
@@ -356,6 +364,9 @@ person can also start any of them, on or off, with the [Invoke Scheduled Event](
 | One event for each label | Only through the pipeline | Off |
 | `LEDGER_RUN` | The 25th of each month at 02:45 | On |
 | `LEDGER_CHECK`, `LEDGER_OPEN_RECORDS`, `LEDGER_ABANDON` | Only through the pipeline | Off |
+| `NAT_ON` | The 25th of each month at 01:30 and 01:45 | On |
+| `NAT_OFF` | The 25th of each month at 04:00, 05:00 and 06:00 | On |
+| `NAT_CONFIRM_OFF` | The 25th of each month at 06:30 | On |
 
 - **Why the 25th:** the slowest bank statements of the month before have normally arrived, and so have the card bills that
   hold the end of that month. A later statement is collected in the next month.
@@ -375,6 +386,8 @@ person can also start any of them, on or off, with the [Invoke Scheduled Event](
 | The database is paused | BookKeeper waits up to one minute, then fails the message for retry. The ledger waits up to five. | Ingestion queue, or a failed start |
 | A document cannot be read or saved | The message has three attempts, about two and a half minutes apart, even if the cause is permanent. | Ingestion dead-letter queue |
 | A ledger stage fails | It is tried up to three times if the cause can go away by itself. Then the run stops, and the next start continues it. | `ledger.runs`, with a reason |
+| The NAT instance cannot be created | The second start, 15 minutes later, tries again. Without a NAT, the scans and the ledger fail too. Start them by hand after `NAT_ON` works. | A reason in the logs, and an alarm |
+| Work still runs when the NAT should go | The NAT stays, and the next start an hour later tries again. | An alarm at 06:30 if it is still there |
 | The ledger job crashes or times out | The stage that was running leaves nothing behind, and earlier stages stay saved. The job does not restart by itself. The next start, at least 20 minutes after that stage began, continues the run. | `ledger.runs` |
 | One ledger record cannot be used | The others continue. Each run tries it again. | `ledger.open_records` |
 
@@ -402,9 +415,9 @@ and why.
 
 ```mermaid
 flowchart LR
-    lambdas["Email Reader, BookKeeper<br/>and ledger"] -->|"one line for each failure,<br/>with its reason"| logs["CloudWatch<br/>logs"]
+    lambdas["Email Reader, BookKeeper,<br/>ledger and NAT switch"] -->|"one line for each failure,<br/>with its reason"| logs["CloudWatch<br/>logs"]
     services["Lambda, SQS<br/>and schedules"] -->|"errors, waiting work,<br/>lost starts"| metrics["CloudWatch<br/>metrics"]
-    logs --> alarms["Ten alarms"]
+    logs --> alarms["Twelve alarms"]
     metrics --> alarms
     logs --> dashboard["Dashboard"]
     metrics --> dashboard
@@ -414,7 +427,7 @@ flowchart LR
 
 | Question | Where the answer is |
 |---|---|
-| **Did a module fail?** | One failure alarm for each of the three Lambdas. Another one shows that a ledger run stopped. |
+| **Did a module fail?** | One failure alarm for each of the four Lambdas. Two more show that a ledger run or the NAT switch stopped. |
 | **What failed, and why?** | The dashboard lists each item with a fixed reason and its attempt. |
 | **Is work stuck or given up?** | Alarms on the age of waiting messages, and on the three dead-letter queues |
 | **Did a schedule not start?** | An alarm for a start that AWS gave up on. The dashboard also shows the last finished work of each module. |
@@ -442,8 +455,8 @@ Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub 
 
 1. Network, then storage, messaging and the database
 2. Email Reader and BookKeeper
-3. Ledger
-4. EventBridge, which needs the Email Reader and the ledger
+3. Ledger and NAT switch
+4. EventBridge, which needs the Email Reader, the ledger and the NAT switch
 5. Monitoring
 
 [One workflow](../.github/workflows/deploy-lambda.yml) deploys the Lambdas: one of them, or all.
@@ -470,7 +483,7 @@ The reasoning is in the [decision records](adr/README.md).
 | [The ledger as a job with stages](adr/0006-ledger-job.md) | It sees all records at once, and can continue after a crash | The ledger is only as fresh as its last run |
 | [Evidence and meaning apart](adr/0007-evidence-and-meaning-apart.md) | A wrong category never damages a record | Two places to look, and one more step |
 | [Gains started by a person](adr/0008-gains-by-hand.md) | Simple, and a person sees the result before it is saved | Gains are not up to date by themselves |
-| One NAT instance | Cheaper than a managed NAT gateway | A single point of failure |
+| One NAT instance, only during the monthly work | Cheaper than a managed NAT gateway, and no cost in between | A single point of failure, and work on another day needs it turned on first |
 
 ## 14. Known limitations
 

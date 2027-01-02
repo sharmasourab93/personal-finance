@@ -36,6 +36,9 @@ on:
           - LEDGER_RUN
           - LEDGER_OPEN_RECORDS
           - LEDGER_ABANDON
+          - NAT_ON
+          - NAT_OFF
+          - NAT_CONFIRM_OFF
 
 permissions:
   contents: read
@@ -70,8 +73,8 @@ jobs:
           EVENT_NAME: ${{ inputs.event_name }}
         run: |
           set -euo pipefail
-          # AWS cannot run a schedule on demand, so send what it sends. The ledger
-          # stores who started it, and here that is a person.
+          # AWS cannot run a schedule on demand, so send what it sends. Some
+          # events say who started them, and here that is a person.
           entries="$(aws scheduler get-schedule --name "$EVENT_NAME" \
             --group-name personal-finance-dev-schedules --output json \
             | jq -c '[{
@@ -88,4 +91,4 @@ jobs:
             echo "::error::EventBridge did not accept $EVENT_NAME."
             exit 1
           fi
-          echo "Sent $EVENT_NAME. The logs of the Email Reader or the ledger show the result."
+          echo "Sent $EVENT_NAME. The logs of its Lambda show the result."

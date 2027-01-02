@@ -82,7 +82,7 @@ The [test workflow](.github/workflows/personal-finance-unittests.yml) deploys no
 | Merge to `dev` | Everything |
 | Manual run | Everything |
 
-It also builds the three Lambda packages after their tests, and the PostgreSQL checks above when
+It also builds the Lambda packages after their tests, and the PostgreSQL checks above when
 their area changes.
 When everything runs, the `Coverage` job combines the data of all test jobs, and a merge to `dev` updates the README badge.
 `tests-passed` gives the overall result. A new test area must be added to

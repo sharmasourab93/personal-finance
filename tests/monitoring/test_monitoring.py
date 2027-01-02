@@ -14,7 +14,7 @@ _TEMPLATE = (_ROOT / "infra/cfn/monitoring.yml").read_text("utf-8")
 _PARAMETERS = json.loads(
     (_ROOT / "infra/params/monitoring.json").read_text("utf-8")
 )
-_SERVICES = ("email-reader", "book-keeper", "ledger")
+_SERVICES = ("email-reader", "book-keeper", "ledger", "nat-switch")
 _PREFIX = "${ProjectName}-${EnvironmentName}-"
 
 
@@ -60,6 +60,7 @@ def _source(name):
         ("EmailReaderFailures", "email-reader", 3),
         ("BookKeeperFailures", "book-keeper", 3),
         ("LedgerFailures", "ledger", 1),
+        ("NatSwitchFailures", "nat-switch", 1),
     ],
 )
 def test_each_lambda_has_a_failure_alarm(alarm, service, threshold):
@@ -78,6 +79,9 @@ def test_the_alarms_look_for_the_lines_that_the_code_writes():
         source = _source(f"{name}/lambda_handler.py")
         for field in ('"event": "failure"', '"reason"', '"item"', '"attempt"'):
             assert field in source
+    source = _source("nat_switch/lambda_handler.py")
+    for part in ('"failure"', "reason=", "item=", "attempt=1"):
+        assert part in source
     assert '"ledger_stage_failed"' in _source("ledger/runner.py")
     assert '"ledger_start_failed"' in _source("ledger/lambda_handler.py")
 
@@ -105,10 +109,10 @@ def test_a_crashed_document_is_free_again_before_the_next_attempt():
 
 def test_the_alarms_watch_the_deployed_functions():
     # The queues try a failed run again, so their last failure is what counts.
-    # Only the ledger has no further attempt.
+    # The ledger and the NAT switch have no further attempt.
     names = [_dimension(text) for text in _alarms("AWS/Lambda")]
-    assert names == [_PREFIX + "ledger"]
-    for service in ("email-reader", "ledger"):
+    assert names == [_PREFIX + "ledger", _PREFIX + "nat-switch"]
+    for service in ("email-reader", "ledger", "nat-switch"):
         assert f'FunctionName: !Sub "{_PREFIX}{service}"' in _template(
             f"{service}-lambda.yml"
         )

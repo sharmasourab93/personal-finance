@@ -11,6 +11,7 @@ case "$NAME" in
   email-reader) SETTINGS='[{"ParameterKey": "ReservedConcurrentExecutions", "ParameterValue": "0"}]' ;;
   # Each ledger run stores the commit of its code.
   ledger) SETTINGS="[{\"ParameterKey\": \"CodeVersion\", \"ParameterValue\": \"$GITHUB_SHA\"}]" ;;
+  nat-switch) SETTINGS='[]' ;;
   *) echo "::error::Unknown Lambda: $NAME" >&2; exit 1 ;;
 esac
 AWS_ERROR_FILE="$(mktemp "$RUNNER_TEMP/lambda-package-error.XXXXXX")"

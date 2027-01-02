@@ -270,6 +270,12 @@ Resources:
   NatInstance:
     Type: AWS::EC2::Instance
     Condition: UseNatInstance
+    # An instance can run although its setup failed. So it must report that it
+    # forwards traffic. Otherwise CloudFormation undoes the whole change.
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT8M
     Properties:
       ImageId: !Ref NatInstanceAmiId
       InstanceType: !Ref NatInstanceType
@@ -281,9 +287,6 @@ Resources:
         Fn::Base64: !Sub |
           #!/bin/bash
           set -eux
-          sysctl -w net.ipv4.ip_forward=1
-          echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-capital-alpha-nat.conf
-
           # The package install can exceed the RAM of a nano instance.
           bootstrap_swap="$(mktemp /var/tmp/nat-bootstrap-swap.XXXXXX)"
           swap_enabled=false
@@ -293,13 +296,24 @@ Resources:
             fi
             rm -f -- "$bootstrap_swap"
           }
-          trap cleanup_swap EXIT
+          # Runs at the end and after any error, and reports which one it was.
+          finish() {
+            status=$?
+            cleanup_swap || true
+            /opt/aws/bin/cfn-signal --exit-code "$status" \
+              --stack "${AWS::StackName}" --resource NatInstance --region "${AWS::Region}"
+          }
+          trap finish EXIT
+
+          sysctl -w net.ipv4.ip_forward=1
+          echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-capital-alpha-nat.conf
+
           dd if=/dev/zero of="$bootstrap_swap" bs=1M count=1024 status=none
           mkswap "$bootstrap_swap"
           swapon "$bootstrap_swap"
           swap_enabled=true
 
-          dnf install -y --setopt=install_weak_deps=False iptables-services
+          dnf install -y --setopt=install_weak_deps=False iptables-services aws-cfn-bootstrap
           DEFAULT_IFACE="$(ip route show default | awk '{print $5; exit}')"
           iptables -t nat -A POSTROUTING -o "$DEFAULT_IFACE" -j MASQUERADE
           iptables-save > /etc/sysconfig/iptables
@@ -454,6 +468,10 @@ Outputs:
   PrivateRouteTableIds:
     Description: Private route-table IDs used by the deployment workflow for route cleanup.
     Value: !Join [",", [!Ref PrivateRouteTableA, !Ref PrivateRouteTableB]]
+
+  ActiveEgressMode:
+    Description: The mode in use. The deployment workflow and the NAT switch read it.
+    Value: !Ref EgressMode
 
   PublicSubnetIds:
     Description: Public subnet IDs for NAT gateways.

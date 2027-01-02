@@ -12,6 +12,7 @@ HANDLERS = {
     "book-keeper": "lambda_handler.handler",
     "email-reader": "email_reader.lambda_handler.lambda_handler",
     "ledger": "ledger.lambda_handler.handler",
+    "nat-switch": "nat_switch.lambda_handler.handler",
 }
 
 

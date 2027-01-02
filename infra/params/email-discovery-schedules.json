@@ -153,5 +153,22 @@
       "schedule": "cron(0 8 15 * ? *)",
       "state": "DISABLED"
     }
+  },
+  "nat_events": {
+    "NAT_ON": {
+      "action": "on",
+      "schedule": "cron(30,45 1 25 * ? *)",
+      "state": "ENABLED"
+    },
+    "NAT_OFF": {
+      "action": "off",
+      "schedule": "cron(0 4-6 25 * ? *)",
+      "state": "ENABLED"
+    },
+    "NAT_CONFIRM_OFF": {
+      "action": "confirm off",
+      "schedule": "cron(30 6 25 * ? *)",
+      "state": "ENABLED"
+    }
   }
 }

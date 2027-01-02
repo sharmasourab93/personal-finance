@@ -8,7 +8,7 @@ include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["personal_finance"]
-include = ["book_keeper", "book_keeper.*", "email_reader", "email_reader.*", "ledger", "ledger.*"]
+include = ["book_keeper", "book_keeper.*", "email_reader", "email_reader.*", "ledger", "ledger.*", "nat_switch", "nat_switch.*"]
 namespaces = false
 
 [tool.pytest.ini_options]
@@ -35,7 +35,9 @@ known_first_party = [
     "aws_mocks",
     "book_keeper",
     "email_reader",
+    "fake_aws",
     "ledger",
+    "nat_switch",
     "notification_samples",
     "tests",
 ]

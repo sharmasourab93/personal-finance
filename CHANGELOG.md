@@ -4,10 +4,13 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
-### Names of employers in the salary views
+### A NAT instance only during the monthly work (#62)
 
-- Migration `0065` adds `source.employers`. A person types the names in the database, and the salary views show them.
-- A salary line can be stored without an amount for the year to date, because some slips do not print one.
+- A new Lambda, the [NAT switch](personal_finance/nat_switch), creates the NAT instance at 01:30 on the 25th and deletes it from
+  04:00, once no work is running. `NAT_ON` and `NAT_OFF` do the same by hand.
+- On other days there is no NAT, so send `NAT_ON` before an upload, a scan or a ledger run.
+- The NAT instance now reports that it forwards traffic. If it does not, CloudFormation undoes the change.
+- Two new alarms show a switch that failed and a NAT that is left on.
 
 ### README for engineers
 
