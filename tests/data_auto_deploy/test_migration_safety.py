@@ -46,6 +46,28 @@ class MigrationSafetyTests(TestCase):
                     "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
                     "MERGE INTO t USING q ON t.id=q.id WHEN MATCHED THEN DELETE",
                     "COMMIT",
+                    "DROP OWNED BY CURRENT_USER CASCADE",
+                    "DROP ROLE someone",
+                    "DROP DATABASE d",
+                    "DROP TYPE t",
+                    "DROP SEQUENCE s",
+                    "REASSIGN OWNED BY a TO b",
+                    "ALTER ROLE a SUPERUSER",
+                    "GRANT a TO b",
+                    "SET ROLE a",
+                    "ALTER SCHEMA source RENAME TO s",
+                    "ALTER TABLE t SET SCHEMA s",
+                    "ALTER TABLE t RENAME TO u",
+                    "ALTER TABLE t DISABLE TRIGGER ALL",
+                    "ALTER TABLE t DETACH PARTITION p",
+                    "ALTER TYPE t DROP ATTRIBUTE a",
+                    "CREATE TABLE u AS SELECT 1",
+                    "CREATE EXTENSION e",
+                    "CREATE RULE r AS ON INSERT TO t DO ALSO DELETE FROM u",
+                    "PREPARE p AS DELETE FROM t",
+                    "EXPLAIN ANALYZE DELETE FROM t",
+                    "COPY t FROM PROGRAM 'x'",
+                    "VACUUM FULL t",
                 ):
                     with self.subTest(sql=sql):
                         path.write_text("SELECT 1;\n" + sql, encoding="utf-8")
@@ -62,6 +84,17 @@ class MigrationSafetyTests(TestCase):
             ALTER TABLE t ALTER COLUMN queue_arn DROP NOT NULL;
             SELECT 'DELETE FROM t';
         """))
+
+    def test_drops_that_hold_no_data(self):
+        for sql in (
+            "DROP VIEW v",
+            "DROP INDEX i",
+            "DROP FUNCTION f(integer)",
+            "DROP TRIGGER g ON t",
+            "ALTER TABLE t DROP CONSTRAINT c",
+        ):
+            with self.subTest(sql=sql):
+                deploy.check_migration("source/0099_new.sql", sql)
 
     def test_every_migration_and_review_query(self):
         root = deploy.SQL_ROOT
