@@ -7,7 +7,7 @@ Notable changes to this project, newest first, with the pull request and the mer
 ### Several accounts at one bank, and safer monthly runs
 
 - **Accounts:** the ledger can keep two accounts or cards of one bank apart. List their last four digits in
-  `ledger.account_numbers`. With one account at each bank nothing changes. Migrations `0065` and `0066` add this, and a check
+  `ledger.account_numbers`. With one account at each bank nothing changes. Migrations `0066` and `0067` add this, and a check
   that shows a number nobody listed.
 - **Ledger runs:** a start that finishes an old run now also adds what arrived since. Before, those rows waited for one more start.
 - **Email scans:** after the new emails, each scan looks back 90 days with the time that is left, so an email that gets its label
@@ -17,6 +17,11 @@ Notable changes to this project, newest first, with the pull request and the mer
 - **Migrations:** the runner accepts only known kinds of statements.
 - **Dependencies:** `uv.lock` fixes every version for the tests and the Lambda packages. Three unused packages are gone.
 - Pull requests are also checked with Ruff and mypy.
+
+### Names of employers in the salary views
+
+- Migration `0065` adds `source.employers`. A person types the names in the database, and the salary views show them.
+- A salary line can be stored without an amount for the year to date, because some slips do not print one.
 
 ### README for engineers
 
