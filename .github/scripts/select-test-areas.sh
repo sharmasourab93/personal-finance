@@ -56,7 +56,8 @@ while IFS= read -r file; do
       .github/sensitive-data-allowlist.txt)
       areas+=(privacy) ;;
     # Shared files and new folders test everything.
-    personal_finance/* | tests/* | pyproject.toml | \
+    personal_finance/* | tests/* | pyproject.toml | uv.lock | \
+      .github/scripts/install-locked.sh | \
       .github/scripts/check-lambda-package.py | \
       .github/scripts/select-test-areas.sh | \
       .github/workflows/personal-finance-unittests.yml)

@@ -4,7 +4,7 @@ import logging
 from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic, sleep
 from typing import Protocol
 
@@ -71,6 +71,7 @@ class StageFailed(RuntimeError):
 class RunReport:
     state: str
     run_id: int | None = None
+    # An earlier run was finished first.
     resumed: bool = False
     stages: dict[str, StageResult] = field(default_factory=dict)
     summary: dict[str, int] = field(default_factory=dict)
@@ -97,6 +98,18 @@ class Runner:
         self._pause = pause
 
     def run(self, kind: str = "full", started_by: str = "person") -> RunReport:
+        """Finish the run that stopped, if there is one, then do a new run.
+
+        A continued run keeps its old cutoff, so it leaves out everything that
+        arrived after it began. Only a new run adds those rows.
+        """
+        report = self._run_once(kind, started_by)
+        if kind == "full" and report.state == "completed" and report.resumed:
+            log_event(logger, "ledger_new_rows_follow", run_id=report.run_id)
+            report = replace(self._run_once(kind, started_by), resumed=True)
+        return report
+
+    def _run_once(self, kind: str, started_by: str) -> RunReport:
         """Begin a new run, or continue the one that did not finish."""
         began = monotonic()
         run = self._log.claim(

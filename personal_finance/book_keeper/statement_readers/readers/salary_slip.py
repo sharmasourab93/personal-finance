@@ -149,7 +149,8 @@ def _pay(tables, month):
     """Read the lines and totals, and return the rows printed below them."""
     table, start, split = _pay_table(tables)
     earnings, deductions = [], []
-    for index, row in enumerate(table[start + 1 :], start + 1):
+    # The rows after the totals are returned, so the index is used below.
+    for index, row in enumerate(table[start + 1 :], start + 1):  # noqa: B007
         left, right = _lines(row[:split]), _lines(row[split:])
         if left and re.match(r"Total Earning", clean(left[0][0])):
             totals = _total(left, "Earning"), _total(right, "Deduction")

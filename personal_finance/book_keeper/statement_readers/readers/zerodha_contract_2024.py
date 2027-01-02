@@ -19,7 +19,6 @@ from book_keeper.statement_readers.readers.investment_pdf import (
 from book_keeper.statement_readers.readers.zerodha_contract_rows import (
     COMPONENTS,
     EXECUTION,
-    PAISA,
     check_headers,
     check_summary,
     is_rounding,

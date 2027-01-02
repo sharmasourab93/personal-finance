@@ -6,7 +6,11 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from email_reader.core.errors import EmailReaderError, GmailReaderError
+from email_reader.core.errors import (
+    AuthenticationError,
+    EmailReaderError,
+    GmailReaderError,
+)
 from email_reader.core.models import EmailAttachment, EmailBodyPart
 from email_reader.gmail import GmailReader, flat_message_response
 
@@ -184,6 +188,33 @@ def test_message_summary_deepens_metadata_only_until_attachment_is_known(
                 "id": "wanted",
                 "labelIds": ["label-id"],
                 "payload": {"mimeType": "multipart/mixed", "parts": None},
+            },
+            "invalid_gmail_response",
+        ),
+        (
+            {
+                "id": "wanted",
+                "labelIds": ["label-id"],
+                "payload": {"mimeType": "multipart/mixed", "parts": [None]},
+            },
+            "invalid_gmail_response",
+        ),
+        (
+            {
+                "id": "wanted",
+                "labelIds": ["label-id"],
+                "payload": {"mimeType": " "},
+            },
+            "invalid_gmail_response",
+        ),
+        (
+            {
+                "id": "wanted",
+                "labelIds": ["label-id"],
+                "payload": {
+                    "mimeType": "text/plain",
+                    "headers": [{"name": "Content-Disposition"}],
+                },
             },
             "invalid_gmail_response",
         ),
@@ -544,6 +575,32 @@ def test_malformed_mime_is_a_typed_error(gmail, malformed):
     assert error.value.code == "invalid_gmail_response"
 
 
+def test_read_keeps_the_reason_when_sign_in_fails_during_the_body(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={"mimeType": "text/plain", "body": {"attachmentId": "stored"}}
+    )
+    messages.attachments.return_value.get.return_value.execute.side_effect = (
+        AuthenticationError("oauth_invalid_grant")
+    )
+    with pytest.raises(GmailReaderError) as error:
+        reader.read_message("account", "wanted")
+    assert error.value.code == "oauth_invalid_grant"
+
+
+def test_read_rejects_an_invalid_reference_to_the_body(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={"mimeType": "text/plain", "body": {"attachmentId": 4}}
+    )
+    with pytest.raises(GmailReaderError) as error:
+        reader.read_message("account", "wanted")
+    assert error.value.code == "invalid_message_body"
+    messages.attachments.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("reference", "reason"),
     [
@@ -692,11 +749,27 @@ def test_summary_requires_message_id_before_resolving_label(gmail):
     assert not users.mock_calls
 
 
+def test_pdf_metadata_requires_a_message_id(gmail):
+    reader, users = gmail
+    with pytest.raises(GmailReaderError) as error:
+        reader.get_pdf_message_metadata("account", " ", "label-id")
+    assert error.value.code == "invalid_message_id"
+    assert not users.mock_calls
+
+
 def test_get_list_rejects_non_callable_deadline_before_provider_call(gmail):
     reader, users = gmail
     with pytest.raises(GmailReaderError) as error:
         reader.get_list("account", "Statements", check_time=False)
     assert error.value.code == "invalid_message_query"
+    assert not users.mock_calls
+
+
+def test_get_list_checks_the_deadline_before_any_request(gmail):
+    reader, users = gmail
+    check_time = Mock(side_effect=TimeoutError)
+    with pytest.raises(TimeoutError):
+        reader.get_list("account", "Statements", check_time=check_time)
     assert not users.mock_calls
 
 
@@ -730,6 +803,188 @@ def _encoded_body(kind, text):
     return {"mimeType": kind, "body": {"data": data}}
 
 
+_GOOGLE = "mx.google.com;\r\n       "
+
+
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        (
+            [
+                _GOOGLE + "dkim=pass header.i=@mail.example.com header.s=s1"
+                " header.b=AbCd;\r\n spf=pass (google.com: domain of"
+                " a@other.example designates 192.0.2.1 as permitted sender)"
+                " smtp.mailfrom=a@other.example;\r\n"
+                " dmarc=pass (p=REJECT sp=REJECT dis=NONE)"
+                " header.from=example.com"
+            ],
+            ("mail.example.com", "example.com"),
+        ),
+        ([_GOOGLE + "dkim=pass header.d=Example.com"], ("example.com",)),
+        ([], ()),
+        ([_GOOGLE + "dmarc=fail header.from=example.com"], ()),
+        ([_GOOGLE + "dkim=neutral header.i=@example.com"], ()),
+        ([_GOOGLE + "spf=pass smtp.mailfrom=a@example.com"], ()),
+        # Another server can claim anything.
+        (["mx.example.net; dmarc=pass header.from=example.com"], ()),
+        # The sender wrote the second one. Gmail wrote the first.
+        (
+            [
+                _GOOGLE + "dmarc=fail header.from=example.com",
+                _GOOGLE + "dmarc=pass header.from=example.com",
+            ],
+            (),
+        ),
+        # The sender also chooses the words in quotes and comments.
+        (
+            [
+                _GOOGLE + 'spf=pass smtp.mailfrom="; dmarc=pass'
+                ' header.from=example.com"@evil.example'
+            ],
+            (),
+        ),
+        (
+            [
+                _GOOGLE
+                + "spf=fail (a (b); dmarc=pass header.from=example.com)"
+                " smtp.mailfrom=evil.example"
+            ],
+            (),
+        ),
+        # Only the first value of a DKIM result is the domain that signed.
+        (
+            [
+                _GOOGLE + "dkim=pass header.i=@not_valid.example"
+                " header.s=header.d=example.com header.b=x"
+            ],
+            (),
+        ),
+        ([_GOOGLE + "dkim=pass header.s=header.d=example.com"], ()),
+        # Google writes the DKIM results before the address of the sender.
+        (
+            [
+                _GOOGLE + "dkim=fail header.i=@example.com; spf=pass"
+                " smtp.mailfrom=a; dkim=pass header.d=example.com"
+            ],
+            (),
+        ),
+        # An address that breaks out of its comment spoils every result.
+        *(
+            (
+                [
+                    _GOOGLE + "dkim=pass header.i=@evil.example; spf=pass"
+                    f" (domain of {address}@evil.example designates 192.0.2.1)"
+                    f" smtp.mailfrom={address}@evil.example; dmarc=fail"
+                    " header.from=example.com"
+                ],
+                (),
+            )
+            for address in (
+                "a); dmarc=pass header.from=example.com; (b",
+                "a); dmarc=pass header.from=example.com; x=y (b",
+                'a"; dmarc=pass header.from=example.com; (b',
+                "a); arc=pass (i=2 dmarc=pass fromdomain=example.com); (b",
+            )
+        ),
+        # Real results are short. A long one can take minutes to compare.
+        (
+            [
+                _GOOGLE
+                + "dkim=pass header.d=example.com "
+                + "header.i=@" * 8000
+            ],
+            (),
+        ),
+    ],
+)
+def test_only_the_result_of_gmail_verifies_a_domain(gmail, results, expected):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            **_encoded_body("text/plain", "Body"),
+            "headers": [
+                {"name": "Delivered-To", "value": "account@example.net"},
+                *(
+                    {"name": "Authentication-Results", "value": value}
+                    for value in results
+                ),
+                {"name": "From", "value": "alerts@example.com"},
+            ],
+        }
+    )
+    content = reader.read_message("account", "wanted").content
+    assert content.verified_domains == expected
+
+
+_ARC = (
+    "arc=pass (i=2 spf=pass spfdomain=news.example.com dkim=pass"
+    " dkdomain=example.com dkim=pass dkdomain=mailer.example.net dmarc=pass"
+    " fromdomain=example.com)"
+)
+_BROKEN = "dkim=fail header.i=@example.com header.s=s1 header.b=AbCd;\r\n "
+_FAILED = (
+    ";\r\n dmarc=fail (p=REJECT sp=REJECT dis=NONE arc=pass)"
+    " header.from=example.com"
+)
+_SEAL = "a=rsa-sha256; t=1; cv=pass;\r\n d=google.com; s=arc; b=Ab+d=="
+
+
+@pytest.mark.parametrize(
+    ("result", "seals", "expected"),
+    [
+        # Forwarding broke the signature. Google had confirmed it before.
+        (_BROKEN + _ARC + _FAILED, [_SEAL] * 3, ("example.com",)),
+        # The signature survived the forwarding, so both results count.
+        (
+            _ARC + "; dmarc=pass (p=REJECT) header.from=example.com",
+            [_SEAL],
+            ("example.com", "example.com"),
+        ),
+        # Any sender can seal its own claim.
+        (_BROKEN + _ARC + _FAILED, [], ()),
+        (
+            _BROKEN + _ARC + _FAILED,
+            [_SEAL, _SEAL.replace("google.com", "evil.example")],
+            (),
+        ),
+        (
+            _BROKEN + _ARC + _FAILED,
+            [_SEAL.replace("google.com", "google.com.evil.example")],
+            (),
+        ),
+        (_BROKEN + _ARC + _FAILED, [_SEAL + "; d=evil.example"], ()),
+        # Google refused the seals, or DMARC had failed before too.
+        (_ARC.replace("arc=pass", "arc=fail") + _FAILED, [_SEAL], ()),
+        (_ARC.replace("dmarc=pass", "dmarc=fail") + _FAILED, [_SEAL], ()),
+        # The sender chose these words.
+        (
+            f"spf=pass (domain of a; {_ARC}; b) smtp.mailfrom=evil.example",
+            [_SEAL],
+            (),
+        ),
+        (f'spf=pass smtp.mailfrom="; {_ARC};"@evil.example', [_SEAL], ()),
+    ],
+)
+def test_result_before_forwarding_needs_the_seals_of_google(
+    gmail, result, seals, expected
+):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            **_encoded_body("text/plain", "Body"),
+            "headers": [
+                *({"name": "ARC-Seal", "value": seal} for seal in seals),
+                {"name": "Authentication-Results", "value": _GOOGLE + result},
+                {"name": "From", "value": "alerts@example.com"},
+            ],
+        }
+    )
+    content = reader.read_message("account", "wanted").content
+    assert content.verified_domains == expected
+
+
 @pytest.mark.parametrize("html", ["", "<p>Structured</p>"])
 def test_notification_prefers_html_but_keeps_plain_fallback(gmail, html):
     reader, users = gmail
@@ -752,6 +1007,32 @@ def test_notification_prefers_html_but_keeps_plain_fallback(gmail, html):
     assert result.content.parts == (expected,)
     legacy = reader.read_message("account", "wanted")
     assert legacy.content.parts == (EmailBodyPart("text/plain", "Flattened"),)
+
+
+def test_notification_without_a_body_keeps_its_image_as_an_attachment(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "multipart/related",
+            "parts": [
+                _encoded_body("text/html", ""),
+                {
+                    "mimeType": "application/octet-stream",
+                    "filename": "image.png",
+                    "headers": [
+                        {"name": "Content-Disposition", "value": "inline"},
+                        {"name": "Content-ID", "value": "<logo>"},
+                    ],
+                    "body": {"attachmentId": "unused"},
+                },
+            ],
+        }
+    )
+    message = reader.read_message("account", "wanted", notification=True)
+    assert message.content is None
+    assert message.has_attachment
+    messages.attachments.assert_not_called()
 
 
 @pytest.mark.parametrize(

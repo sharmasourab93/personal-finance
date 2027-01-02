@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from ledger.matching.pairs import unique_pairs
-from ledger.models import Category, Transaction
+from ledger.models import Category, Transaction, are_two_accounts
 
 DAYS_TO_REFUND = 180
 _WORD = re.compile("[A-Z]{4,}")
@@ -79,6 +79,7 @@ def match_refunds(
                     ).days
                 )
                 <= DAYS_TO_REFUND
+                and not are_two_accounts(row, purchase)
                 and _same_shop(row, purchase)
                 and (row.transaction_id, purchase.transaction_id)
                 not in rejected

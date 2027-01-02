@@ -22,7 +22,7 @@ the documents, what they mean and the gains. This page covers what is stored, an
 10. [Money](#10-money)
 11. [Schema changes](#11-schema-changes)
 
-Everything here exists on `dev`, up to migration `0065`.
+Everything here exists on `dev`, up to migration `0067`.
 
 ## 1. Layers
 
@@ -167,6 +167,7 @@ erDiagram
     transactions |o--o{ decisions : "every change"
     transactions ||--o{ links : "pays"
     asset_entries |o--o{ links : "purchase or sale"
+    accounts ||--o{ account_numbers : "printed as"
     accounts |o--o{ links : "card bill or transfer"
     dues |o--o{ links : "lent or owed"
     assets ||--o{ asset_entries : "goes up or down"
@@ -184,6 +185,7 @@ The first two tables are in `source`. A ledger row points to them and never chan
 | `assets`, `asset_entries` | What is owned, and each time it goes up or down | A person adds the asset, and the job its entries |
 | `categories`, `category_rules` | The names, and the patterns that map a description to one | Migration, person |
 | `accounts` | Own bank accounts and cards, with an opening balance | Person |
+| `account_numbers` | The last four digits that documents print for an account. Needed for a second account at one bank. | Person |
 | `dues` | Each person or loan that owes money or is owed money | Person |
 | `decisions` | Every change of a category or a rule | Triggers, so manual changes are kept too |
 | `runs`, `run_stages` | Each run of the job, which is also its lock and its resume point | Job |
@@ -196,6 +198,7 @@ The [migrations](../personal_finance/data-auto-deploy/sql/ledger) list every fie
 | `v_transactions` | One readable line for each transaction |
 | `v_checks` | What must always be true. `NOT CHECKED` means that nothing could be compared. |
 | `v_account_balances`, `v_bank_balances` | The balance of each account, and the last printed one |
+| `v_account_references`, `v_statement_periods` | The own account behind each printed number and each statement |
 | `v_cash`, `v_fixed_deposits` | Cash in hand, and the total in deposits |
 | `v_dues`, `v_due_payments`, `v_written_off` | What is still owed, the payments behind it, and what was given up |
 | `v_descriptions` | Every description, with how often it was seen |
@@ -270,7 +273,7 @@ A view stays in `ledger` when the ledger needs it to match, check or decide. A v
 | `v_summary_lines` | The lines behind the summaries and the sheet |
 | `v_holdings` | The units of each asset, with the ones still held first |
 | `v_investment_transactions` | Every purchase, sale and other change of an asset |
-| `v_card_spends` | The monthly spending on each card. It reads only `source`. |
+| `v_card_spends` | The monthly spending on each card, from `source`. It takes only the own account of each row from `ledger`. |
 
 **Gains are not in these views yet.** A sale still counts whole as redeemed, until [gains are added](proposals.md#3-investment-gains).
 

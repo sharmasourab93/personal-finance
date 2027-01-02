@@ -37,7 +37,7 @@ that did not run.
 
 - **An applied file never changes.** The runner compares its checksum and refuses an edited one. A change is always a new file.
   Only `quality` can be edited, because it holds checks and is applied again.
-- **Stored data is protected.** Direct statements that delete rows, or drop tables or columns, are refused.
+- **Stored data is protected.** Only known kinds of statements are accepted, and none of them deletes rows, tables or columns.
 - **Risky steps need a review.** A file with an update, a changed column type or procedural code must name it in its first
   comment.
 

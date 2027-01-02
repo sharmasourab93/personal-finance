@@ -4,6 +4,21 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
+### Several accounts at one bank, and safer monthly runs
+
+- **Accounts:** the ledger can keep two accounts or cards of one bank apart. List their last four digits in
+  `ledger.account_numbers`. With one account at each bank nothing changes. Migrations `0066` and `0067` add this, and a check
+  that shows a number nobody listed.
+- **Ledger runs:** a start that finishes an old run now also adds what arrived since. Before, those rows waited for one more start.
+- **Email scans:** after the new emails, each scan looks back 90 days with the time that is left, so an email that gets its label
+  late is found. One email that cannot be read no longer holds back the others of its label.
+- **Alerts:** an alert is saved only if Gmail confirmed its sender. For a forwarded alert, the result from before the forwarding
+  also counts.
+- **Alarms** can send an email. See [Emails](docs/monitoring.md#emails).
+- **Migrations:** the runner accepts only known kinds of statements.
+- **Dependencies:** `uv.lock` fixes every version for the tests and the Lambda packages. Three unused packages are gone.
+- Pull requests are also checked with Ruff and mypy.
+
 ### Names of employers in the salary views
 
 - Migration `0065` adds `source.employers`. A person types the names in the database, and the salary views show them.
@@ -17,6 +32,11 @@ Notable changes to this project, newest first, with the pull request and the mer
 - The test workflow measures coverage when every area runs, and includes the PostgreSQL checks. A merge to `dev` updates the
   badge.
 
+### Alert templates in one file for each bank
+
+- `notification_processor.py` of the Email Reader is now the folder `file_processor/notifications/`. The templates, the
+  accepted emails and the saved fields did not change.
+
 ### One monthly run on the 25th (#57)
 
 - The scans of all statements and alerts moved from the 1st to the 25th at 02:00 India time, when the statements and card
@@ -29,6 +49,13 @@ Notable changes to this project, newest first, with the pull request and the mer
   diagrams. Each module has a README, and the [ledger](docs/lld/ledger.md) and the [gains](docs/lld/investment-gains.md) have
   low-level designs.
 - [One page of proposals](docs/proposals.md) replaces the pages of each phase. The dashboard is next.
+
+### Smaller modules for Gmail and the CDSL statement
+
+- The [CDSL reader](personal_finance/book_keeper/statement_readers/readers/cdsl_cas) is now a package with a module for each
+  part of the statement. The [Gmail reader](personal_finance/email_reader/gmail) keeps the Gmail operations, and separate
+  modules send the requests, follow the pages and find the attachments.
+- Nothing changes in what they read, save or refuse.
 
 ### Delete a stack safely
 

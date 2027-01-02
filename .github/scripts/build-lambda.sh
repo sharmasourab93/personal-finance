@@ -14,10 +14,12 @@ CODE_DIR="$BUILD_DIR/function"
 LAYER_DIR="$BUILD_DIR/layer"
 mkdir -p "$CODE_DIR" "$LAYER_DIR/python"
 
+# The same versions as in the tests.
+bash .github/scripts/install-locked.sh --constraints "$BUILD_DIR/constraints.txt"
 python -m pip install --disable-pip-version-check --quiet --no-compile --only-binary=:all: \
   --implementation cp --python-version 3.14 \
   --platform manylinux_2_34_x86_64 --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 \
-  --target "$LAYER_DIR/python" -r "$SOURCE/requirements.txt" \
+  --target "$LAYER_DIR/python" -r "$SOURCE/requirements.txt" -c "$BUILD_DIR/constraints.txt" \
   >"$RUNNER_TEMP/$NAME-build.log" 2>&1 || {
     echo "::error::Linux dependency installation failed. No artifact will be deployed."
     exit 1

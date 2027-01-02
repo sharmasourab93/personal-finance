@@ -30,6 +30,8 @@ _QUEUE_URL = (
     "https://sqs.ap-south-1.amazonaws.com/123456789012/fixture-extraction"
 )
 _LABEL = "Bank/Example/Statements"
+# Two seconds after the 90 days that a scan looks back.
+_CHECKPOINT = 90 * 24 * 60 * 60 * 1000 + 2000
 _BANK_PREFIX = "fixture/statements/bank/Example/"
 _PASSWORD = "fixture-password"
 _SETTINGS = {
@@ -770,7 +772,7 @@ def test_lambda_discovery_registers_only_pdf_metadata(
                 "is_pdf": {"BOOL": True},
                 "is_email_notif": {"BOOL": False},
                 "PdfProcessed": {"BOOL": True},
-                "pdf_max_timestamp": {"N": "2000"},
+                "pdf_max_timestamp": {"N": str(_CHECKPOINT)},
             }
         ],
         "Count": 1,
@@ -783,6 +785,7 @@ def test_lambda_discovery_registers_only_pdf_metadata(
     gmail_messages.list.return_value.execute.side_effect = [
         {"messages": [{"id": "picture"}], "nextPageToken": "next"},
         {"messages": [{"id": "statement"}]},
+        {},
     ]
 
     def metadata(message_id, mime_type, filename, timestamp):
@@ -800,9 +803,12 @@ def test_lambda_discovery_registers_only_pdf_metadata(
         }
 
     gmail_messages.get.return_value.execute.side_effect = [
-        metadata("picture", "image/png", "scan.png", "4000"),
+        metadata("picture", "image/png", "scan.png", str(_CHECKPOINT + 2000)),
         metadata(
-            "statement", "application/octet-stream", "statement.PDF", "3000"
+            "statement",
+            "application/octet-stream",
+            "statement.PDF",
+            str(_CHECKPOINT + 1000),
         ),
     ]
 
@@ -820,16 +826,18 @@ def test_lambda_discovery_registers_only_pdf_metadata(
             "label_id": "watched",
             "registered": 1,
             "skipped": 1,
-            "max_timestamp": 3000,
+            "max_timestamp": _CHECKPOINT + 1000,
         }
     ]
     assert [
         request.kwargs["q"] for request in gmail_messages.list.call_args_list
     ] == [
-        "(after:1) has:attachment",
-        "(after:1) has:attachment",
+        f"(after:{_CHECKPOINT // 1000 - 1}) has:attachment",
+        f"(after:{_CHECKPOINT // 1000 - 1}) has:attachment",
+        f"(after:1 before:{_CHECKPOINT // 1000 + 1}) has:attachment",
     ]
-    assert gmail_messages.list.call_args.kwargs["pageToken"] == "next"
+    second_page = gmail_messages.list.call_args_list[1]
+    assert second_page.kwargs["pageToken"] == "next"
     assert all(
         "body" not in request.kwargs["fields"]
         for request in gmail_messages.get.call_args_list
@@ -967,6 +975,8 @@ class NotificationPipeline:
         self.row = None
         self.objects = {}
         self.extra_parts = []
+        # Gmail confirmed the domain of the sender.
+        self.verified = sample.sender.rpartition("@")[2].rstrip(">")
         self.label = label
         self.route("fixture/route/")
         aws.dynamodb.put_item.side_effect = self.put_item
@@ -1026,6 +1036,11 @@ class NotificationPipeline:
         payload = {
             "mimeType": "multipart/mixed",
             "headers": [
+                {
+                    "name": "Authentication-Results",
+                    "value": "mx.google.com; spf=pass; dmarc=pass (p=REJECT)"
+                    f" header.from={self.verified}",
+                },
                 {"name": "From", "value": self.sample.sender},
                 {"name": "To", "value": "account@example.net"},
                 {"name": "Subject", "value": self.sample.subject},
@@ -1229,6 +1244,19 @@ def test_notification_without_a_valid_route_is_saved_as_failed(
     assert pipeline.extract()["batchItemFailures"]
     assert pipeline.row["extraction_error"] == {"S": reason}
     assert "mail_export" not in pipeline.row
+    assert pipeline.objects == {}
+
+
+def test_a_forged_sender_is_saved_as_failed(notification_pipeline):
+    """The From header names the bank, but Gmail confirmed another domain."""
+    pipeline = notification_pipeline("Bank/SBI")
+    pipeline.verified = "example.com"
+    pipeline.discover()
+
+    assert pipeline.extract()["batchItemFailures"]
+    assert pipeline.row["extraction_error"] == {
+        "S": "unverified_notification_sender"
+    }
     assert pipeline.objects == {}
 
 

@@ -73,6 +73,30 @@ def test_each_lambda_has_a_failure_alarm(alarm, service, threshold):
     assert len(" ".join(description.split())) <= 1024
 
 
+def test_every_alarm_can_send_an_email():
+    resources = _resources()
+    alarms = {
+        name: text
+        for name, text in resources.items()
+        if re.search(r"Type: AWS::CloudWatch::(Log)?Alarm\n", text)
+    }
+    assert len(alarms) == 10
+    for name, text in alarms.items():
+        assert (
+            "AlarmActions: !If [SendsEmails, [!Ref AlarmTopic]" in text
+        ), name
+    # Without an address there is no topic, and the address is never printed.
+    for name in ("AlarmTopic", "AlarmTopicPolicy"):
+        assert "    Condition: SendsEmails\n" in resources[name]
+    parameter = _TEMPLATE.split("  AlarmEmail:\n")[1].split("\nConditions:")[0]
+    assert 'Default: ""' in parameter and "NoEcho: true" in parameter
+    workflow = (_ROOT / ".github/workflows/deploy-monitoring.yml").read_text(
+        "utf-8"
+    )
+    assert "ALARM_EMAIL: ${{ secrets.ALARM_EMAIL }}" in workflow
+    assert "AlarmEmail" not in _values("monitoring.json")
+
+
 def test_the_alarms_look_for_the_lines_that_the_code_writes():
     for name in ("email_reader", "book_keeper"):
         source = _source(f"{name}/lambda_handler.py")
@@ -176,6 +200,8 @@ def test_the_parameter_file_matches_the_template():
         _TEMPLATE.split("\nParameters:\n")[1].split("\nResources:")[0],
         re.MULTILINE,
     )
+    # The address is private, so the workflow adds it.
+    names.remove("AlarmEmail")
     assert [entry["ParameterKey"] for entry in _PARAMETERS] == names
 
 

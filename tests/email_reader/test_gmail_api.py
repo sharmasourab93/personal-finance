@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -481,6 +482,62 @@ def test_discovery_does_not_fall_back_when_history_is_unavailable(gmail):
     assert error.value.code == "gmail_temporarily_unavailable"
     users.getProfile.assert_not_called()
     users.messages.assert_not_called()
+
+
+def _bank_scan(users, metadata):
+    """Find one message in a full scan, and return its metadata."""
+    users.labels.return_value.list.return_value = request_for(
+        {"labels": [{"name": "Bank", "id": "bank-id"}]}
+    )
+    users.getProfile.return_value = request_for({"historyId": "30"})
+    messages = users.messages.return_value
+    messages.list.return_value = request_for({"messages": [{"id": "first"}]})
+    messages.get.return_value = metadata
+
+
+def test_discovery_stops_when_a_message_is_temporarily_unavailable(gmail):
+    reader, users = gmail
+    failure = RuntimeError("synthetic temporary error")
+    failure.resp = SimpleNamespace(status=503)
+    _bank_scan(users, Mock(**{"execute.side_effect": failure}))
+
+    batch = reader.discover("account", None, "Bank", Mock())
+
+    # Skipping it would move the checkpoint past a message that exists.
+    with pytest.raises(GmailReaderError) as error:
+        list(batch.messages)
+    assert error.value.code == "gmail_temporarily_unavailable"
+
+
+@pytest.mark.parametrize(
+    "altered", [{"internalDate": "later"}, {"historyId": ""}]
+)
+def test_discovery_rejects_a_message_with_malformed_metadata(gmail, altered):
+    reader, users = gmail
+    metadata = {
+        "id": "first",
+        "labelIds": ["bank-id"],
+        "historyId": "20",
+        "internalDate": "1234",
+        "payload": {"mimeType": "text/plain", "headers": []},
+    }
+    _bank_scan(users, request_for(metadata | altered))
+
+    batch = reader.discover("account", None, "Bank", Mock())
+
+    with pytest.raises(GmailReaderError) as error:
+        list(batch.messages)
+    assert error.value.code == "invalid_gmail_response"
+
+
+def test_an_injected_client_works_without_the_google_sdk(gmail, monkeypatch):
+    reader, users = gmail
+    request = request_for({"labels": []})
+    users.labels.return_value.list.return_value = request
+    monkeypatch.setitem(sys.modules, "googleapiclient.http", None)
+
+    assert reader.get_labels("account") == []
+    request.execute.assert_called_once_with(num_retries=3)
 
 
 def test_labels_rejects_malformed_collection(gmail):

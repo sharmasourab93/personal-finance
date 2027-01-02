@@ -151,19 +151,22 @@ class LedgerJobTests(unittest.TestCase):
         direction="debit",
         kind="bank_account",
         day=DAY,
+        number=None,
     ):
         """Add one statement row and return its ID."""
-        if institution not in self.statements:
-            self.statements[institution] = self.document(institution, kind)
+        place = institution, number
+        if place not in self.statements:
+            self.statements[place] = self.document(institution, kind)
         self.number += 1
         return self.one(
             """INSERT INTO source.source_tracker
                    (statement_uuid, source_row_locator, transaction_hash,
                     institution_code, statement_type, transaction_date,
-                    direction, amount, currency, description, raw_fields)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'INR', %s, '{}')
+                    direction, amount, currency, description,
+                    account_reference, raw_fields)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'INR', %s, %s, '{}')
                RETURNING source_record_id""",
-            self.statements[institution],
+            self.statements[place],
             str(self.number),
             sha256(str(self.number).encode()).hexdigest(),
             institution,
@@ -172,6 +175,7 @@ class LedgerJobTests(unittest.TestCase):
             direction,
             amount,
             text,
+            number,
         )[0]
 
     def alert(
@@ -185,6 +189,7 @@ class LedgerJobTests(unittest.TestCase):
         reference=None,
         comments=None,
         minute=0,
+        number=None,
     ):
         self.number += 1
         return self.one(
@@ -193,10 +198,10 @@ class LedgerJobTests(unittest.TestCase):
                     message_id, thread_id, selected_label, received_at,
                     processed_at, transaction_date, description, direction,
                     amount, currency, institution_code, statement_type,
-                    reference_number, source_comments)
+                    reference_number, source_comments, account_reference)
                VALUES (%s, %s, 3, 'example', %s, 'thread', 'label',
                        now() + %s * interval '1 minute', now(), %s, %s,
-                       'debit', %s, 'INR', %s, %s, %s, %s)
+                       'debit', %s, 'INR', %s, %s, %s, %s, %s)
                RETURNING notification_id::text""",
             self.document(None, None),
             sha256(str(self.number).encode()).hexdigest(),
@@ -209,6 +214,7 @@ class LedgerJobTests(unittest.TestCase):
             kind,
             reference,
             comments,
+            number,
         )[0]
 
     def category(self, type, sub_category, category=None):
@@ -749,11 +755,14 @@ class LedgerJobTests(unittest.TestCase):
         # Another statement arrives before the run is resumed.
         self.row("bank_c", 11, "LATER")
         report = self.run_job()
+        # The first run is finished with its old cutoff, and a second one adds
+        # the statement that came after it.
         self.assertTrue(report.resumed)
-        self.assertEqual(report.run_id, 1)
-        self.assertNotIn("add_rows", report.stages)
-        self.assertEqual(self.total("transactions"), len(ids))
-        self.assertEqual(self.run_job().stages["add_rows"].added, 1)
+        self.assertEqual(report.run_id, 2)
+        self.assertEqual(report.stages["add_rows"].added, 1)
+        self.assertEqual(self.total("transactions"), len(ids) + 1)
+        self.assertEqual(self.total("runs", "state = 'completed'"), 2)
+        self.assertEqual(self.run_job().stages["add_rows"].added, 0)
 
     def test_one_run_at_a_time_and_an_expired_one(self):
         self.example()
@@ -1005,6 +1014,7 @@ class LedgerJobTests(unittest.TestCase):
             results(),
             {
                 ("account balance", "bank_a"): "NOT CHECKED",
+                ("account number", "bank_a"): "NOT CHECKED",
                 ("cash in hand", "cash"): "NOT CHECKED",
             },
         )
@@ -1015,7 +1025,7 @@ class LedgerJobTests(unittest.TestCase):
                SET statement_metadata = '{"closing_balance": "900"}',
                    statement_period_end = %s
                WHERE statement_uuid = %s""",
-            (DAY, self.statements["bank_a"]),
+            (DAY, self.statements["bank_a", None]),
         )
         self.admin.execute("""INSERT INTO ledger.accounts
                    (name, kind, institution_code, opening_balance,
@@ -1033,6 +1043,7 @@ class LedgerJobTests(unittest.TestCase):
             results(),
             {
                 ("account balance", "bank_a"): "OK",
+                ("account number", "bank_a"): "NOT CHECKED",
                 ("cash in hand", "cash"): "LOOK",
                 ("money owed", "Closed"): "LOOK",
                 ("money owed", "Open"): "OK",
@@ -1042,6 +1053,231 @@ class LedgerJobTests(unittest.TestCase):
         report = self.run_job()
         self.assertEqual(report.summary["balances_that_differ"], 1)
         self.assertEqual(report.summary["checks_to_look_at"], 3)
+
+    def account(self, name, kind, institution, *numbers, opening=0):
+        """An own account, with the numbers that a person lists for it."""
+        (account_id,) = self.one(
+            """INSERT INTO ledger.accounts
+                   (name, kind, institution_code, opening_balance,
+                    opening_date)
+               VALUES (%s, %s, %s, %s, '2025-04-01') RETURNING account_id""",
+            name,
+            kind,
+            institution,
+            opening,
+        )
+        for number in numbers:
+            self.admin.execute(
+                """INSERT INTO ledger.account_numbers
+                       (institution_code, last_digits, account_id)
+                   VALUES (%s, %s, %s)""",
+                (institution, number, account_id),
+            )
+        return account_id
+
+    def checks(self, name):
+        return dict(
+            self.admin.execute(
+                """SELECT item, result FROM ledger.v_checks
+                   WHERE check_name = %s""",
+                (name,),
+            ).fetchall()
+        )
+
+    def test_two_cards_of_one_bank(self):
+        """A statement of one card must not cover the alerts of the other."""
+        card = {"kind": "credit_card"}
+        # The same number can be masked in two ways, or cut off.
+        self.row("card_a", 70, "SHOP", number="4000XXXXXXXX1111", **card)
+        joined = self.alert("card_a", 70, "SHOP", number="XX111", **card)
+        other = self.alert("card_a", 90, "CAFE", number="2222", **card)
+        equal = self.alert("card_a", 70, "SHOP", number="2222", **card)
+        first = self.account("First", "card", "card_a", opening=5)
+        self.run_job()
+        # One account is known, so every row still belongs to it. The second
+        # number is reported and nothing is guessed.
+        self.assertEqual(self.view(notification_id=other)[-1], "review")
+        self.assertEqual(self.checks("account number"), {"card_a": "LOOK"})
+
+        self.admin.execute("TRUNCATE ledger.transactions CASCADE")
+        self.admin.execute("TRUNCATE ledger.open_records")
+        self.account("Second", "card", "card_a", "2222")
+        self.admin.execute(
+            """INSERT INTO ledger.account_numbers
+                   (institution_code, last_digits, account_id)
+               VALUES ('card_a', '1111', %s)""",
+            (first,),
+        )
+        self.run_job()
+        self.assertEqual(self.view(notification_id=joined)[-1], "matched")
+        for alert in (other, equal):
+            self.assertEqual(self.view(notification_id=alert)[-1], "unmatched")
+        self.assertEqual(self.open_records(), [])
+        self.assertEqual(self.checks("account number"), {"card_a": "OK"})
+        self.assertEqual(
+            self.checks("account balance"),
+            {"card_a, First": "NOT CHECKED", "card_a, Second": "NOT CHECKED"},
+        )
+        self.assertEqual(
+            self.admin.execute(
+                """SELECT spent, spent_in_alerts, purchases
+                FROM analytics.v_card_spends ORDER BY spent DESC"""
+            ).fetchall(),
+            [(70, 0, 1), (0, 160, 2)],
+        )
+
+    def test_equal_alerts_of_two_accounts_both_count(self):
+        """A repeated alert is one of the same account."""
+        self.account("First", "bank", "bank_a", "1111")
+        self.account("Second", "bank", "bank_a", "2222")
+        standing = {"comments": "Standing instruction"}
+
+        def alerts(amount, *others):
+            return [
+                self.alert("bank_a", amount, "PAYEE", **other)
+                for other in others
+            ]
+
+        # The same reference, or next to a standing instruction.
+        alerts(
+            50,
+            {"reference": "11", "number": "1111"},
+            {"reference": "11", "number": "2222"},
+        )
+        alerts(
+            60,
+            {"reference": "12", "number": "1111", **standing},
+            {"number": "2222", "minute": 1},
+        )
+        # These are of one account, or can be.
+        hidden = [
+            max(
+                alerts(
+                    70,
+                    {"reference": "13", "number": "XX1111"},
+                    {"reference": "13", "number": "1111"},
+                )
+            ),
+            max(
+                alerts(
+                    80,
+                    {"reference": "14", "number": "1111"},
+                    {"reference": "14"},
+                )
+            ),
+            alerts(
+                90,
+                {"reference": "15", "number": "1111", **standing},
+                {"number": "1111", "minute": 1},
+            )[1],
+        ]
+        self.run_job()
+
+        def in_review():
+            return sorted(
+                key
+                for (key,) in self.admin.execute(
+                    """SELECT notification_id::text FROM ledger.v_transactions
+                       WHERE match_state = 'review'"""
+                )
+            )
+
+        self.assertEqual(in_review(), sorted(hidden))
+
+        # The statement of one account explains only its own alert.
+        for number in ("1111", "2222"):
+            self.row("bank_a", 50, "PAYEE", number=number)
+            self.run_job()
+        self.assertEqual(
+            self.one("""SELECT count(*) FROM ledger.v_transactions
+                   WHERE amount = 50 AND match_state = 'matched'"""),
+            (2,),
+        )
+        self.assertEqual(
+            self.one("""SELECT count(*) FROM ledger.v_transactions
+                   WHERE amount = 50"""),
+            (2,),
+        )
+
+    def test_a_number_that_nobody_listed_is_never_guessed(self):
+        card = {"kind": "credit_card"}
+        self.account("First", "card", "card_a", "1111")
+        self.account("Second", "card", "card_a", "2111")
+        self.row("card_a", 70, "SHOP", number="1111", **card)
+        # Three digits fit both cards, and 3333 fits none.
+        unclear = self.alert("card_a", 90, "CAFE", number="XX111", **card)
+        unknown = self.alert("card_a", 80, "BOOKS", number="3333", **card)
+        self.run_job()
+        for alert in (unclear, unknown):
+            self.assertEqual(self.view(notification_id=alert)[-1], "review")
+        self.assertEqual(self.checks("account number"), {"card_a": "LOOK"})
+        self.assertIn(
+            "card_a, unknown account", self.checks("account balance")
+        )
+
+    def test_a_short_number_that_fits_two_cards_is_shown(self):
+        """Every number is listed, and still the alert names no card."""
+        card = {"kind": "credit_card"}
+        self.account("First", "card", "card_a", "1111")
+        self.account("Second", "card", "card_a", "2111")
+        self.row("card_a", 70, "SHOP", number="1111", **card)
+        self.row("card_a", 60, "BOOKS", number="2111", **card)
+        self.run_job()
+        self.assertEqual(self.checks("account number"), {"card_a": "OK"})
+        self.alert("card_a", 90, "CAFE", number="XX111", **card)
+        self.run_job()
+        self.assertEqual(
+            self.one("""SELECT result, finding FROM ledger.v_checks
+                WHERE check_name = 'account number'"""),
+            ("LOOK", "a short number fits several accounts"),
+        )
+
+    def test_an_empty_statement_hides_no_alert_of_another_card(self):
+        card = {"kind": "credit_card"}
+        self.account("First", "card", "card_a", "1111")
+        alert = self.alert("card_a", 90, "CAFE", number="1111", **card)
+        empty = self.document("card_a", "credit_card")
+        self.admin.execute(
+            """UPDATE source.bookkeeper_tracker
+               SET statement_period_start = %s, statement_period_end = %s
+               WHERE statement_uuid = %s""",
+            (DAY, DAY, empty),
+        )
+        self.run_job()
+        # It can only be the statement of this card.
+        self.assertEqual(self.view(notification_id=alert)[-1], "review")
+        spent = "SELECT sum(spent_in_alerts) FROM analytics.v_card_spends"
+        self.assertEqual(self.one(spent), (None,))
+
+        self.account("Second", "card", "card_a", "2222")
+        self.assertEqual(self.view(notification_id=alert)[-1], "unmatched")
+        self.assertEqual(self.one(spent), (90,))
+
+    def test_a_transfer_between_two_accounts_of_one_bank(self):
+        self.account("First", "bank", "bank_a", "1111", opening=5000)
+        self.account("Second", "bank", "bank_a", "2222")
+        sent = self.row("bank_a", 3000, "TO SELF", number="XX1111")
+        received = self.row(
+            "bank_a", 3000, "FROM SELF", direction="credit", number="XX2222"
+        )
+        for number, balance in (("XX1111", 2000), ("XX2222", 3000)):
+            self.admin.execute(
+                """UPDATE source.bookkeeper_tracker
+                   SET statement_period_end = %s, statement_metadata =
+                       jsonb_build_object('closing_balance', %s::text)
+                   WHERE statement_uuid = %s""",
+                (DAY, balance, self.statements["bank_a", number]),
+            )
+        self.run_job()
+        for row in (sent, received):
+            self.assertEqual(
+                self.view(source_record_id=row)[:2],
+                ("self transfer", "Own account"),
+            )
+        self.assertEqual(
+            self.checks("account balance"),
+            {"bank_a, First": "OK", "bank_a, Second": "OK"},
+        )
 
     def test_interest_dated_after_its_statement(self):
         """It is in the printed balance of the month before."""
@@ -1217,9 +1453,9 @@ class LedgerJobTests(unittest.TestCase):
             self.assertRaisesRegex(StageFailed, "check: source_rows_missing"),
         ):
             runner.run()
-        report = self.run_job()
-        self.assertTrue(report.resumed)
-        self.assertEqual(report.stages["add_rows"].added, 1)
+        rows = self.total("transactions")
+        self.assertTrue(self.run_job().resumed)
+        self.assertEqual(self.total("transactions"), rows + 1)
 
     def test_a_full_run_replaces_a_small_one(self):
         self.example()

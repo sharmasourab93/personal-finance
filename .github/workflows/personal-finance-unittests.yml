@@ -44,6 +44,33 @@ jobs:
       - name: Check Black formatting
         run: git ls-files -z '*.py' | xargs -0 python -m black --check --diff
 
+  lint:
+    name: Check code and types
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: uv.lock
+
+      # This also fails when uv.lock does not fit pyproject.toml.
+      - name: Install the locked versions
+        run: bash .github/scripts/install-locked.sh lint
+
+      - name: Check for mistakes
+        run: python -m ruff check --output-format github .
+
+      - name: Check types
+        run: python -m mypy
+
   privacy:
     name: Check for sensitive data
     runs-on: ubuntu-latest
@@ -98,10 +125,10 @@ jobs:
         with:
           python-version: "3.14"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: uv.lock
 
       - name: Install test dependencies
-        run: python -m pip install --disable-pip-version-check -e . --group email-reader-test --group schema-test
+        run: bash .github/scripts/install-locked.sh email-reader-test schema-test
 
       - name: Run tests
         env:
@@ -152,7 +179,7 @@ jobs:
       - name: Install test dependencies
         run: |
           test -x /usr/lib/postgresql/16/bin/initdb
-          python -m pip install -e . --group coverage "psycopg[binary]>=3.3,<4"
+          bash .github/scripts/install-locked.sh coverage database-test
       - name: Run synthetic writer checks on a private Unix socket
         env:
           COVERAGE_FILE: ${{ runner.temp }}/coverage.postgres-writer
@@ -182,7 +209,7 @@ jobs:
       - name: Install test dependencies
         run: |
           test -x /usr/lib/postgresql/16/bin/initdb
-          python -m pip install -e . --group coverage "psycopg[binary]>=3.3,<4"
+          bash .github/scripts/install-locked.sh coverage database-test
       - name: Run the ledger job on invented rows
         env:
           COVERAGE_FILE: ${{ runner.temp }}/coverage.postgres-ledger
@@ -268,7 +295,7 @@ jobs:
   # Require only this check in the branch rule. It always reports a result.
   tests-passed:
     name: tests-passed
-    needs: [formatting, privacy, select, tests, postgres, postgres-ledger, coverage]
+    needs: [formatting, lint, privacy, select, tests, postgres, postgres-ledger, coverage]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

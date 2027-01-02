@@ -1,6 +1,5 @@
 """Read the four-page Tier I year-to-date export from the NPS portal."""
 
-import re
 from datetime import date, timedelta
 from decimal import localcontext
 

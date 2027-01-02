@@ -52,6 +52,24 @@ class AlertTests(TestCase):
                 None,
             ),
             (
+                "another account of the same bank",
+                evidence("a", reference="1", account_id=1),
+                [evidence("r", reference="1", account_id=2)],
+                None,
+            ),
+            (
+                "the account decides",
+                evidence("a", account_id=1),
+                [evidence("r", account_id=2), evidence("s", account_id=1)],
+                "s",
+            ),
+            (
+                "an unknown account",
+                evidence("a"),
+                [evidence("r", account_id=2)],
+                "r",
+            ),
+            (
                 "other direction",
                 evidence("a"),
                 [evidence("r", direction="credit")],
@@ -100,6 +118,28 @@ class AlertTests(TestCase):
             ("one alert", [a], [r, s], {"a": "r"}),
             ("one row", [a, b], [r], {"a": "r"}),
             (
+                "two accounts",
+                [evidence("a", account_id=1), evidence("b", account_id=1)],
+                [
+                    evidence("r", account_id=2),
+                    evidence("s", account_id=1),
+                    evidence("t", account_id=1),
+                ],
+                {"a": "s", "b": "t"},
+            ),
+            (
+                "a known alert goes first",
+                [evidence("a"), evidence("b", account_id=1)],
+                [evidence("r", account_id=1), evidence("s", account_id=2)],
+                {"a": "s", "b": "r"},
+            ),
+            (
+                "a known row goes first",
+                [evidence("a", account_id=1), evidence("b", account_id=2)],
+                [evidence("r"), evidence("s", account_id=1)],
+                {"a": "s", "b": "r"},
+            ),
+            (
                 "a name goes first",
                 [
                     a,
@@ -130,6 +170,22 @@ class AlertTests(TestCase):
         alone = evidence("b", reference="7", is_repeat=True)
         self.assertEqual(match_alerts([alone], rows), {})
 
+    def test_equal_alerts_of_two_accounts_are_two_payments(self):
+        """One reference can be on both, and every row is found."""
+        rows = [evidence("r", account_id=1), evidence("s", account_id=2)]
+        known = [
+            evidence("b", reference="7", account_id=1),
+            evidence("c", reference="7", account_id=2),
+        ]
+        expected = {"b": "r", "c": "s"}
+        self.assertEqual(match_alerts(known, rows), expected)
+        # An alert without an account repeats one of them, and hides neither.
+        for saved in (None, 5):
+            unclear = evidence("a", reference="7", transaction_id=saved)
+            self.assertEqual(match_alerts([unclear, *known], rows), expected)
+        again = evidence("d", reference="7", account_id=2)
+        self.assertEqual(match_alerts([*known, again], rows), expected)
+
 
 class TransferTests(TestCase):
     def test_cards_come_before_banks(self):
@@ -141,6 +197,22 @@ class TransferTests(TestCase):
         (pair,) = match_transfers([paid, card, bank])
         self.assertEqual((pair.paid, pair.received), (paid, card))
         self.assertEqual(pair.reason, "Same amount, 2 days apart")
+
+    def test_two_accounts_of_one_bank(self):
+        for paid, received, expected in (
+            (1, 2, 1),
+            (1, 1, 0),
+            # The same bank and one unknown number can be one account.
+            (1, None, 0),
+        ):
+            with self.subTest(paid=paid, received=received):
+                pairs = match_transfers(
+                    [
+                        transaction(account_id=paid),
+                        transaction(direction="credit", account_id=received),
+                    ]
+                )
+                self.assertEqual(len(pairs), expected)
 
     def test_what_is_not_a_transfer(self):
         paid = transaction()
@@ -266,6 +338,17 @@ class RefundTests(TestCase):
                 bought = transaction(**purchase)
                 back = transaction(direction="credit", **credit)
                 found = match_refunds([back], [bought], lambda row: category)
+                self.assertEqual(len(found), expected)
+
+    def test_a_refund_belongs_to_the_card_of_its_purchase(self):
+        card = {"statement_type": "credit_card"}
+        bought = transaction(account_id=1, **card)
+        for account_id, expected in ((1, 1), (2, 0), (None, 1)):
+            with self.subTest(account_id=account_id):
+                back = transaction(
+                    direction="credit", account_id=account_id, **card
+                )
+                found = match_refunds([back], [bought], lambda row: None)
                 self.assertEqual(len(found), expected)
 
     def test_the_closest_purchase_and_a_rejected_one(self):

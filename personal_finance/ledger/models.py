@@ -24,6 +24,8 @@ class Evidence:
     currency: str
     description: str
     reference: str = ""
+    # None when the printed number does not say which own account it is.
+    account_id: int | None = None
     # The ledger row that already uses it, if there is one.
     transaction_id: int | None = None
     # A person decided or split that row, or a link uses it.
@@ -55,6 +57,8 @@ class Transaction:
     source_record_id: int | None = None
     notification_id: str | None = None
     cash_id: int | None = None
+    # None when the printed number does not say which own account it is.
+    account_id: int | None = None
     # Only a part of the source amount, because a person split it.
     is_part: bool = False
 
@@ -78,6 +82,20 @@ class Transaction:
     def is_open(self) -> bool:
         """Rules may decide it, because no person or match has."""
         return self.decided_by not in ("person", "match")
+
+
+def are_two_accounts(
+    one: Evidence | Transaction, other: Evidence | Transaction
+) -> bool:
+    """Whether two records certainly belong to different accounts.
+
+    One bank can hold several. An unknown account proves nothing.
+    """
+    return one.institution_code != other.institution_code or (
+        one.account_id is not None
+        and other.account_id is not None
+        and one.account_id != other.account_id
+    )
 
 
 @dataclass(frozen=True, slots=True)

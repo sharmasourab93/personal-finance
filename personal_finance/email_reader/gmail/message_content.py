@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from email.message import Message
 from html.parser import HTMLParser
@@ -12,6 +13,21 @@ from email_reader.core.models import EmailBodyPart, EmailContent
 from email_reader.gmail.response import _headers_by_name, _received_times
 
 BODY_TYPES = {"text/plain", "text/html"}
+# A real result has less than 1,000 characters.
+_MAX_RESULT_LENGTH = 4_000
+_METHOD = re.compile(r"([a-z]+)=[a-z]+(?:\s.*)?", re.DOTALL)
+# For example: dkim=pass header.i=@example.com header.s=s1 header.b=AbCd
+_PASSED = re.compile(
+    r"(?:dkim=pass\s+header\.(?:i=[^\s@]*@|d=)([a-z0-9.-]+)"
+    r"(?:\s+header\.[a-z]+=\S*)*"
+    r"|dmarc=pass\s+header\.from=([a-z0-9.-]+))"
+)
+# What Google found before the email was forwarded. For example:
+# arc=pass (i=2 dkim=pass dkdomain=example.com dmarc=pass fromdomain=example.com)
+_PASSED_BEFORE_FORWARDING = re.compile(
+    r"arc=pass\s+\(i=\d+(?:\s+[a-z]+=[a-z0-9._-]+)*"
+    r"\s+dmarc=pass\s+fromdomain=([a-z0-9.-]+)\)"
+)
 
 
 def part_headers(part: Mapping[str, Any]) -> dict[str, str]:
@@ -75,7 +91,95 @@ def message_content(
         subject=headers.get("subject", ""),
         received_at=received_at,
         parts=parts,
+        verified_domains=_verified_domains(payload.get("headers", [])),
     )
+
+
+def _verified_domains(headers: list[dict[str, str]]) -> tuple[str, ...]:
+    """Return the domains that Gmail itself checked with DMARC or DKIM.
+
+    Gmail adds its result above every header that came with the email. So only
+    the first one counts, because a sender can write the others.
+    """
+    found = next(
+        (
+            header["value"]
+            for header in headers
+            if header["name"].lower() == "authentication-results"
+        ),
+        "",
+    )
+    if len(found) > _MAX_RESULT_LENGTH:
+        return ()
+    # The sender chooses the words in quotes, and some of those in comments.
+    found = re.sub(r'"(?:[^"\\]|\\.)*"', "", found).lower()
+    server, *results = (
+        part.strip() for part in _without_comments(found).split(";")
+    )
+    methods = [
+        match[1] if (match := _METHOD.fullmatch(result)) else ""
+        for result in results
+    ]
+    # The address in the SPF result comes from the sender too. If it broke out
+    # of its place, the results are not only those that Google wrote.
+    if (
+        server != "mx.google.com"
+        or "" in methods
+        or any(methods.count(name) > 1 for name in ("arc", "spf", "dmarc"))
+        or re.search(r'[()"]', "".join(results))
+    ):
+        return ()
+    before_spf = methods.index("spf") if "spf" in methods else len(methods)
+    return (
+        *(
+            match[1] or match[2]
+            for number, result in enumerate(results)
+            if (match := _PASSED.fullmatch(result)) is not None
+            and (methods[number] == "dmarc" or number < before_spf)
+        ),
+        *(
+            _domains_before_forwarding(found, headers)
+            if "arc" in methods[:before_spf]
+            else ()
+        ),
+    )
+
+
+def _domains_before_forwarding(
+    found: str, headers: list[dict[str, str]]
+) -> tuple[str, ...]:
+    """Return the domain that passed DMARC before the email was forwarded.
+
+    Forwarding can break the signature of a genuine email. Google then repeats
+    its earlier result in a comment. Any server can seal such a result, so it
+    counts only when Google made every seal of the email.
+    """
+    seals = [
+        [
+            tag
+            for tag in re.sub(r"\s", "", header["value"]).split(";")
+            if tag.startswith("d=")
+        ]
+        for header in headers
+        if header["name"].lower() == "arc-seal"
+    ]
+    if not seals or any(seal != ["d=google.com"] for seal in seals):
+        return ()
+    for result in found.split(";"):
+        result = result.strip()
+        if result.startswith("spf="):
+            break
+        if match := _PASSED_BEFORE_FORWARDING.fullmatch(result):
+            return (match[1],)
+    return ()
+
+
+def _without_comments(text: str) -> str:
+    """Remove the comments in parentheses, also one inside another."""
+    comments = 1
+    while comments:
+        text, comments = re.subn(r"\([^()]*\)", " ", text)
+    return text
 
 
 def _body_parts(

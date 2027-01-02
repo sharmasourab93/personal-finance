@@ -47,6 +47,42 @@ SOURCE_BASELINE = {
 PRE_TRACKING_SCHEMA_SHA256 = (
     "dba7ccd6d26a54ac708d7c98b43a524327047f8e3480b623a18bf6b536031ccc"
 )
+# A file can hold only these statements. Anything else is refused, also when it
+# looks harmless, so a new kind is added here on purpose.
+ALLOWED_STATEMENTS = {
+    "AlterTableStmt",
+    "CallStmt",
+    "CommentStmt",
+    "CreateFunctionStmt",
+    "CreateStmt",
+    "CreateTrigStmt",
+    "DoStmt",
+    "DropStmt",
+    "GrantStmt",
+    "IndexStmt",
+    "InsertStmt",
+    "MergeStmt",
+    "SelectStmt",
+    "UpdateStmt",
+    "ViewStmt",
+}
+ALLOWED_TABLE_CHANGES = {
+    AlterTableType.AT_AddColumn,
+    AlterTableType.AT_AddConstraint,
+    AlterTableType.AT_AlterColumnType,
+    AlterTableType.AT_ColumnDefault,
+    AlterTableType.AT_DropConstraint,
+    AlterTableType.AT_DropNotNull,
+    AlterTableType.AT_SetNotNull,
+    AlterTableType.AT_ValidateConstraint,
+}
+# They hold no stored data.
+ALLOWED_DROPS = {
+    ObjectType.OBJECT_FUNCTION,
+    ObjectType.OBJECT_INDEX,
+    ObjectType.OBJECT_TRIGGER,
+    ObjectType.OBJECT_VIEW,
+}
 # Statements that the checks cannot prove safe. A file that has any of them must
 # name them in its opening comment, such as "-- Reviewed: update, column type".
 UPDATE = "update"
@@ -174,6 +210,8 @@ class MigrationChecks(Visitor):
     Statements that could delete stored data are rejected. Those that could
     change it, or hide such a change, are collected in ``needs_review``. This
     does not inspect procedural bodies, dynamic SQL or data conversions.
+    ``check_migration`` also refuses every kind of statement that is not in
+    ``ALLOWED_STATEMENTS``.
     """
 
     def __init__(self):
@@ -216,12 +254,10 @@ class MigrationChecks(Visitor):
             self.needs_review.add(UPDATE)
 
     def visit_DropStmt(self, ancestors, node):
-        if node.behavior == DropBehavior.DROP_CASCADE or node.removeType in {
-            ObjectType.OBJECT_SCHEMA,
-            ObjectType.OBJECT_TABLE,
-            ObjectType.OBJECT_FOREIGN_TABLE,
-            ObjectType.OBJECT_MATVIEW,
-        }:
+        if (
+            node.behavior == DropBehavior.DROP_CASCADE
+            or node.removeType not in ALLOWED_DROPS
+        ):
             raise ValueError("Automatic migrations cannot drop stored data")
 
     def visit_AlterTableCmd(self, ancestors, node):
@@ -231,6 +267,11 @@ class MigrationChecks(Visitor):
         ):
             raise ValueError(
                 "Automatic migrations cannot drop columns or cascade"
+            )
+        if node.subtype not in ALLOWED_TABLE_CHANGES:
+            kind = AlterTableType(node.subtype).name.removeprefix("AT_")
+            raise ValueError(
+                f"Automatic migrations cannot change a table with {kind}"
             )
         if node.subtype == AlterTableType.AT_AlterColumnType:
             self.needs_review.add(COLUMN_TYPE)
@@ -276,6 +317,10 @@ def check_migration(name, sql):
     checks = MigrationChecks()
     statements = parse_sql(sql)
     checks(statements)
+    for raw in statements:
+        kind = type(raw.stmt).__name__
+        if kind not in ALLOWED_STATEMENTS:
+            raise ValueError(f"Automatic migrations cannot use {kind}")
     if name.startswith(f"{REPEATABLE}/"):
         check_repeatable(statements)
     reviewed = REVIEWED_BEFORE_MARKERS.get(name) or reviewed_items(sql)

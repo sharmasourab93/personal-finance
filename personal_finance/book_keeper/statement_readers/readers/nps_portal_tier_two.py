@@ -1,6 +1,5 @@
 """Tier II portal export with a complete POP to DIRECT scheme conversion."""
 
-import re
 from datetime import date, timedelta
 from decimal import localcontext
 

@@ -49,11 +49,14 @@ jobs:
           PREVIEW_ONLY: ${{ inputs.preview_only }}
           TEMPLATE_FILE: infra/cfn/monitoring.yml
           PARAMETER_FILE: infra/params/monitoring.json
+          # Optional. Without this secret, the alarms only show on the dashboard.
+          ALARM_EMAIL: ${{ secrets.ALARM_EMAIL }}
         run: |
           set -euo pipefail
           aws cloudformation validate-template --template-body "file://$TEMPLATE_FILE" >/dev/null
           parameter_lines="$(jq -er '.[] | "\(.ParameterKey)=\(.ParameterValue)"' "$PARAMETER_FILE")"
           mapfile -t parameters <<< "$parameter_lines"
+          parameters+=("AlarmEmail=$ALARM_EMAIL")
           deploy_args=(
             --stack-name "personal-finance-$ENV_NAME-monitoring"
             --template-file "$TEMPLATE_FILE"

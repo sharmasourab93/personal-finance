@@ -11,8 +11,18 @@ from ledger.storage.database import Database
 _CLOSE = "interval '10 minutes'"
 
 
+# The own account of each printed number, read once for each query.
+NUMBERS = """numbers AS MATERIALIZED (
+                       SELECT institution_code, account_reference, account_id
+                       FROM ledger.v_account_references
+                   )"""
+
+
 def same_payment(alert: str, other: str) -> str:
-    """Whether two alerts have the same reference, amount and day."""
+    """Whether two alerts have the same reference, amount and day.
+
+    The query needs NUMBERS.
+    """
     plain = "upper(ltrim(regexp_replace({}.reference_number, '\\W', '', 'g'), '0'))"
     return f"""({_equal_alerts(alert, other)}
         AND {plain.format(alert)} <> ''
@@ -21,6 +31,8 @@ def same_payment(alert: str, other: str) -> str:
 
 def repeats_standing_instruction(alert: str) -> str:
     """Whether an alert without details repeats a standing instruction.
+
+    The query needs NUMBERS.
 
     One bank announces such a payment twice, and only the first alert has a
     reference. Each standing instruction explains one other alert, so a second
@@ -57,7 +69,26 @@ def _equal_alerts(alert: str, other: str) -> str:
             "transaction_date",
         )
     )
-    return f"{equal} AND {other}.notification_id <> {alert}.notification_id"
+    return f"""{equal} AND {other}.notification_id <> {alert}.notification_id
+        -- Two accounts of one bank. An unknown account proves nothing.
+        AND NOT EXISTS (
+            SELECT 1 FROM numbers AS one
+            JOIN numbers AS two USING (institution_code)
+            WHERE one.institution_code = {alert}.institution_code
+              AND one.account_reference
+                  = coalesce({alert}.account_reference, '')
+              AND two.account_reference
+                  = coalesce({other}.account_reference, '')
+              AND one.account_id <> two.account_id
+        )"""
+
+
+def _own_account(source: str) -> str:
+    """Join the own account that the printed number belongs to as a."""
+    return f"""LEFT JOIN numbers AS a
+                      ON a.institution_code = {source}.institution_code
+                     AND a.account_reference
+                         = coalesce({source}.account_reference, '')"""
 
 
 def _ledger_row(column: str, source: str) -> str:
@@ -97,12 +128,13 @@ class EvidenceStore:
         """Alerts without a statement row, in the ledger or new."""
         return _evidence(
             self._db.pages(
-                f"""SELECT n.notification_id::text AS key, n.institution_code,
+                f"""WITH {NUMBERS}
+                    SELECT n.notification_id::text AS key, n.institution_code,
                            n.transaction_date, n.direction,
                            n.amount::text AS amount, n.currency,
                            n.description,
                            coalesce(n.reference_number, '') AS reference,
-                           t.transaction_id, t.is_used, t.is_counted,
+                           a.account_id, t.transaction_id, t.is_used, t.is_counted,
                            EXISTS (
                                SELECT 1 FROM ledger.transactions AS o
                                JOIN source.transaction_notifications AS m
@@ -112,6 +144,7 @@ class EvidenceStore:
                                  AND {same_payment("n", "m")}
                            ) AS is_repeat
                     FROM source.transaction_notifications AS n
+                    {_own_account("n")}
                     {_ledger_row("notification_id", "n")}
                     WHERE n.transaction_date >= CAST(:first_day AS date)
                       AND n.ingested_at < CAST(:cutoff AS timestamptz)
@@ -126,14 +159,16 @@ class EvidenceStore:
         """Statement rows without an alert, in the ledger or new."""
         return _evidence(
             self._db.pages(
-                f"""SELECT s.source_record_id::text AS key, s.institution_code,
+                f"""WITH {NUMBERS}
+                    SELECT s.source_record_id::text AS key, s.institution_code,
                            s.transaction_date, s.direction,
                            s.amount::text AS amount, s.currency,
                            s.description,
                            coalesce(s.reference_number, '') AS reference,
-                           t.transaction_id, t.is_used, t.is_counted
+                           a.account_id, t.transaction_id, t.is_used, t.is_counted
                     FROM source.source_tracker AS s
                     JOIN source.bookkeeper_tracker AS b USING (statement_uuid)
+                    {_own_account("s")}
                     {_ledger_row("source_record_id", "s")}
                     WHERE b.status = 'COMPLETED'
                       AND b.completed_at < CAST(:cutoff AS timestamptz)

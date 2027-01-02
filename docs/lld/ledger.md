@@ -79,6 +79,19 @@ An alert finds its statement row by the same account, currency, direction and am
 3. The only candidate on that day, and then the only one within 3 days
 4. Equal payments on one day each take one of the equal rows
 
+**Several accounts or cards at one bank.** With one account, every row of the bank belongs to it. For a second one, a person adds
+it to `accounts`, and lists the last four digits of both in `account_numbers`. An add-on or a replaced card is one more number of
+the same account. From then on:
+
+- Two records of different accounts are never matched, and a transfer between two accounts of one bank is found.
+- Two equal alerts of different accounts are two payments, and neither is a duplicate.
+- A statement covers only the alerts of its own account, so the others stay in the totals.
+- A number that is not listed, or fits two accounts, stays unknown. Its rows are treated as before, and the check
+  `account number` shows it.
+- A statement without rows names no account. It covers no alerts, and its balance is not compared.
+
+Fixed deposits are still matched for the whole bank.
+
 The row keeps its category when the statement arrives. An alert that seems to repeat another one is marked as
 `suspected_duplicate` and left out of the totals until its statement shows what is right. Set the record to `ignored` when the
 payment is real.
@@ -170,12 +183,14 @@ stage saves its rows and its `done` mark together.
 | Last run | The next start |
 |---|---|
 | Completed, or abandoned by a person | Begins a new run |
-| Failed or crashed | Continues the same run at the first stage that is not done |
+| Failed or crashed | Continues the same run at the first stage that is not done. A full run then does a new one too. |
 | Only open records, and a full run is asked for | Replaces it with a full run |
 | Failed because source rows were missing | Repeats every stage of the same run |
 | Still running | Stops. A crashed run blocks others for 20 minutes after its last stage began. |
 
 A run has a cutoff, the time at which it began. Statement rows and alerts that arrive later wait for the next run.
+A continued run keeps its old cutoff, which is why a new run follows it. If the time is too short for both, the start fails, and the
+next one goes on.
 
 ### 6.2 Trying again
 
@@ -192,7 +207,8 @@ never a good result.
 
 | Check | Compares |
 |---|---|
-| `account balance` | The ledger with the last printed balance of each bank and card |
+| `account balance` | The ledger with the last printed balance of each account and card |
+| `account number` | The numbers on the documents with `account_numbers` |
 | `cash in hand` | That cash is never below zero |
 | `money owed` | That a due is not below zero, and that a closed one is zero |
 | `loan schedule` | The balance after each instalment |
@@ -220,6 +236,7 @@ Each line of the log is JSON with an `event`:
 |---|---|
 | `ledger_requested`, `database_ready` | What was asked for, and how long Aurora took to wake up |
 | `ledger_run_started`, `ledger_run_resumed` | The run number, and how many stages were done already |
+| `ledger_new_rows_follow` | An old run is finished, and a new one begins |
 | `ledger_stage_started`, `ledger_stage_finished` | Each stage with its counts and its time |
 | `ledger_stage_retried`, `ledger_stage_failed`, `ledger_start_failed` | The reason, and the line of code |
 | `ledger_finished` | The counts of the whole run |

@@ -40,20 +40,96 @@ known_first_party = [
     "tests",
 ]
 
+[tool.ruff]
+target-version = "py314"
+
+[tool.ruff.lint]
+# Real mistakes only. Black and isort decide the format.
+select = ["B", "E9", "F"]
+# The readers compare the lengths themselves before they zip two lists.
+ignore = ["B905", "B911"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B008", "B023"]
+
+[tool.mypy]
+python_version = "3.14"
+mypy_path = "personal_finance"
+packages = ["book_keeper", "email_reader", "ledger"]
+ignore_missing_imports = true
+
+# These files had findings when type checking began. Correct a file, then remove
+# it from this list. Never add one.
+[[tool.mypy.overrides]]
+module = [
+    "book_keeper.database_writer.aurora_client",
+    "book_keeper.database_writer.aurora_writer",
+    "book_keeper.investments.assets",
+    "book_keeper.investments.checks",
+    "book_keeper.investments.pension",
+    "book_keeper.lambda_handler",
+    "book_keeper.notifications",
+    "book_keeper.statement_readers.readers.bank_accounts.bank_statement_builder",
+    "book_keeper.statement_readers.readers.bank_accounts.hdfc_bank_statement_reader",
+    "book_keeper.statement_readers.readers.cdsl_cas.demat",
+    "book_keeper.statement_readers.readers.cdsl_cas.funds",
+    "book_keeper.statement_readers.readers.cdsl_cas.pages",
+    "book_keeper.statement_readers.readers.cdsl_cas.reader",
+    "book_keeper.statement_readers.readers.cdsl_cas.sections",
+    "book_keeper.statement_readers.readers.credit_cards.federal_credit_card_reader",
+    "book_keeper.statement_readers.readers.credit_cards.hdfc_credit_card_reader",
+    "book_keeper.statement_readers.readers.credit_cards.icici_credit_card_reader",
+    "book_keeper.statement_readers.readers.credit_cards.sbi_credit_card_reader",
+    "book_keeper.statement_readers.statement_extraction_service",
+    "book_keeper.upload_salary",
+    "email_reader.core.attachment_selection",
+    "email_reader.dynamodb.attribute_codec",
+    "email_reader.dynamodb.email_reader_dynamodb_api",
+    "email_reader.dynamodb.extraction_repository",
+    "email_reader.email_discovery",
+    "email_reader.email_extraction",
+    "email_reader.file_processor.vested",
+    "email_reader.gmail.authentication",
+    "email_reader.gmail.gmail_reader",
+    "email_reader.gmail.message_content",
+    "ledger.assets.abroad",
+    "ledger.assets.bonds",
+    "ledger.assets.demat",
+    "ledger.assets.entries",
+    "ledger.assets.funds",
+    "ledger.assets.metals",
+    "ledger.assets.retirement",
+    "ledger.assets.shares",
+    "ledger.calculate_gains",
+    "ledger.categories.rules",
+    "ledger.gains.calculate",
+    "ledger.gains.facts",
+    "ledger.gains.lots",
+    "ledger.matching.alerts",
+    "ledger.matching.loan",
+    "ledger.matching.payments",
+    "ledger.stages",
+    "ledger.stages.assets",
+    "ledger.stages.cash",
+    "ledger.stages.dues",
+    "ledger.stages.transfers",
+    "ledger.storage.aurora",
+    "ledger.storage.gains",
+    "ledger.storage.transactions",
+]
+ignore_errors = true
+
 [project]
 name = "personal-finance"
 version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
     "boto3>=1.43.114",
-    "google>=3.0.0",
     "google-api-python-client>=2.201.0",
     "google-auth>=2.0.0",
     "google-auth-oauthlib>=1.5.0",
-    "googleapi>=0.1.0",
     "pdfplumber==0.11.10",
     "pypdf[crypto]>=6.0.0",
-    "pytesseract>=0.3.13",
 ]
 
 [dependency-groups]
@@ -62,7 +138,13 @@ format = [
     "black==26.10.1",
     "isort==9.0.2",
 ]
+# Pinned for the same reason: a new version can find new problems.
+lint = [
+    "mypy==2.5.0",
+    "ruff==0.17.8",
+]
 schema-test = ["pglast>=7.25,<8"]
+database-test = ["psycopg[binary]>=3.3,<4"]
 email-reader-test = [
     "pytest>=9.0",
     "pytest-cov>=7.1",

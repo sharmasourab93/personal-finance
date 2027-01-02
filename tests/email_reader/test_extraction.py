@@ -698,7 +698,18 @@ def test_coin_reservation_and_masked_logging(
         "Coin by Zerodha - Allotment report - 01-01-2026",
         "",
         (EmailBodyPart("text/html", html),),
+        verified_domains=("zerodha.net",),
     )
+    # The same email, but Gmail did not confirm who sent it.
+    for verified in ((), ("example.com",), ("notzerodha.net",)):
+        ports.reader.read_message.return_value = EmailMessage(
+            _IDENTITY["message_id"],
+            (),
+            replace(content, verified_domains=verified),
+        )
+        result = extraction.run(**_IDENTITY)
+        assert result.error_code == "unverified_notification_sender"
+        ports.storage.put_metadata.assert_not_called()
     ports.reader.read_message.return_value = EmailMessage(
         _IDENTITY["message_id"], (), content
     )
@@ -956,7 +967,7 @@ def test_each_investment_label_uses_its_own_rules():
     from email_reader.core import attachment_selection as selection
     from email_reader.email_discovery import _is_eligible
     from email_reader.file_processor.coin import COIN_LABELS
-    from email_reader.file_processor.notification_processor import (
+    from email_reader.file_processor.notifications import (
         notification_template,
     )
     from email_reader.file_processor.vested import VESTED_LABELS
