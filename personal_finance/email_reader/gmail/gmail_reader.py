@@ -490,7 +490,7 @@ class GmailReader(EmailReader):
             )
             metadata = self._execute(
                 "get_message_structure",
-                lambda: self.get_client(connection_id)
+                lambda fields=fields: self.get_client(connection_id)
                 .users()
                 .messages()
                 .get(userId="me", id=message_id, format="full", fields=fields),

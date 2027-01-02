@@ -37,7 +37,7 @@ that did not run.
 
 - **An applied file never changes.** The runner compares its checksum and refuses an edited one. A change is always a new file.
   Only `quality` can be edited, because it holds checks and is applied again.
-- **Stored data is protected.** Direct statements that delete rows, or drop tables or columns, are refused.
+- **Stored data is protected.** Only known kinds of statements are accepted, and none of them deletes rows, tables or columns.
 - **Risky steps need a review.** A file with an update, a changed column type or procedural code must name it in its first
   comment.
 
@@ -46,6 +46,7 @@ that did not run.
 | Path | Contents |
 |---|---|
 | [`deploy.py`](deploy.py) | The runner |
+| [`set_logins.py`](set_logins.py) | Sets the passwords of the database roles, in the [logins workflow](../../.github/workflows/deploy-database-logins.yml) |
 | [`sql/`](sql) | The migrations, one folder for each schema |
 | [`review/`](review) | Queries that a person runs by hand, to find gaps and compare records. They are never deployed. |
 

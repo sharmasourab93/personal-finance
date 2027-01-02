@@ -22,7 +22,8 @@ flowchart TD
     extract --> bucket[("S3")]
 ```
 
-1. **Discover.** It reads each label from its last checkpoint, and records every new message once.
+1. **Discover.** It reads each label from 90 days before its last checkpoint, and records every new message once. So an email
+   that gets its label late is found too.
 2. **Queue.** Each new record becomes one task, so that one failed email can be tried again alone.
 3. **Extract.** The attached PDF is stored. An alert or investment email becomes JSON with only the fields that are needed.
 

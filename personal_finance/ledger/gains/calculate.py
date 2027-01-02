@@ -31,7 +31,7 @@ from ledger.gains.facts import (
 from ledger.gains.lots import Demerger
 from ledger.gains.lots import Event as LotEvent
 from ledger.gains.lots import Lot, Move, Trade, match_lots
-from ledger.models import FIRST_DAY, SourceKey
+from ledger.models import FIRST_DAY
 
 # CDSL can leave out the last decimals of a unit.
 _SAME_UNITS = Decimal("0.01")
