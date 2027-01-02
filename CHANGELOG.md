@@ -4,6 +4,11 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
+### A database snapshot each month
+
+- On the 25th at 03:30 India time, after the ledger run, a schedule takes a full snapshot of the database. It replaces the one
+  of two months ago, so the last two months are kept. The automatic backups of the last 7 days do not change.
+
 ### Several accounts at one bank, and safer monthly runs
 
 - **Accounts:** the ledger can keep two accounts or cards of one bank apart. List their last four digits in

@@ -347,7 +347,7 @@ There is no public API. The modules communicate through events, which carry refe
 
 ### 9.1 Schedules
 
-All schedules are in [one file](../infra/params/email-discovery-schedules.json), with their times in India time. A
+The schedules of events are in [one file](../infra/params/email-discovery-schedules.json), with their times in India time. A
 person can also start any of them, on or off, with the [Invoke Scheduled Event](../.github/workflows/invoke-email-discovery.yml) pipeline.
 
 | Event | When | State |
@@ -356,10 +356,14 @@ person can also start any of them, on or off, with the [Invoke Scheduled Event](
 | One event for each label | Only through the pipeline | Off |
 | `LEDGER_RUN` | The 25th of each month at 02:45 | On |
 | `LEDGER_CHECK`, `LEDGER_OPEN_RECORDS`, `LEDGER_ABANDON` | Only through the pipeline | Off |
+| `SNAPSHOT_ODD_MONTH_...`, `SNAPSHOT_EVEN_MONTH_...` | The 25th of each month, delete at 03:10 and create at 03:30 | On |
 
 - **Why the 25th:** the slowest bank statements of the month before have normally arrived, and so have the card bills that
   hold the end of that month. A later statement is collected in the next month.
 - **Why 02:45:** the scans and BookKeeper need about 10 minutes. The ledger does not check that they have finished.
+- **Monthly snapshot:** a full copy of the database. Odd and even months each have one snapshot, and the new one replaces the
+  one of two months ago, so the month before is always kept. These are not events, so they are in the
+  [template](../infra/cfn/eventbridge.yml) and not in the pipeline. The automatic backups cover the last 7 days.
 - **Change a schedule:** edit the file and run **Deploy Personal Finance EventBridge** with the preview option off.
 - **Run an event now:** run the **Invoke Scheduled Event** pipeline and choose its name. A successful run means that the event
   was sent, so check the logs for the result.
