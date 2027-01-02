@@ -131,9 +131,7 @@ class AuroraClient:
         self._request = {
             "resourceArn": connection["cluster_arn"],
             "database": connection["database_name"],
-            # The Lambda has its own login. The connection is shared.
-            "secretArn": os.environ.get("AURORA_SECRET_ARN")
-            or connection["secret_arn"],
+            "secretArn": connection["secret_arn"],
         }
         # Local recovery may use a different role for Aurora and S3.
         aws = session or boto3

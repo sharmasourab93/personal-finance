@@ -46,7 +46,6 @@ that did not run.
 | Path | Contents |
 |---|---|
 | [`deploy.py`](deploy.py) | The runner |
-| [`set_logins.py`](set_logins.py) | Sets the passwords of the database roles, in the [logins workflow](../../.github/workflows/deploy-database-logins.yml) |
 | [`sql/`](sql) | The migrations, one folder for each schema |
 | [`review/`](review) | Queries that a person runs by hand, to find gaps and compare records. They are never deployed. |
 

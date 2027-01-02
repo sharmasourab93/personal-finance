@@ -440,7 +440,7 @@ The [monitoring guide](monitoring.md) explains each alarm, each reason and what 
 
 Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub Actions](../.github/workflows), in this order:
 
-1. Network, then storage, messaging and the database, with its migrations and logins
+1. Network, then storage, messaging and the database
 2. Email Reader and BookKeeper
 3. Ledger
 4. EventBridge, which needs the Email Reader and the ledger

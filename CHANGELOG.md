@@ -14,7 +14,7 @@ Notable changes to this project, newest first, with the pull request and the mer
   longer holds back the others of its label.
 - **Alerts:** an alert is saved only if Gmail confirmed its sender.
 - **Alarms** can send an email. See [Emails](docs/monitoring.md#emails).
-- **Migrations:** the runner accepts only known kinds of statements. A new workflow manages the database logins.
+- **Migrations:** the runner accepts only known kinds of statements.
 - **Dependencies:** `uv.lock` fixes every version for the tests and the Lambda packages. Three unused packages are gone.
 - Pull requests are also checked with Ruff and mypy.
 

@@ -203,11 +203,6 @@ Resources:
             - IncludeAuroraConnection
             - !Sub "/${ProjectName}/${EnvironmentName}/book-keeper/aurora-connection"
             - !Ref "AWS::NoValue"
-          # Replaces the login that the connection names.
-          AURORA_SECRET_ARN: !If
-            - IncludeAuroraConnection
-            - !Ref AuroraSecretArn
-            - !Ref "AWS::NoValue"
           # Email alerts are accepted only from this bucket and prefix.
           INPUT_BUCKET:
             Fn::ImportValue: !Sub "${ProjectName}-${EnvironmentName}-attachment-bucket-name"
