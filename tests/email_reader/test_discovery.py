@@ -22,6 +22,8 @@ from email_reader.gmail import GmailReader
 _CONNECTION = "fixture-account"
 _LABELS_TABLE = "fixture-labels"
 _TRANSACTIONS_TABLE = "fixture-transactions"
+# Every scan starts 90 days behind its checkpoint, in milliseconds.
+_LOOK_BACK = 90 * 24 * 60 * 60 * 1000
 
 
 _BANK = "Bank/ICICI"
@@ -232,10 +234,91 @@ def test_pdf_metadata_failure_blocks_checkpoint_and_registration(
     store.update_fields.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "error",
+    ["message_structure_too_deep", "invalid_gmail_response"],
+)
+def test_one_bad_message_does_not_hold_back_the_others(
+    discovery, store, reader, caplog, error
+):
+    checkpoint = _LOOK_BACK + 1000
+    store.get_items.return_value = [
+        label(Processed=True, max_timestamp=checkpoint)
+    ]
+    reader.iter_messages.side_effect = lambda *args, **kwargs: iter(
+        [{"id": "bad"}, {"id": "good"}]
+    )
+    good = message("good", _LOOK_BACK + 3000)
+    reader.get_message_metadata.side_effect = [GmailReaderError(error), good]
+
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run(_NOTIFICATIONS)
+
+    # It is saved, but the scan still fails so that a person sees it.
+    assert store.insert_email.call_args.args[1]["message_id"] == "good"
+    assert [row["code"] for row in raised.value.failures] == [error]
+    assert "message_id=bad" in caplog.text
+    # The checkpoint stays, so the next scan finds the bad one again.
+    store.update_fields.assert_not_called()
+
+    store.get_email.side_effect = lambda table, connection, message_id: (
+        {"internal_date_ms": _LOOK_BACK + 3000}
+        if message_id == "good"
+        else None
+    )
+    reader.get_message_metadata.side_effect = [
+        message("bad", _LOOK_BACK + 2000)
+    ]
+    discovery.run(_NOTIFICATIONS)
+    assert store.insert_email.call_args.args[1]["message_id"] == "bad"
+    assert store.update_fields.call_args.args[2] == {
+        "Processed": True,
+        "max_timestamp": _LOOK_BACK + 3000,
+    }
+
+
+def test_a_problem_of_the_mailbox_still_stops_the_scan(
+    discovery, store, reader
+):
+    reader.iter_messages.return_value = iter([{"id": "one"}, {"id": "two"}])
+    reader.get_message_metadata.side_effect = GmailReaderError(
+        "gmail_temporarily_unavailable"
+    )
+    with pytest.raises(DiscoveryError):
+        discovery.run(_NOTIFICATIONS)
+    # It is tried again, but the next message is not.
+    assert {
+        item.args[1] for item in reader.get_message_metadata.call_args_list
+    } == {"one"}
+
+
+def test_an_email_that_was_labelled_late_is_found(discovery, store, reader):
+    """It is older than the checkpoint, which never moves back."""
+    checkpoint = 2 * _LOOK_BACK
+    store.get_items.return_value = [
+        label(Processed=True, max_timestamp=checkpoint)
+    ]
+    reader.iter_messages.return_value = iter([{"id": "late"}, {"id": "old"}])
+    reader.get_message_metadata.side_effect = [
+        message("late", _LOOK_BACK),
+        message("old", _LOOK_BACK - 1),
+    ]
+
+    result = discovery.run(_NOTIFICATIONS)
+
+    assert (
+        reader.iter_messages.call_args.kwargs["query"]
+        == f"after:{_LOOK_BACK // 1000 - 1}"
+    )
+    store.insert_email.assert_called_once()
+    assert store.insert_email.call_args.args[1]["message_id"] == "late"
+    assert result["labels"][0]["max_timestamp"] == checkpoint
+
+
 def test_pdf_scan_cannot_skip_older_transactions_on_the_same_label(
     discovery, store, reader
 ):
-    row = label(Processed=True, max_timestamp=1000)
+    row = label(Processed=True, max_timestamp=_LOOK_BACK + 1000)
     store.get_items.return_value = [row]
 
     def update(table_name, key, fields, *, conditions):
@@ -247,10 +330,12 @@ def test_pdf_scan_cannot_skip_older_transactions_on_the_same_label(
         iter([{"id": "transaction"}]),
     ]
     reader.get_pdf_message_metadata.side_effect = [
-        message("statement", 6000),
+        message("statement", _LOOK_BACK + 6000),
         None,
     ]
-    reader.get_message_metadata.return_value = message("transaction", 3000)
+    reader.get_message_metadata.return_value = message(
+        "transaction", _LOOK_BACK + 3000
+    )
 
     discovery.run({"label": _BANK, "has_attachment": True})
     discovery.run({"label": _BANK, "has_attachment": False})
@@ -259,8 +344,8 @@ def test_pdf_scan_cannot_skip_older_transactions_on_the_same_label(
         request.args[1]["message_id"]
         for request in store.insert_email.call_args_list
     ] == ["statement", "transaction"]
-    assert row["max_timestamp"] == 3000
-    assert row["pdf_max_timestamp"] == 6000
+    assert row["max_timestamp"] == _LOOK_BACK + 3000
+    assert row["pdf_max_timestamp"] == _LOOK_BACK + 6000
     assert store.update_fields.call_args_list[0].kwargs["conditions"] == {
         "Label_Name": _BANK,
         "PdfProcessed": None,
@@ -347,7 +432,13 @@ def test_projection_is_metadata_only_and_checkpoint_is_last(
 
 
 @pytest.mark.parametrize(
-    "cutoff", [2001, Decimal("2001"), "2001", "1970-01-01T01:00:02.001+01:00"]
+    "cutoff",
+    [
+        _LOOK_BACK + 2001,
+        Decimal(_LOOK_BACK + 2001),
+        str(_LOOK_BACK + 2001),
+        "1970-04-01T01:00:02.001+01:00",
+    ],
 )
 def test_incremental_boundary_retains_duplicates_but_ignores_old_missing_and_moved(
     discovery, store, reader, cutoff
@@ -362,8 +453,8 @@ def test_incremental_boundary_retains_duplicates_but_ignores_old_missing_and_mov
     reader.get_message_metadata.side_effect = [
         message("old", 2000),
         message("boundary", 2001),
-        message("new", 2500),
-        message("moved", 3000, "another-label"),
+        message("new", _LOOK_BACK + 2500),
+        message("moved", _LOOK_BACK + 3000, "another-label"),
         GmailReaderError("message_not_found"),
     ]
     store.insert_email.side_effect = [True, False]
@@ -383,10 +474,13 @@ def test_incremental_boundary_retains_duplicates_but_ignores_old_missing_and_mov
             "label_id": "bank",
             "registered": 1,
             "skipped": 4,
-            "max_timestamp": 2500,
+            "max_timestamp": _LOOK_BACK + 2500,
         },
     ]
-    assert store.update_fields.call_args.args[2]["max_timestamp"] == 2500
+    assert (
+        store.update_fields.call_args.args[2]["max_timestamp"]
+        == _LOOK_BACK + 2500
+    )
     assert (
         store.update_fields.call_args.kwargs["conditions"]["max_timestamp"]
         == cutoff
@@ -403,7 +497,12 @@ def test_incremental_boundary_retains_duplicates_but_ignores_old_missing_and_mov
             None,
             {"Processed": True, "max_timestamp": 0},
         ),
-        (label(Processed=True, max_timestamp=9999), "after:8", 9999, None),
+        (
+            label(Processed=True, max_timestamp=_LOOK_BACK + 9999),
+            "after:8",
+            _LOOK_BACK + 9999,
+            None,
+        ),
         (label(Processed=True, max_timestamp=1), None, 1, None),
         (label(Processed=True, max_timestamp=0), None, None, None),
     ],
@@ -666,7 +765,7 @@ def test_late_page_failure_retries_from_the_previous_checkpoint(
         else ("Processed", "max_timestamp")
     )
     store.get_items.return_value = [
-        label(**{processed_field: True, timestamp_field: 1000})
+        label(**{processed_field: True, timestamp_field: _LOOK_BACK + 1000})
     ]
     event = {"has_attachment": pdf_only}
 
@@ -684,9 +783,9 @@ def test_late_page_failure_retries_from_the_previous_checkpoint(
         else reader.get_message_metadata
     )
     metadata.side_effect = [
-        message("first", 2000),
-        message("first", 2000),
-        message("second", 3000),
+        message("first", _LOOK_BACK + 2000),
+        message("first", _LOOK_BACK + 2000),
+        message("second", _LOOK_BACK + 3000),
     ]
     store.insert_email.side_effect = [True, False, True]
 
@@ -711,17 +810,17 @@ def test_late_page_failure_retries_from_the_previous_checkpoint(
             "label_id": "bank",
             "registered": 1,
             "skipped": 1,
-            "max_timestamp": 3000,
+            "max_timestamp": _LOOK_BACK + 3000,
         }
     ]
     store.update_fields.assert_called_once_with(
         _LABELS_TABLE,
         {"connection_id": _CONNECTION, "label_id": "bank"},
-        {processed_field: True, timestamp_field: 3000},
+        {processed_field: True, timestamp_field: _LOOK_BACK + 3000},
         conditions={
             "Label_Name": _BANK,
             processed_field: True,
-            timestamp_field: 1000,
+            timestamp_field: _LOOK_BACK + 1000,
         },
     )
 

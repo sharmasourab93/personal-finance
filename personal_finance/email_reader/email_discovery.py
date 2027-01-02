@@ -29,6 +29,18 @@ _BODY_ERROR_CODES = (
     "invalid_attachment_encoding",
     "invalid_message_body",
 )
+# Something is wrong with one message, so the scan can go on with the next one.
+_MESSAGE_ERROR_CODES = (
+    "conflicting_notification_labels",
+    "invalid_gmail_response",
+    "invalid_message_timestamp",
+    "message_identity_mismatch",
+    "message_structure_too_deep",
+)
+# A person can label an email long after it arrived. Known messages cost no
+# Gmail quota, so every scan looks back this far behind its checkpoint. For
+# older ones, set Processed or PdfProcessed of the label to false.
+_LOOK_BACK = timedelta(days=90)
 _LIMIT_CODES = (
     "gmail_rate_limited",
     "gmail_access_denied_or_rate_limited",
@@ -44,7 +56,11 @@ _FLAGS = ("is_pdf", "is_email_notif")
 
 
 def _log_discovery_failure(
-    stage: str, error: Exception, *, label_index: int | None = None
+    stage: str,
+    error: Exception,
+    *,
+    label_index: int | None = None,
+    message_id: str | None = None,
 ) -> None:
     """Log the failing step without logging mailbox data or exception text."""
     reason = (
@@ -53,15 +69,18 @@ def _log_discovery_failure(
         else type(error).__name__
     )
     logger.error(
-        "Email discovery failed [stage=%s, label_index=%s, reason=%s]",
+        "Email discovery failed [stage=%s, label_index=%s, reason=%s, "
+        "message_id=%s]",
         stage,
         label_index,
         reason,
+        message_id,
         extra={
             "event": "stage_failed",
             "stage": stage,
             "label_index": label_index,
             "reason": reason,
+            "message_id": message_id,
         },
     )
 
@@ -459,7 +478,11 @@ class EmailDiscovery:
         has_attachment: bool,
         labels: Mapping[str, Mapping[str, Any]],
     ) -> dict[str, Any]:
-        """Register all eligible messages before committing a label scan."""
+        """Register all eligible messages before committing a label scan.
+
+        A message that cannot be read is reported and does not stop the others.
+        The checkpoint then stays, so the next scan tries it again.
+        """
         # A filtered scan cannot establish progress for messages it excluded.
         processed_field = "PdfProcessed" if has_attachment else "Processed"
         timestamp_field = (
@@ -485,17 +508,19 @@ class EmailDiscovery:
                 else None
             )
             cutoff = saved_ms if processed and saved_ms != 0 else None
-            # Include the boundary second in Gmail search, then compare exact
-            # milliseconds below. The same timestamp can contain new messages.
-            query = (
-                f"after:{cutoff // 1000 - 1}"
-                if cutoff is not None and cutoff >= 1000
-                else None
+            since = (
+                max(0, cutoff - _LOOK_BACK // timedelta(milliseconds=1))
+                if cutoff is not None
+                else 0
             )
+            # Include the boundary second in Gmail search, then compare exact
+            # milliseconds below.
+            query = f"after:{since // 1000 - 1}" if since >= 1000 else None
 
             # Duplicate inserts still count toward the timestamp checkpoint.
             latest = cutoff
             registered = skipped = 0
+            unreadable: list[EmailReaderError] = []
             stage = "list_messages"
             check_time = partial(self._check_time, context)
             filters = {"attachments_only": True} if has_attachment else {}
@@ -515,18 +540,28 @@ class EmailDiscovery:
                     latest = known if latest is None else max(latest, known)
                     stage = "list_messages"
                     continue
-                record = self._message_record(
-                    reference["id"],
-                    label_id,
-                    label_name,
-                    has_attachment=has_attachment,
-                    labels=labels,
-                    check_time=check_time,
-                    context=context,
-                )
-                if record is None or (
-                    cutoff is not None and record["internal_date_ms"] < cutoff
-                ):
+                try:
+                    record = self._message_record(
+                        reference["id"],
+                        label_id,
+                        label_name,
+                        has_attachment=has_attachment,
+                        labels=labels,
+                        check_time=check_time,
+                        context=context,
+                    )
+                except EmailReaderError as error:
+                    if error.code not in _MESSAGE_ERROR_CODES:
+                        raise
+                    _log_discovery_failure(
+                        stage,
+                        error,
+                        label_index=label_index,
+                        message_id=reference["id"],
+                    )
+                    unreadable.append(error)
+                    record = None
+                if record is None or record["internal_date_ms"] < since:
                     skipped += 1
                 else:
                     stage = "register_email"
@@ -548,6 +583,10 @@ class EmailDiscovery:
                 pause = _SECONDS_PER_MESSAGE - (monotonic() - started)
                 sleep(max(0.0, pause))
                 stage = "list_messages"
+
+            if unreadable:
+                stage = "finish_label"
+                raise unreadable[0]
 
             # A concurrent label change invalidates the checkpoint write.
             stage = "update_checkpoint"
