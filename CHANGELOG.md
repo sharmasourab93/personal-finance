@@ -12,7 +12,8 @@ Notable changes to this project, newest first, with the pull request and the mer
 - **Ledger runs:** a start that finishes an old run now also adds what arrived since. Before, those rows waited for one more start.
 - **Email scans:** after the new emails, each scan looks back 90 days with the time that is left, so an email that gets its label
   late is found. One email that cannot be read no longer holds back the others of its label.
-- **Alerts:** an alert is saved only if Gmail confirmed its sender.
+- **Alerts:** an alert is saved only if Gmail confirmed its sender. For a forwarded alert, the result from before the forwarding
+  also counts.
 - **Alarms** can send an email. See [Emails](docs/monitoring.md#emails).
 - **Migrations:** the runner accepts only known kinds of statements.
 - **Dependencies:** `uv.lock` fixes every version for the tests and the Lambda packages. Three unused packages are gone.

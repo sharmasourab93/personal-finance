@@ -873,6 +873,74 @@ def test_only_the_result_of_gmail_verifies_a_domain(gmail, results, expected):
     assert content.verified_domains == expected
 
 
+_ARC = (
+    "arc=pass (i=2 spf=pass spfdomain=news.example.com dkim=pass"
+    " dkdomain=example.com dkim=pass dkdomain=mailer.example.net dmarc=pass"
+    " fromdomain=example.com)"
+)
+_BROKEN = "dkim=fail header.i=@example.com header.s=s1 header.b=AbCd;\r\n "
+_FAILED = (
+    ";\r\n dmarc=fail (p=REJECT sp=REJECT dis=NONE arc=pass)"
+    " header.from=example.com"
+)
+_SEAL = "a=rsa-sha256; t=1; cv=pass;\r\n d=google.com; s=arc; b=Ab+d=="
+
+
+@pytest.mark.parametrize(
+    ("result", "seals", "expected"),
+    [
+        # Forwarding broke the signature. Google had confirmed it before.
+        (_BROKEN + _ARC + _FAILED, [_SEAL] * 3, ("example.com",)),
+        # The signature survived the forwarding, so both results count.
+        (
+            _ARC + "; dmarc=pass (p=REJECT) header.from=example.com",
+            [_SEAL],
+            ("example.com", "example.com"),
+        ),
+        # Any sender can seal its own claim.
+        (_BROKEN + _ARC + _FAILED, [], ()),
+        (
+            _BROKEN + _ARC + _FAILED,
+            [_SEAL, _SEAL.replace("google.com", "evil.example")],
+            (),
+        ),
+        (
+            _BROKEN + _ARC + _FAILED,
+            [_SEAL.replace("google.com", "google.com.evil.example")],
+            (),
+        ),
+        (_BROKEN + _ARC + _FAILED, [_SEAL + "; d=evil.example"], ()),
+        # Google refused the seals, or DMARC had failed before too.
+        (_ARC.replace("arc=pass", "arc=fail") + _FAILED, [_SEAL], ()),
+        (_ARC.replace("dmarc=pass", "dmarc=fail") + _FAILED, [_SEAL], ()),
+        # The sender chose these words.
+        (
+            f"spf=pass (domain of a; {_ARC}; b) smtp.mailfrom=evil.example",
+            [_SEAL],
+            (),
+        ),
+        (f'spf=pass smtp.mailfrom="; {_ARC};"@evil.example', [_SEAL], ()),
+    ],
+)
+def test_result_before_forwarding_needs_the_seals_of_google(
+    gmail, result, seals, expected
+):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            **_encoded_body("text/plain", "Body"),
+            "headers": [
+                *({"name": "ARC-Seal", "value": seal} for seal in seals),
+                {"name": "Authentication-Results", "value": _GOOGLE + result},
+                {"name": "From", "value": "alerts@example.com"},
+            ],
+        }
+    )
+    content = reader.read_message("account", "wanted").content
+    assert content.verified_domains == expected
+
+
 @pytest.mark.parametrize("html", ["", "<p>Structured</p>"])
 def test_notification_prefers_html_but_keeps_plain_fallback(gmail, html):
     reader, users = gmail

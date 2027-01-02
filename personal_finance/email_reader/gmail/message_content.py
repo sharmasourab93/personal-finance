@@ -20,6 +20,12 @@ _PASSED = re.compile(
     r"([a-z0-9.-]+)(?:\s.*)?",
     re.DOTALL,
 )
+# What Google found before the email was forwarded. For example:
+# arc=pass (i=2 dkim=pass dkdomain=example.com dmarc=pass fromdomain=example.com)
+_PASSED_BEFORE_FORWARDING = re.compile(
+    r"\s*arc=pass\s+\(i=\d+(?:\s+[a-z]+=[a-z0-9._-]+)*"
+    r"\s+dmarc=pass\s+fromdomain=([a-z0-9.-]+)\)\s*"
+)
 
 
 def part_headers(part: Mapping[str, Any]) -> dict[str, str]:
@@ -102,18 +108,61 @@ def _verified_domains(headers: list[dict[str, str]]) -> tuple[str, ...]:
         "",
     )
     # Quoted text and comments can hold words that the sender chose.
-    found = re.sub(r'"(?:[^"\\]|\\.)*"', "", found)
-    comments = 1
-    while comments:
-        found, comments = re.subn(r"\([^()]*\)", " ", found)
-    server, *results = (part.strip().lower() for part in found.split(";"))
+    found = re.sub(r'"(?:[^"\\]|\\.)*"', "", found).lower()
+    server, *results = (
+        part.strip() for part in _without_comments(found).split(";")
+    )
     if server != "mx.google.com":
         return ()
+    return (
+        *(
+            match[1]
+            for result in results
+            if (match := _PASSED.fullmatch(result)) is not None
+        ),
+        *_domains_before_forwarding(found, headers),
+    )
+
+
+def _domains_before_forwarding(
+    found: str, headers: list[dict[str, str]]
+) -> tuple[str, ...]:
+    """Return the domain that passed DMARC before the email was forwarded.
+
+    Forwarding can break the signature of a genuine email. Google then repeats
+    its earlier result in a comment. Any server can seal such a result, so it
+    counts only when Google made every seal of the email.
+    """
+    seals = [
+        [
+            tag
+            for tag in re.sub(r"\s", "", header["value"]).split(";")
+            if tag.startswith("d=")
+        ]
+        for header in headers
+        if header["name"].lower() == "arc-seal"
+    ]
+    if not seals or any(seal != ["d=google.com"] for seal in seals):
+        return ()
+
+    results = found.split(";")
     return tuple(
         match[1]
-        for result in results
-        if (match := _PASSED.fullmatch(result)) is not None
+        for number, result in enumerate(results)
+        if (match := _PASSED_BEFORE_FORWARDING.fullmatch(result)) is not None
+        # Inside another comment, the words can come from the sender.
+        and not re.search(
+            r"[()]", _without_comments(";".join(results[:number]))
+        )
     )
+
+
+def _without_comments(text: str) -> str:
+    """Remove the comments in parentheses, also one inside another."""
+    comments = 1
+    while comments:
+        text, comments = re.subn(r"\([^()]*\)", " ", text)
+    return text
 
 
 def _body_parts(
