@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
@@ -37,10 +38,13 @@ _MESSAGE_ERROR_CODES = (
     "message_identity_mismatch",
     "message_structure_too_deep",
 )
-# A person can label an email long after it arrived. Known messages cost no
-# Gmail quota, so every scan looks back this far behind its checkpoint. For
-# older ones, set Processed or PdfProcessed of the label to false.
-_LOOK_BACK = timedelta(days=90)
+# A person can label an email long after it arrived. So after the new emails of
+# every label, a scan looks back this far behind each checkpoint. For older
+# ones, set Processed or PdfProcessed of the label to false.
+_LOOK_BACK_MS = timedelta(days=90) // timedelta(milliseconds=1)
+# Looking back must not use up the time of the Lambda. An email that is never
+# registered is read again in each scan.
+_LOOK_BACK_RESERVE_MS = 120_000
 _LIMIT_CODES = (
     "gmail_rate_limited",
     "gmail_access_denied_or_rate_limited",
@@ -83,6 +87,19 @@ def _log_discovery_failure(
             "message_id": message_id,
         },
     )
+
+
+@dataclass(slots=True)
+class _Scan:
+    """What one pass over a label has done so far."""
+
+    stage: str = "prepare_label"
+    registered: int = 0
+    skipped: int = 0
+    latest: int | None = None
+
+    def saw(self, timestamp: int) -> None:
+        self.latest = max(self.latest or 0, timestamp)
 
 
 class _DiscoveryReader(Protocol):
@@ -270,10 +287,12 @@ class EmailDiscovery:
         self._connection_id = connection_id
 
     @staticmethod
-    def _check_time(context: object) -> None:
+    def _check_time(
+        context: object, reserve_ms: int = _MIN_REMAINING_TIME_MS
+    ) -> None:
         """Leave enough invocation time for a request or checkpoint write."""
         remaining = getattr(context, "get_remaining_time_in_millis", None)
-        if callable(remaining) and remaining() < _MIN_REMAINING_TIME_MS:
+        if callable(remaining) and remaining() < reserve_ms:
             raise EmailReaderError("insufficient_execution_time")
 
     def _wins_overlap(
@@ -488,7 +507,7 @@ class EmailDiscovery:
         timestamp_field = (
             "pdf_max_timestamp" if has_attachment else "max_timestamp"
         )
-        stage = "prepare_label"
+        scan = _Scan()
         try:
             self._check_time(context)
             label_id = row.get("label_id")
@@ -508,88 +527,34 @@ class EmailDiscovery:
                 else None
             )
             cutoff = saved_ms if processed and saved_ms != 0 else None
-            since = (
-                max(0, cutoff - _LOOK_BACK // timedelta(milliseconds=1))
-                if cutoff is not None
-                else 0
-            )
             # Include the boundary second in Gmail search, then compare exact
             # milliseconds below.
-            query = f"after:{since // 1000 - 1}" if since >= 1000 else None
+            query = (
+                f"after:{cutoff // 1000 - 1}"
+                if cutoff is not None and cutoff >= 1000
+                else None
+            )
 
-            # Duplicate inserts still count toward the timestamp checkpoint.
-            latest = cutoff
-            registered = skipped = 0
-            unreadable: list[EmailReaderError] = []
-            stage = "list_messages"
-            check_time = partial(self._check_time, context)
-            filters = {"attachments_only": True} if has_attachment else {}
-            for reference in self._reader.iter_messages(
-                self._connection_id,
-                label_id,
+            self._register_messages(
+                row,
+                context,
+                label_index,
+                scan,
                 query=query,
-                check_time=check_time,
-                **filters,
-            ):
-                stage = "read_message_metadata"
-                self._check_time(context)
-                started = monotonic()
-                known = self._registered_timestamp(reference["id"])
-                if known is not None:
-                    skipped += 1
-                    latest = known if latest is None else max(latest, known)
-                    stage = "list_messages"
-                    continue
-                try:
-                    record = self._message_record(
-                        reference["id"],
-                        label_id,
-                        label_name,
-                        has_attachment=has_attachment,
-                        labels=labels,
-                        check_time=check_time,
-                        context=context,
-                    )
-                except EmailReaderError as error:
-                    if error.code not in _MESSAGE_ERROR_CODES:
-                        raise
-                    _log_discovery_failure(
-                        stage,
-                        error,
-                        label_index=label_index,
-                        message_id=reference["id"],
-                    )
-                    unreadable.append(error)
-                    record = None
-                if record is None or record["internal_date_ms"] < since:
-                    skipped += 1
-                else:
-                    stage = "register_email"
-                    self._check_time(context)
-                    record["processed_timestamp"] = datetime.now(
-                        timezone.utc
-                    ).isoformat(timespec="milliseconds")
-                    created = self._dynamodb.insert_email(
-                        self._transactions_table, record
-                    )
-                    if created:
-                        registered += 1
-                    else:
-                        skipped += 1
-                    timestamp = record["internal_date_ms"]
-                    latest = (
-                        timestamp if latest is None else max(latest, timestamp)
-                    )
-                pause = _SECONDS_PER_MESSAGE - (monotonic() - started)
-                sleep(max(0.0, pause))
-                stage = "list_messages"
-
-            if unreadable:
-                stage = "finish_label"
-                raise unreadable[0]
+                first_ms=cutoff or 0,
+                end_ms=None,
+                has_attachment=has_attachment,
+                labels=labels,
+                check_time=partial(self._check_time, context),
+            )
+            # Known emails still count toward the timestamp checkpoint.
+            latest = max(
+                (ms for ms in (cutoff, scan.latest) if ms is not None),
+                default=None,
+            )
 
             # A concurrent label change invalidates the checkpoint write.
-            stage = "update_checkpoint"
+            scan.stage = "update_checkpoint"
             self._check_time(context)
             fields: dict[str, Any] = {processed_field: True}
             if latest is not None:
@@ -614,30 +579,170 @@ class EmailDiscovery:
                     },
                 )
         except Exception as error:
-            _log_discovery_failure(stage, error, label_index=label_index)
+            _log_discovery_failure(scan.stage, error, label_index=label_index)
             raise
 
         logger.info(
             "Email discovery label completed [label_index=%s, registered=%s, "
             "skipped=%s, checkpoint_updated=%s]",
             label_index,
-            registered,
-            skipped,
+            scan.registered,
+            scan.skipped,
             checkpoint_updated,
             extra={
                 "event": "discovery_label_completed",
                 "label_index": label_index,
-                "registered": registered,
-                "skipped": skipped,
+                "registered": scan.registered,
+                "skipped": scan.skipped,
                 "checkpoint_updated": checkpoint_updated,
             },
         )
         return {
             "label_id": label_id,
-            "registered": registered,
-            "skipped": skipped,
+            "registered": scan.registered,
+            "skipped": scan.skipped,
             "max_timestamp": latest,
         }
+
+    def _register_messages(
+        self,
+        row: Mapping[str, Any],
+        context: object,
+        label_index: int,
+        scan: _Scan,
+        *,
+        query: str | None,
+        first_ms: int,
+        end_ms: int | None,
+        has_attachment: bool,
+        labels: Mapping[str, Mapping[str, Any]],
+        check_time: Callable[[], None],
+    ) -> None:
+        """Register each new message of a label from first_ms until end_ms."""
+        label_id, label_name = row["label_id"], row["Label_Name"]
+        filters = {"attachments_only": True} if has_attachment else {}
+        unreadable: list[EmailReaderError] = []
+        scan.stage = "list_messages"
+        for reference in self._reader.iter_messages(
+            self._connection_id,
+            label_id,
+            query=query,
+            check_time=check_time,
+            **filters,
+        ):
+            scan.stage = "read_message_metadata"
+            check_time()
+            started = monotonic()
+            known = self._registered_timestamp(reference["id"])
+            if known is not None:
+                scan.skipped += 1
+                scan.saw(known)
+                scan.stage = "list_messages"
+                continue
+            try:
+                record = self._message_record(
+                    reference["id"],
+                    label_id,
+                    label_name,
+                    has_attachment=has_attachment,
+                    labels=labels,
+                    check_time=check_time,
+                    context=context,
+                )
+            except EmailReaderError as error:
+                if error.code not in _MESSAGE_ERROR_CODES:
+                    raise
+                _log_discovery_failure(
+                    scan.stage,
+                    error,
+                    label_index=label_index,
+                    message_id=reference["id"],
+                )
+                unreadable.append(error)
+                record = None
+            if (
+                record is None
+                or record["internal_date_ms"] < first_ms
+                or (
+                    end_ms is not None and record["internal_date_ms"] >= end_ms
+                )
+            ):
+                scan.skipped += 1
+            else:
+                scan.stage = "register_email"
+                check_time()
+                record["processed_timestamp"] = datetime.now(
+                    timezone.utc
+                ).isoformat(timespec="milliseconds")
+                created = self._dynamodb.insert_email(
+                    self._transactions_table, record
+                )
+                if created:
+                    scan.registered += 1
+                else:
+                    scan.skipped += 1
+                scan.saw(record["internal_date_ms"])
+            pause = _SECONDS_PER_MESSAGE - (monotonic() - started)
+            sleep(max(0.0, pause))
+            scan.stage = "list_messages"
+
+        if unreadable:
+            scan.stage = "finish_label"
+            raise unreadable[0]
+
+    def _look_back(
+        self,
+        row: Mapping[str, Any],
+        context: object,
+        label_index: int,
+        result: dict[str, Any],
+        *,
+        has_attachment: bool,
+        labels: Mapping[str, Mapping[str, Any]],
+    ) -> bool:
+        """Register emails that got their label after an earlier scan.
+
+        Add them to the result, and return False when the time is used up. The
+        checkpoint does not change, so the next scan looks at these days again.
+        """
+        prefix = "pdf_" if has_attachment else ""
+        processed = row.get("PdfProcessed" if prefix else "Processed", False)
+        saved = row.get(f"{prefix}max_timestamp")
+        end_ms = _timestamp_ms(saved) if processed and saved is not None else 0
+        if end_ms == 0:
+            # The scan has just read the whole label.
+            return True
+        first_ms = max(0, end_ms - _LOOK_BACK_MS)
+        query = f"before:{end_ms // 1000 + 1}"
+        if first_ms >= 1000:
+            query = f"after:{first_ms // 1000 - 1} {query}"
+        scan = _Scan()
+        try:
+            self._register_messages(
+                row,
+                context,
+                label_index,
+                scan,
+                query=query,
+                first_ms=first_ms,
+                end_ms=end_ms,
+                has_attachment=has_attachment,
+                labels=labels,
+                check_time=partial(
+                    self._check_time, context, _LOOK_BACK_RESERVE_MS
+                ),
+            )
+        except EmailReaderError as error:
+            if error.code in (*_LIMIT_CODES, "insufficient_execution_time"):
+                return False
+            _log_discovery_failure(scan.stage, error, label_index=label_index)
+            raise
+        except Exception as error:
+            _log_discovery_failure(scan.stage, error, label_index=label_index)
+            raise
+        finally:
+            result["registered"] += scan.registered
+        return True
 
     def run(
         self, event: Mapping[str, Any], context: object = None
@@ -717,28 +822,61 @@ class EmailDiscovery:
         # Keep each label's failure local so the other scans can complete.
         results: list[dict[str, Any]] = []
         failures: list[dict[str, str]] = []
+
+        def add_failure(row: Mapping[str, Any], code: str) -> None:
+            label_id = row.get("label_id")
+            failures.append(
+                {
+                    "connection_id": self._connection_id,
+                    "label_id": label_id if isinstance(label_id, str) else "",
+                    "code": code,
+                }
+            )
+
+        finished = []
         for label_index, row in enumerate(rows, start=1):
             try:
-                results.append(
-                    self._discover_label(
-                        row,
-                        context,
-                        label_index,
-                        has_attachment=has_attachment,
-                        labels=labels,
-                    )
+                result = self._discover_label(
+                    row,
+                    context,
+                    label_index,
+                    has_attachment=has_attachment,
+                    labels=labels,
                 )
             except EmailReaderError as error:
-                label_id = row.get("label_id")
-                failures.append(
-                    {
-                        "connection_id": self._connection_id,
-                        "label_id": (
-                            label_id if isinstance(label_id, str) else ""
-                        ),
-                        "code": error.code,
-                    }
+                add_failure(row, error.code)
+            else:
+                results.append(result)
+                finished.append((label_index, row, result))
+
+        # The new emails of every label come first. This uses what time is left,
+        # and starts at another label each month so that none is always last.
+        today = datetime.now(timezone.utc)
+        start = (today.year * 12 + today.month) % max(1, len(finished))
+        for label_index, row, result in finished[start:] + finished[:start]:
+            try:
+                completed = self._look_back(
+                    row,
+                    context,
+                    label_index,
+                    result,
+                    has_attachment=has_attachment,
+                    labels=labels,
                 )
+            except EmailReaderError as error:
+                results.remove(result)
+                add_failure(row, error.code)
+                continue
+            if not completed:
+                logger.warning(
+                    "Email discovery stopped looking back [label_index=%s]",
+                    label_index,
+                    extra={
+                        "event": "discovery_look_back_stopped",
+                        "label_index": label_index,
+                    },
+                )
+                break
         logger.log(
             logging.WARNING if failures else logging.INFO,
             "Email discovery finished [completed_labels=%s, failed_labels=%s]",

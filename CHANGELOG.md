@@ -10,8 +10,8 @@ Notable changes to this project, newest first, with the pull request and the mer
   `ledger.account_numbers`. With one account at each bank nothing changes. Migrations `0065` and `0066` add this, and a check
   that shows a number nobody listed.
 - **Ledger runs:** a start that finishes an old run now also adds what arrived since. Before, those rows waited for one more start.
-- **Email scans:** each scan looks back 90 days, so an email that gets its label late is found. One email that cannot be read no
-  longer holds back the others of its label.
+- **Email scans:** after the new emails, each scan looks back 90 days with the time that is left, so an email that gets its label
+  late is found. One email that cannot be read no longer holds back the others of its label.
 - **Alerts:** an alert is saved only if Gmail confirmed its sender.
 - **Alarms** can send an email. See [Emails](docs/monitoring.md#emails).
 - **Migrations:** the runner accepts only known kinds of statements.
