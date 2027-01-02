@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from email_reader.file_processor.notification_processor import (
+from email_reader.file_processor.notifications import (
     notification_template,
 )
 

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from email_reader.core.errors import DiscoveryError, EmailReaderError
 from email_reader.core.routing import label_path
-from email_reader.file_processor.notification_processor import (
+from email_reader.file_processor.notifications import (
     notification_template,
 )
 

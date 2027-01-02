@@ -27,7 +27,7 @@ from email_reader.core.routing import (
     email_pdf_destination,
 )
 from email_reader.file_processor.coin import COIN_LABELS, export_table
-from email_reader.file_processor.notification_processor import (
+from email_reader.file_processor.notifications import (
     check_notification_source,
     extract_notification,
 )

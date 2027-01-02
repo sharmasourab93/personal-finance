@@ -8,7 +8,7 @@ from email_reader.core.errors import (
 )
 from email_reader.core.models import EmailBodyPart, EmailContent
 from email_reader.file_processor import MailTextProcessor, extract_notification
-from email_reader.file_processor.notification_processor import (
+from email_reader.file_processor.notifications import (
     check_notification_source,
     notification_template,
 )

@@ -19,7 +19,7 @@ Notification JSON
 -----------------
 Rows with ``processing_type`` set to ``NOTIFICATION`` export one version 3
 document. Its ``body`` holds 16 validated transaction fields and no message
-text. ``file_processor.notification_processor`` has one template per label.
+text. ``file_processor.notifications`` has one template per label.
 The key is ``<s3_prefix>/transactions/<YYYY>/<MMM>/<message-key>.json``, with
 the month taken from ``received_at_local``. That value uses the runtime's
 timezone, so Lambda needs ``TZ`` set to file by local month. A recognized
