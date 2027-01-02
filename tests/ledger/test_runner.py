@@ -158,7 +158,35 @@ class RunnerTests(TestCase):
         self.assertNotIn("private-marker", "".join(logs.output + self.lines))
         report = self.runner(a, b, c).run()
         self.assertTrue(report.resumed)
-        self.assertEqual(self.log.saved, ["a", "b", "c"])
+        # The old run does what is left, and a new one adds what came later.
+        self.assertEqual(self.log.saved, ["a", *"bc", *"abc"])
+        self.assertEqual(set(report.stages), {"a", "b", "c"})
+
+    def test_only_a_full_run_is_followed_by_another(self):
+        stage = self.stage("a", ValueError())
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaises(StageFailed),
+        ):
+            self.runner(stage).run("open records")
+        self.assertTrue(self.runner(stage).run("open records").resumed)
+        self.assertEqual(self.log.saved, ["a"])
+
+    def test_too_little_time_for_the_second_run_is_a_failure(self):
+        """The rows that came later must not look as if they were added."""
+        stage = self.stage("a", ValueError())
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaises(StageFailed),
+        ):
+            self.runner(stage).run()
+        seconds = iter([500, 10])
+        with (
+            self.assertLogs("ledger.runner", "ERROR"),
+            self.assertRaisesRegex(StageFailed, "a: out_of_time"),
+        ):
+            self.runner(stage, seconds_left=lambda: next(seconds)).run()
+        self.assertEqual((self.log.saved, self.log.state), (["a"], "failed"))
 
     def test_a_run_that_starts_over_repeats_every_stage(self):
         a, b = self.stage("a"), self.stage("b", StartOver("example"))
@@ -168,7 +196,7 @@ class RunnerTests(TestCase):
         ):
             self.runner(a, b).run()
         self.assertTrue(self.runner(a, b).run().resumed)
-        self.assertEqual(self.log.saved, ["a", "a", "b"])
+        self.assertEqual(self.log.saved, ["a", *"ab", *"ab"])
 
     def test_the_summary_survives_a_failed_finish(self):
         self.log.finish_errors = [ValueError()]
