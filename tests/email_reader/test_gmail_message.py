@@ -851,6 +851,50 @@ _GOOGLE = "mx.google.com;\r\n       "
             ],
             (),
         ),
+        # Only the first value of a DKIM result is the domain that signed.
+        (
+            [
+                _GOOGLE + "dkim=pass header.i=@not_valid.example"
+                " header.s=header.d=example.com header.b=x"
+            ],
+            (),
+        ),
+        ([_GOOGLE + "dkim=pass header.s=header.d=example.com"], ()),
+        # Google writes the DKIM results before the address of the sender.
+        (
+            [
+                _GOOGLE + "dkim=fail header.i=@example.com; spf=pass"
+                " smtp.mailfrom=a; dkim=pass header.d=example.com"
+            ],
+            (),
+        ),
+        # An address that breaks out of its comment spoils every result.
+        *(
+            (
+                [
+                    _GOOGLE + "dkim=pass header.i=@evil.example; spf=pass"
+                    f" (domain of {address}@evil.example designates 192.0.2.1)"
+                    f" smtp.mailfrom={address}@evil.example; dmarc=fail"
+                    " header.from=example.com"
+                ],
+                (),
+            )
+            for address in (
+                "a); dmarc=pass header.from=example.com; (b",
+                "a); dmarc=pass header.from=example.com; x=y (b",
+                'a"; dmarc=pass header.from=example.com; (b',
+                "a); arc=pass (i=2 dmarc=pass fromdomain=example.com); (b",
+            )
+        ),
+        # Real results are short. A long one can take minutes to compare.
+        (
+            [
+                _GOOGLE
+                + "dkim=pass header.d=example.com "
+                + "header.i=@" * 8000
+            ],
+            (),
+        ),
     ],
 )
 def test_only_the_result_of_gmail_verifies_a_domain(gmail, results, expected):

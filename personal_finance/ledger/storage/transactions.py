@@ -8,6 +8,7 @@ from decimal import Decimal
 from ledger.models import FIRST_DAY, Decision, Evidence, Transaction
 from ledger.storage.database import Database
 from ledger.storage.evidence import (
+    NUMBERS,
     repeats_standing_instruction,
     same_payment,
 )
@@ -173,10 +174,7 @@ class TransactionStore:
         return [
             row["notification_id"]
             for row in self._db.pages(
-                f"""WITH numbers AS MATERIALIZED (
-                       SELECT institution_code, account_reference, account_id
-                       FROM ledger.v_account_references
-                   )
+                f"""WITH {NUMBERS}
                    SELECT DISTINCT v.notification_id::text AS notification_id
                    FROM ledger.v_transactions AS v
                    JOIN source.transaction_notifications AS n

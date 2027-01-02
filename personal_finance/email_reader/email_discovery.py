@@ -89,6 +89,10 @@ def _log_discovery_failure(
     )
 
 
+class _UnreadableEmailError(EmailReaderError):
+    """The whole label was scanned, but at least one email was unreadable."""
+
+
 @dataclass(slots=True)
 class _Scan:
     """What one pass over a label has done so far."""
@@ -688,21 +692,21 @@ class EmailDiscovery:
 
         if scan.unreadable:
             scan.stage = "finish_label"
-            raise scan.unreadable[0]
+            raise _UnreadableEmailError(scan.unreadable[0].code)
 
     def _look_back(
         self,
         row: Mapping[str, Any],
         context: object,
         label_index: int,
-        result: dict[str, Any],
+        result: dict[str, Any] | None,
         *,
         has_attachment: bool,
         labels: Mapping[str, Mapping[str, Any]],
     ) -> bool:
         """Register emails that got their label after an earlier scan.
 
-        Add them to the result, and return False when the time is used up. The
+        Add them to the result, if there is one, and return False when the time is used up. The
         checkpoint does not change, so the next scan looks at these days again.
         An email that could not be read still fails the label.
         """
@@ -744,7 +748,8 @@ class EmailDiscovery:
             _log_discovery_failure(scan.stage, error, label_index=label_index)
             raise
         finally:
-            result["registered"] += scan.registered
+            if result is not None:
+                result["registered"] += scan.registered
         return True
 
     def run(
@@ -836,7 +841,7 @@ class EmailDiscovery:
                 }
             )
 
-        finished = []
+        scanned = []
         for label_index, row in enumerate(rows, start=1):
             try:
                 result = self._discover_label(
@@ -846,17 +851,21 @@ class EmailDiscovery:
                     has_attachment=has_attachment,
                     labels=labels,
                 )
+            except _UnreadableEmailError as error:
+                # Its other emails were read, so its late ones need not wait.
+                add_failure(row, error.code)
+                scanned.append((label_index, row, None))
             except EmailReaderError as error:
                 add_failure(row, error.code)
             else:
                 results.append(result)
-                finished.append((label_index, row, result))
+                scanned.append((label_index, row, result))
 
         # The new emails of every label come first. This uses what time is left,
         # and starts at another label each month so that none is always last.
         today = datetime.now(timezone.utc)
-        start = (today.year * 12 + today.month) % max(1, len(finished))
-        for label_index, row, result in finished[start:] + finished[:start]:
+        start = (today.year * 12 + today.month) % max(1, len(scanned))
+        for label_index, row, result in scanned[start:] + scanned[:start]:
             try:
                 completed = self._look_back(
                     row,
@@ -867,8 +876,10 @@ class EmailDiscovery:
                     labels=labels,
                 )
             except EmailReaderError as error:
-                results.remove(result)
-                add_failure(row, error.code)
+                # Report each label once.
+                if result is not None:
+                    results.remove(result)
+                    add_failure(row, error.code)
                 continue
             if not completed:
                 logger.warning(

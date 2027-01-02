@@ -128,6 +128,18 @@ class AlertTests(TestCase):
                 {"a": "s", "b": "t"},
             ),
             (
+                "a known alert goes first",
+                [evidence("a"), evidence("b", account_id=1)],
+                [evidence("r", account_id=1), evidence("s", account_id=2)],
+                {"a": "s", "b": "r"},
+            ),
+            (
+                "a known row goes first",
+                [evidence("a", account_id=1), evidence("b", account_id=2)],
+                [evidence("r"), evidence("s", account_id=1)],
+                {"a": "s", "b": "r"},
+            ),
+            (
                 "a name goes first",
                 [
                     a,
@@ -157,6 +169,22 @@ class AlertTests(TestCase):
         # An earlier run has joined the first one.
         alone = evidence("b", reference="7", is_repeat=True)
         self.assertEqual(match_alerts([alone], rows), {})
+
+    def test_equal_alerts_of_two_accounts_are_two_payments(self):
+        """One reference can be on both, and every row is found."""
+        rows = [evidence("r", account_id=1), evidence("s", account_id=2)]
+        known = [
+            evidence("b", reference="7", account_id=1),
+            evidence("c", reference="7", account_id=2),
+        ]
+        expected = {"b": "r", "c": "s"}
+        self.assertEqual(match_alerts(known, rows), expected)
+        # An alert without an account repeats one of them, and hides neither.
+        for saved in (None, 5):
+            unclear = evidence("a", reference="7", transaction_id=saved)
+            self.assertEqual(match_alerts([unclear, *known], rows), expected)
+        again = evidence("d", reference="7", account_id=2)
+        self.assertEqual(match_alerts([*known, again], rows), expected)
 
 
 class TransferTests(TestCase):

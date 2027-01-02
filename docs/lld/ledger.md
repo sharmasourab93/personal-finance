@@ -84,6 +84,7 @@ it to `accounts`, and lists the last four digits of both in `account_numbers`. A
 the same account. From then on:
 
 - Two records of different accounts are never matched, and a transfer between two accounts of one bank is found.
+- Two equal alerts of different accounts are two payments, and neither is a duplicate.
 - A statement covers only the alerts of its own account, so the others stay in the totals.
 - A number that is not listed, or fits two accounts, stays unknown. Its rows are treated as before, and the check
   `account number` shows it.

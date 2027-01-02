@@ -13,18 +13,20 @@ from email_reader.core.models import EmailBodyPart, EmailContent
 from email_reader.gmail.response import _headers_by_name, _received_times
 
 BODY_TYPES = {"text/plain", "text/html"}
+# A real result has less than 1,000 characters.
+_MAX_RESULT_LENGTH = 4_000
+_METHOD = re.compile(r"([a-z]+)=[a-z]+(?:\s.*)?", re.DOTALL)
 # For example: dkim=pass header.i=@example.com header.s=s1 header.b=AbCd
 _PASSED = re.compile(
-    r"(?:dmarc=pass\s.*?\bheader\.from="
-    r"|dkim=pass\s.*?\bheader\.(?:i=\S*@|d=))"
-    r"([a-z0-9.-]+)(?:\s.*)?",
-    re.DOTALL,
+    r"(?:dkim=pass\s+header\.(?:i=[^\s@]*@|d=)([a-z0-9.-]+)"
+    r"(?:\s+header\.[a-z]+=\S*)*"
+    r"|dmarc=pass\s+header\.from=([a-z0-9.-]+))"
 )
 # What Google found before the email was forwarded. For example:
 # arc=pass (i=2 dkim=pass dkdomain=example.com dmarc=pass fromdomain=example.com)
 _PASSED_BEFORE_FORWARDING = re.compile(
-    r"\s*arc=pass\s+\(i=\d+(?:\s+[a-z]+=[a-z0-9._-]+)*"
-    r"\s+dmarc=pass\s+fromdomain=([a-z0-9.-]+)\)\s*"
+    r"arc=pass\s+\(i=\d+(?:\s+[a-z]+=[a-z0-9._-]+)*"
+    r"\s+dmarc=pass\s+fromdomain=([a-z0-9.-]+)\)"
 )
 
 
@@ -107,20 +109,39 @@ def _verified_domains(headers: list[dict[str, str]]) -> tuple[str, ...]:
         ),
         "",
     )
-    # Quoted text and comments can hold words that the sender chose.
+    if len(found) > _MAX_RESULT_LENGTH:
+        return ()
+    # The sender chooses the words in quotes, and some of those in comments.
     found = re.sub(r'"(?:[^"\\]|\\.)*"', "", found).lower()
     server, *results = (
         part.strip() for part in _without_comments(found).split(";")
     )
-    if server != "mx.google.com":
+    methods = [
+        match[1] if (match := _METHOD.fullmatch(result)) else ""
+        for result in results
+    ]
+    # The address in the SPF result comes from the sender too. If it broke out
+    # of its place, the results are not only those that Google wrote.
+    if (
+        server != "mx.google.com"
+        or "" in methods
+        or any(methods.count(name) > 1 for name in ("arc", "spf", "dmarc"))
+        or re.search(r'[()"]', "".join(results))
+    ):
         return ()
+    before_spf = methods.index("spf") if "spf" in methods else len(methods)
     return (
         *(
-            match[1]
-            for result in results
+            match[1] or match[2]
+            for number, result in enumerate(results)
             if (match := _PASSED.fullmatch(result)) is not None
+            and (methods[number] == "dmarc" or number < before_spf)
         ),
-        *_domains_before_forwarding(found, headers),
+        *(
+            _domains_before_forwarding(found, headers)
+            if "arc" in methods[:before_spf]
+            else ()
+        ),
     )
 
 
@@ -144,17 +165,13 @@ def _domains_before_forwarding(
     ]
     if not seals or any(seal != ["d=google.com"] for seal in seals):
         return ()
-
-    results = found.split(";")
-    return tuple(
-        match[1]
-        for number, result in enumerate(results)
-        if (match := _PASSED_BEFORE_FORWARDING.fullmatch(result)) is not None
-        # Inside another comment, the words can come from the sender.
-        and not re.search(
-            r"[()]", _without_comments(";".join(results[:number]))
-        )
-    )
+    for result in found.split(";"):
+        result = result.strip()
+        if result.startswith("spf="):
+            break
+        if match := _PASSED_BEFORE_FORWARDING.fullmatch(result):
+            return (match[1],)
+    return ()
 
 
 def _without_comments(text: str) -> str:

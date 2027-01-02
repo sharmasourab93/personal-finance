@@ -247,17 +247,25 @@ def test_one_bad_message_does_not_hold_back_the_others(
     ]
     reader.iter_messages.side_effect = [
         iter([{"id": "bad"}, {"id": "good"}]),
+        iter([{"id": "late"}]),
         iter([{"id": "bad"}, {"id": "good"}]),
         iter(()),
     ]
-    good = message("good", _LOOK_BACK + 3000)
-    reader.get_message_metadata.side_effect = [GmailReaderError(error), good]
+    reader.get_message_metadata.side_effect = [
+        GmailReaderError(error),
+        message("good", _LOOK_BACK + 3000),
+        message("late", _LOOK_BACK),
+    ]
 
     with pytest.raises(DiscoveryError) as raised:
         discovery.run(_NOTIFICATIONS)
 
-    # It is saved, but the scan still fails so that a person sees it.
-    assert store.insert_email.call_args.args[1]["message_id"] == "good"
+    # They are saved, also one that got its label late. The scan still fails
+    # so that a person sees the bad one.
+    assert [
+        item.args[1]["message_id"]
+        for item in store.insert_email.call_args_list
+    ] == ["good", "late"]
     assert [row["code"] for row in raised.value.failures] == [error]
     assert "message_id=bad" in caplog.text
     # The checkpoint stays, so the next scan finds the bad one again.
@@ -277,6 +285,28 @@ def test_one_bad_message_does_not_hold_back_the_others(
         "Processed": True,
         "max_timestamp": _LOOK_BACK + 3000,
     }
+
+
+def test_a_label_with_two_unreadable_emails_fails_once(
+    discovery, store, reader
+):
+    """One is new, and the other got its label late."""
+    saved = _two_labels(store, reader, late=2)
+    metadata = reader.get_message_metadata.side_effect
+
+    def broken(connection_id, message_id):
+        if message_id in ("bank-new", "bank-0"):
+            raise GmailReaderError("invalid_gmail_response")
+        return metadata(connection_id, message_id)
+
+    reader.get_message_metadata.side_effect = broken
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.run(_NOTIFICATIONS)
+    assert [row["label_id"] for row in raised.value.failures] == ["bank"]
+    assert sorted(saved()) == ["bank-1", "cards-0", "cards-1", "cards-new"]
+    # Only the checkpoint of the label without an unreadable new email moves.
+    store.update_fields.assert_called_once()
+    assert store.update_fields.call_args.args[1]["label_id"] == "cards"
 
 
 def test_a_problem_of_the_mailbox_still_stops_the_scan(

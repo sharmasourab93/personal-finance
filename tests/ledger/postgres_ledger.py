@@ -1126,6 +1126,79 @@ class LedgerJobTests(unittest.TestCase):
             [(70, 0, 1), (0, 160, 2)],
         )
 
+    def test_equal_alerts_of_two_accounts_both_count(self):
+        """A repeated alert is one of the same account."""
+        self.account("First", "bank", "bank_a", "1111")
+        self.account("Second", "bank", "bank_a", "2222")
+        standing = {"comments": "Standing instruction"}
+
+        def alerts(amount, *others):
+            return [
+                self.alert("bank_a", amount, "PAYEE", **other)
+                for other in others
+            ]
+
+        # The same reference, or next to a standing instruction.
+        alerts(
+            50,
+            {"reference": "11", "number": "1111"},
+            {"reference": "11", "number": "2222"},
+        )
+        alerts(
+            60,
+            {"reference": "12", "number": "1111", **standing},
+            {"number": "2222", "minute": 1},
+        )
+        # These are of one account, or can be.
+        hidden = [
+            max(
+                alerts(
+                    70,
+                    {"reference": "13", "number": "XX1111"},
+                    {"reference": "13", "number": "1111"},
+                )
+            ),
+            max(
+                alerts(
+                    80,
+                    {"reference": "14", "number": "1111"},
+                    {"reference": "14"},
+                )
+            ),
+            alerts(
+                90,
+                {"reference": "15", "number": "1111", **standing},
+                {"number": "1111", "minute": 1},
+            )[1],
+        ]
+        self.run_job()
+
+        def in_review():
+            return sorted(
+                key
+                for (key,) in self.admin.execute(
+                    """SELECT notification_id::text FROM ledger.v_transactions
+                       WHERE match_state = 'review'"""
+                )
+            )
+
+        self.assertEqual(in_review(), sorted(hidden))
+
+        # The statement of one account explains only its own alert.
+        for number in ("1111", "2222"):
+            self.row("bank_a", 50, "PAYEE", number=number)
+            self.run_job()
+        self.assertEqual(
+            self.one("""SELECT count(*) FROM ledger.v_transactions
+                   WHERE amount = 50 AND match_state = 'matched'"""),
+            (2,),
+        )
+        self.assertEqual(
+            self.one("""SELECT count(*) FROM ledger.v_transactions
+                   WHERE amount = 50"""),
+            (2,),
+        )
+
     def test_a_number_that_nobody_listed_is_never_guessed(self):
         card = {"kind": "credit_card"}
         self.account("First", "card", "card_a", "1111")

@@ -4,6 +4,7 @@ import logging
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
+from itertools import product
 
 from ledger.logs import log_event
 from ledger.matching.pairs import unique_pairs
@@ -63,9 +64,10 @@ def match_alerts(
 def _without_repeats(alerts: list[Evidence]) -> list[Evidence]:
     """Keep one alert when a bank sends several for the same payment.
 
-    None is kept when an earlier run has already joined one of them.
+    Alerts of two accounts are two payments. None is kept when an earlier run
+    has already joined one of them.
     """
-    first = {}
+    payments = defaultdict(list)
     # An alert that the ledger already has comes first.
     for alert in sorted(
         alerts, key=lambda item: (item.transaction_id is None, item.key)
@@ -74,8 +76,19 @@ def _without_repeats(alerts: list[Evidence]) -> list[Evidence]:
             continue
         reference = _plain(alert.reference)
         payment = (*_value(alert), alert.transaction_date, reference)
-        first.setdefault(payment if reference else alert.key, alert)
-    return list(first.values())
+        payments[payment if reference else alert.key].append(alert)
+
+    first = []
+    for same in payments.values():
+        if len({alert.account_id for alert in same} - {None}) > 1:
+            # An alert without an account must not hide one of them.
+            same.sort(key=lambda item: item.account_id is None)
+        kept: list[Evidence] = []
+        for alert in same:
+            if all(are_two_accounts(alert, other) for other in kept):
+                kept.append(alert)
+        first += kept
+    return first
 
 
 def _rank(alert: Evidence, row: Evidence) -> int | None:
@@ -106,15 +119,21 @@ def _pair_equal_payments(
             if row.key not in taken:
                 free[value, row.transaction_date].append(row)
     found = {}
-    # Without this order, an alert could take the row that names another one.
-    for wanted in (1, 2):
+    # Without this order, an alert could take the row that belongs to another
+    # one: first by how many of the two accounts are unknown, then by the name.
+    for unknown, wanted in product((0, 1, 2), (1, 2)):
         for alert in alerts:
             if alert.key in pairs or alert.key in found:
                 continue
             rows = free[_value(alert), alert.transaction_date]
             for row in rows:
                 rank = _rank(alert, row)
-                if rank is not None and rank <= wanted:
+                accounts = (alert.account_id, row.account_id)
+                if (
+                    rank is not None
+                    and rank <= wanted
+                    and accounts.count(None) == unknown
+                ):
                     found[alert.key] = row.key
                     rows.remove(row)
                     break
