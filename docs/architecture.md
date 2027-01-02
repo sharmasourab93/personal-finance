@@ -369,12 +369,12 @@ person can also start any of them, on or off, with the [Invoke Scheduled Event](
 
 | Failure | What happens | Where it ends up |
 |---|---|---|
-| Discovery fails partway | The checkpoint does not move, so the next run repeats the scan. Messages already recorded are skipped. | Retried by AWS, then the Email Reader dead-letter queue |
+| Discovery fails partway | The checkpoint does not move, so the next run repeats the scan. Messages already recorded are skipped. One email that cannot be read does not stop the others. | Retried by AWS, then the Email Reader dead-letter queue |
 | A new record cannot be queued | The stream batch is retried three times. | Email Reader dead-letter queue |
 | An email cannot be extracted | The task has three attempts, about two minutes apart. | Extraction dead-letter queue |
 | The database is paused | BookKeeper waits up to one minute, then fails the message for retry. The ledger waits up to five. | Ingestion queue, or a failed start |
 | A document cannot be read or saved | The message has three attempts, about two and a half minutes apart, even if the cause is permanent. | Ingestion dead-letter queue |
-| A ledger stage fails | It is tried up to three times if the cause can go away by itself. Then the run stops, and the next start continues it. | `ledger.runs`, with a reason |
+| A ledger stage fails | It is tried up to three times if the cause can go away by itself. Then the run stops. The next start finishes it, and then adds what arrived since. | `ledger.runs`, with a reason |
 | The ledger job crashes or times out | The stage that was running leaves nothing behind, and earlier stages stay saved. The job does not restart by itself. The next start, at least 20 minutes after that stage began, continues the run. | `ledger.runs` |
 | One ledger record cannot be used | The others continue. Each run tries it again. | `ledger.open_records` |
 
@@ -440,7 +440,7 @@ The [monitoring guide](monitoring.md) explains each alarm, each reason and what 
 
 Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub Actions](../.github/workflows), in this order:
 
-1. Network, then storage, messaging and the database
+1. Network, then storage, messaging and the database, with its migrations and logins
 2. Email Reader and BookKeeper
 3. Ledger
 4. EventBridge, which needs the Email Reader and the ledger
@@ -451,7 +451,7 @@ Everything is defined in [CloudFormation](../infra/cfn) and deployed by [GitHub 
 
 A person starts each of these workflows. **Only SQL deploys by itself:** merging a changed migration into `dev` applies it. The
 [migration runner](../personal_finance/data-auto-deploy/deploy.py) records checksums, takes a lock, stops at the first
-failure, and rejects statements that would delete stored data.
+failure, and accepts only known kinds of statements, none of which deletes stored data.
 
 The [test workflow](../.github/workflows/personal-finance-unittests.yml) deploys nothing. It runs the affected tests on each
 pull request, and all of them after a merge to `dev`.

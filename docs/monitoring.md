@@ -1,8 +1,8 @@
 # Monitoring
 
 Alarms and a dashboard for the Email Reader, BookKeeper and the ledger, all on `dev`. They are in
-[monitoring.yml](../infra/cfn/monitoring.yml). They send no messages yet, so look at the dashboard
-`personal-finance-dev` in CloudWatch.
+[monitoring.yml](../infra/cfn/monitoring.yml). The dashboard is `personal-finance-dev` in CloudWatch.
+An alarm can also [send an email](#emails).
 
 ## How a failure becomes an alarm
 
@@ -51,10 +51,22 @@ The queue alarms stay red until the queue is empty.
 **To test it,** invoke the ledger Lambda with `{"action": "test"}`. It refuses the event, saves nothing, and the alarm
 `ledger-failures` shows `start` and `invalid_event` within about five minutes.
 
+## Emails
+
+An alarm sends one email when it turns red. To switch this on:
+
+1. Save the address as the secret `ALARM_EMAIL` of the `dev` environment in GitHub.
+2. Deploy the monitoring again.
+3. Open the link that AWS sends to the address. No alarm is sent before that.
+
+Without the secret, the alarms only show on the dashboard. To switch the emails off, delete the secret and deploy again.
+
 ## Good to know
 
 - **A crash or a timeout** writes no failure line. It shows in the dead-letter alarm and in the tables of the dashboard.
 - **Discovery** is tried again by AWS. `email-reader-dlq` turns red after the last attempt.
+- **One bad email** does not stop the scan of its label. The others are recorded, the scan still ends as failed, and the log line
+  `Email discovery failed` has the `message_id`. The checkpoint stays until the email is corrected.
 - **Monthly work:** compare **Last finished work** on the dashboard with the schedule.
 
 ## All reasons
@@ -146,6 +158,7 @@ The queue alarms stay red until the queue is empty.
 | `unsupported_notification_attachment` | An alert email has an attachment. Alerts are read from the text only. |
 | `unsupported_notification_issuer` | The alert comes from a sender that is not expected for its label. |
 | `unsupported_notification_label` | The label has no alert template. |
+| `unverified_notification_sender` | Gmail did not confirm who sent the email. Open it in Gmail and check **Show original**. Nothing is saved from it. |
 | `unsupported_notification_subject` | The subject of the alert is not known. It is a new kind, or not a transaction. |
 
 ### BookKeeper

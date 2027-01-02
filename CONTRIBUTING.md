@@ -35,8 +35,11 @@ Then install the project and its test dependencies:
 
 ```shell
 python -m pip install --upgrade pip
-python -m pip install -e . --group email-reader-test --group schema-test --group format
+python -m pip install -e . --group email-reader-test --group schema-test --group format --group lint
 ```
+
+GitHub and the Lambda packages use the exact versions in [`uv.lock`](uv.lock). After a change of the dependencies in
+`pyproject.toml`, run `uv lock`. To update every version, run `uv lock --upgrade`.
 
 ## Run the tests
 
@@ -96,10 +99,13 @@ When everything runs, the `Coverage` job combines the data of all test jobs, and
 - Log fixed reason codes, not document content or exception messages.
 - Format Python with isort and then Black. Both are configured in
   [`pyproject.toml`](pyproject.toml), and pull requests must pass both checks.
+- Ruff looks for mistakes, and mypy checks the types. Some older files are still left out of mypy. Never add one to that list.
 
 ```shell
 python -m isort infra personal_finance tests .github/scripts
 python -m black infra personal_finance tests .github/scripts
+python -m ruff check .
+python -m mypy
 ```
 
 On Windows, first run `$env:PYTHONUTF8 = 1`. Without it, isort skips files that
@@ -151,7 +157,8 @@ is part of the transaction hash.
   rejects changed files. Add a new file with the next number instead.
 - Do not include `BEGIN` or `COMMIT`. The runner wraps each file in one
   transaction.
-- Do not delete rows, truncate tables, or drop tables or columns.
+- Do not delete rows, truncate tables, or drop tables or columns. The runner accepts only the kinds of statements in
+  `ALLOWED_STATEMENTS`. Add a new kind there only after a review.
 - Review anything that can change stored data or hide a change, then name it in
   the opening comment. Tests and the runner refuse the file if this comment does
   not match its contents:

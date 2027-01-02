@@ -25,7 +25,7 @@ The [architecture](docs/architecture.md) explains the design, and each module ha
 |---|---|
 | `personal_finance/email_reader/` | Lambda that finds emails and stores their files |
 | `personal_finance/book_keeper/` | Lambda that reads the files and saves their rows |
-| `personal_finance/ledger/` | Lambda job that fills the ledger, and the gains command. A person starts both today. |
+| `personal_finance/ledger/` | Lambda job that fills the ledger on the 25th, and the gains command, which a person starts |
 | `personal_finance/data-auto-deploy/` | Migration runner and numbered SQL |
 | `infra/` | CloudFormation templates and their parameters |
 | `.github/` | Workflows and their scripts |
@@ -47,6 +47,8 @@ python -m pytest tests/ledger         # one area
 # Before a pull request. On Windows, set PYTHONUTF8=1 first.
 python -m isort infra personal_finance tests .github/scripts
 python -m black infra personal_finance tests .github/scripts
+python -m ruff check .
+python -m mypy
 python .github/scripts/check-sensitive-data.py
 ```
 
@@ -58,7 +60,8 @@ Report skipped tests. Without `pglast`, the migration checks do not run.
 - Import `book_keeper...`, never `personal_finance.book_keeper...`.
 - Keep the import code at the top of BookKeeper's `lambda_handler.py` first. Its ZIP is flat and needs it.
 - The ledger ZIP holds only `ledger/`, so never import `book_keeper` there. Both have an Aurora client: fix a bug in both.
-- Lambda dependencies come from the `requirements.txt` of each package, not from `pyproject.toml`.
+- Lambda dependencies come from the `requirements.txt` of each package, in the versions of `uv.lock`. A new one also goes into
+  `pyproject.toml`. Then run `uv lock`.
 - `except A, B:` without parentheses is valid in Python 3.14.
 
 **Identity of a statement**
@@ -78,6 +81,8 @@ Report skipped tests. Without `pglast`, the migration checks do not run.
 - The runner knows nothing about money. Decisions belong in `matching/` and `categories/`, and all SQL in `storage/`.
 - A stage and its `done` mark are saved in one transaction. `runs` is the lock.
 - The job cannot delete. So never split a payment twice, and never change the source key of an asset entry, or it counts twice.
+- One bank can have several accounts. Compare accounts with `are_two_accounts`, and never the bank alone. An unknown account
+  stays unknown.
 - A person adds each asset. The readers in `assets/` have no SQL.
 - A check without data says `NOT CHECKED`, never zero differences.
 - `LEDGER_RUN` starts on the 25th at 02:45, after the email scans of 02:00. Keep it at least 30 minutes after BookKeeper

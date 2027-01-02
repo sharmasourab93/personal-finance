@@ -4,6 +4,20 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
+### Several accounts at one bank, and safer monthly runs
+
+- **Accounts:** the ledger can keep two accounts or cards of one bank apart. List their last four digits in
+  `ledger.account_numbers`. With one account at each bank nothing changes. Migrations `0065` and `0066` add this, and a check
+  that shows a number nobody listed.
+- **Ledger runs:** a start that finishes an old run now also adds what arrived since. Before, those rows waited for one more start.
+- **Email scans:** each scan looks back 90 days, so an email that gets its label late is found. One email that cannot be read no
+  longer holds back the others of its label.
+- **Alerts:** an alert is saved only if Gmail confirmed its sender.
+- **Alarms** can send an email. See [Emails](docs/monitoring.md#emails).
+- **Migrations:** the runner accepts only known kinds of statements. A new workflow manages the database logins.
+- **Dependencies:** `uv.lock` fixes every version for the tests and the Lambda packages. Three unused packages are gone.
+- Pull requests are also checked with Ruff and mypy.
+
 ### README for engineers
 
 - The [README](README.md) starts with the problem, and shows how the design handles failures, what each decision costs and what
