@@ -207,12 +207,12 @@ never a good result.
 
 | Check | Compares |
 |---|---|
-| `account balance` | The ledger with the last printed balance of each account and card |
+| `account balance` | The ledger with the last printed balance of each account and card. Alerts count on days without a statement. |
 | `account number` | The numbers on the documents with `account_numbers` |
 | `cash in hand` | That cash is never below zero |
 | `money owed` | That a due is not below zero, and that a closed one is zero |
 | `loan schedule` | The balance after each instalment |
-| `both sides of a transfer` | Transfers that only a rule recognised |
+| `both sides of a transfer` | Transfers that only a rule recognised, and no person confirmed |
 
 ## 8. Start the job
 
