@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 
 from ledger.logs import log_event
 from ledger.matching.pairs import unique_pairs
-from ledger.models import Evidence
+from ledger.models import Evidence, are_two_accounts
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +22,11 @@ def match_alerts(
 ) -> dict[str, str]:
     """Return the key of each alert with the key of its statement row.
 
-    The account, direction, amount and currency must be equal. The best
-    evidence is the same reference, then the same day and name, then the same
-    day, then a close day. Different references do not reject a pair, because
-    one bank prints other numbers in its alerts than in its statements.
+    The bank, direction, amount and currency must be equal, and the account
+    too when both records name one. The best evidence is the same reference,
+    then the same day and name, then the same day, then a close day. Different
+    references do not reject a pair, because one bank prints other numbers in
+    its alerts than in its statements.
 
     Equal payments on one day can stay in doubt. Each alert then takes any row
     of that day. The rows are all kept, so the totals are right either way.
@@ -79,7 +80,7 @@ def _without_repeats(alerts: list[Evidence]) -> list[Evidence]:
 
 def _rank(alert: Evidence, row: Evidence) -> int | None:
     days = abs((alert.transaction_date - row.transaction_date).days)
-    if days > DAYS:
+    if days > DAYS or are_two_accounts(alert, row):
         return None
     reference = _plain(alert.reference)
     if reference and reference == _plain(row.reference):
@@ -112,7 +113,8 @@ def _pair_equal_payments(
                 continue
             rows = free[_value(alert), alert.transaction_date]
             for row in rows:
-                if _rank(alert, row) <= wanted:
+                rank = _rank(alert, row)
+                if rank is not None and rank <= wanted:
                     found[alert.key] = row.key
                     rows.remove(row)
                     break

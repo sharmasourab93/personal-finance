@@ -9,7 +9,7 @@ from types import MappingProxyType
 
 from ledger.logs import log_event
 from ledger.matching.pairs import unique_pairs
-from ledger.models import Transaction
+from ledger.models import Transaction, are_two_accounts
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +77,7 @@ def match_transfers(
         DAYS_TO_BANK,
         rejected,
         is_likely,
-        lambda paid, received: (
-            paid.institution_code != received.institution_code
-        ),
+        are_two_accounts,
     )
     log_event(
         logger,

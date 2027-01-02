@@ -60,6 +60,14 @@ def _equal_alerts(alert: str, other: str) -> str:
     return f"{equal} AND {other}.notification_id <> {alert}.notification_id"
 
 
+def _own_account(source: str) -> str:
+    """Join the own account that the printed number belongs to as a."""
+    return f"""LEFT JOIN ledger.v_account_references AS a
+                      ON a.institution_code = {source}.institution_code
+                     AND a.account_reference
+                         = coalesce({source}.account_reference, '')"""
+
+
 def _ledger_row(column: str, source: str) -> str:
     """Join the ledger row of a source as t. All parts of a split are one."""
     counted = " OR ".join(
@@ -102,7 +110,7 @@ class EvidenceStore:
                            n.amount::text AS amount, n.currency,
                            n.description,
                            coalesce(n.reference_number, '') AS reference,
-                           t.transaction_id, t.is_used, t.is_counted,
+                           a.account_id, t.transaction_id, t.is_used, t.is_counted,
                            EXISTS (
                                SELECT 1 FROM ledger.transactions AS o
                                JOIN source.transaction_notifications AS m
@@ -112,6 +120,7 @@ class EvidenceStore:
                                  AND {same_payment("n", "m")}
                            ) AS is_repeat
                     FROM source.transaction_notifications AS n
+                    {_own_account("n")}
                     {_ledger_row("notification_id", "n")}
                     WHERE n.transaction_date >= CAST(:first_day AS date)
                       AND n.ingested_at < CAST(:cutoff AS timestamptz)
@@ -131,9 +140,10 @@ class EvidenceStore:
                            s.amount::text AS amount, s.currency,
                            s.description,
                            coalesce(s.reference_number, '') AS reference,
-                           t.transaction_id, t.is_used, t.is_counted
+                           a.account_id, t.transaction_id, t.is_used, t.is_counted
                     FROM source.source_tracker AS s
                     JOIN source.bookkeeper_tracker AS b USING (statement_uuid)
+                    {_own_account("s")}
                     {_ledger_row("source_record_id", "s")}
                     WHERE b.status = 'COMPLETED'
                       AND b.completed_at < CAST(:cutoff AS timestamptz)

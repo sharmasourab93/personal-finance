@@ -44,6 +44,7 @@ class TransactionStore:
                           v.match_state, v.status, t.category_id,
                           v.decided_by, v.rule_id, v.reason,
                           v.source_record_id, v.notification_id, v.cash_id,
+                          v.account_id,
                           v.part_no > 1 OR v.amount <> coalesce(
                               s.amount, n.amount, v.amount
                           ) AS is_part
@@ -165,14 +166,18 @@ class TransactionStore:
     def suspected_duplicates(self, days: int) -> list[str]:
         """Alerts that seem to describe a payment that is already counted.
 
-        Either the statement of that day shows an equal payment but not this
-        one, or the bank sent a second alert with the same reference or for
-        the same standing instruction.
+        Either the statement of that day shows an equal payment of the same
+        account but not this one, or the bank sent a second alert with the
+        same reference or for the same standing instruction.
         """
         return [
             row["notification_id"]
             for row in self._db.pages(
-                f"""SELECT DISTINCT v.notification_id::text AS notification_id
+                f"""WITH numbers AS MATERIALIZED (
+                       SELECT institution_code, account_reference, account_id
+                       FROM ledger.v_account_references
+                   )
+                   SELECT DISTINCT v.notification_id::text AS notification_id
                    FROM ledger.v_transactions AS v
                    JOIN source.transaction_notifications AS n
                         USING (notification_id)
@@ -182,7 +187,12 @@ class TransactionStore:
                              SELECT 1 FROM ledger.transactions AS o
                              JOIN source.source_tracker AS s
                                   USING (source_record_id)
+                             LEFT JOIN numbers AS a
+                                    ON a.institution_code = s.institution_code
+                                   AND a.account_reference
+                                       = coalesce(s.account_reference, '')
                              WHERE o.replaced_by IS NULL
+                               AND (a.account_id = v.account_id) IS NOT FALSE
                                AND s.institution_code = n.institution_code
                                AND s.direction = n.direction
                                AND s.amount = n.amount
