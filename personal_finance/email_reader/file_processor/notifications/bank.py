@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 from email_reader.core.errors import EmailReaderError
 from email_reader.file_processor.notifications.patterns import (
@@ -21,7 +21,7 @@ class BankNotification(NotificationProcessor):
     """Recognize explicit movements shared by bank account labels."""
 
     statement_type = "bank_account"
-    date_formats = (
+    date_formats: ClassVar[tuple[str, ...]] = (
         "%d/%m/%y",
         "%d/%m/%Y",
         "%d-%b-%y",
@@ -78,4 +78,4 @@ class BankNotification(NotificationProcessor):
             if incoming != (relation == "from"):
                 raise EmailReaderError("invalid_notification_field")
             self.fields["direction"] = "credit" if incoming else "debit"
-            self.fields["source_comments"] = values["mode"].upper()
+            self.fields["source_comments"] = (values["mode"] or "").upper()

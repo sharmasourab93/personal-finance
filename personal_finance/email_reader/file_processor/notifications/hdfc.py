@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 from email_reader.core.errors import (
     EmailReaderError,
@@ -32,14 +32,19 @@ class HdfcCCExpense(NotificationProcessor):
         "hdfcbank.bank.in",
         "hdfc.bank.in",
     )
-    date_formats = ("%d %b %Y", "%d %B %Y", "%d-%m-%Y", "%d/%m/%Y")
+    date_formats: ClassVar[tuple[str, ...]] = (
+        "%d %b %Y",
+        "%d %B %Y",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+    )
     uses_24_hours = True
     cue = pattern(
         r"\b(?:debited from your HDFC Bank|thank you for using your HDFC "
         r"Bank (?:credit )?card"
         r"|successfully paid using your HDFC Bank Credit Card)\b"
     )
-    alternatives = (
+    alternatives: ClassVar[tuple[re.Pattern[str], ...]] = (
         pattern(
             r"\bThank you for using your HDFC Bank (?:Credit )?Card "
             r"(?:ending (?:in |with )?)?"
@@ -258,6 +263,6 @@ class HdfcUpdate(HdfcCCExpense):
                 institution_code="hdfc_bank_account",
                 direction="credit" if "credit" in values else "debit",
                 source_comments=(
-                    values.get("channel") or values["credit"]
+                    values.get("channel") or values["credit"] or ""
                 ).upper(),
             )

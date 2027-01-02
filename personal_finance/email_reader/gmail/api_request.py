@@ -107,7 +107,7 @@ def _failure_code(error: Exception, missing_code: str) -> str:
     """Classify SDK failures without retaining provider details."""
     if type(error).__name__ == "RefreshError":
         return "oauth_refresh_failed"
-    status = getattr(getattr(error, "resp", None), "status", None)
+    status: Any = getattr(getattr(error, "resp", None), "status", None)
     if status == 403:
         reasons = _known_reasons(error)
         if any(reason in _DENIED_REASONS for reason in reasons):
