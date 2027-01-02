@@ -1,0 +1,53 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Database logins of the Personal Finance Lambdas. The workflow sets the passwords in Aurora.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: personal-finance
+    AllowedValues: [personal-finance]
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev]
+
+# The migrations create the two roles and give them their rights. AWS makes up
+# each password once, and nobody needs to see it.
+Resources:
+  BookKeeperLogin:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${ProjectName}/${EnvironmentName}/database/bookkeeper_writer"
+      Description: Login of BookKeeper.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "bookkeeper_writer"}'
+        GenerateStringKey: password
+        PasswordLength: 48
+        ExcludePunctuation: true
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  LedgerLogin:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${ProjectName}/${EnvironmentName}/database/ledger_writer"
+      Description: Login of the ledger job.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "ledger_writer"}'
+        GenerateStringKey: password
+        PasswordLength: 48
+        ExcludePunctuation: true
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+Outputs:
+  BookKeeperSecretArn:
+    Value: !Ref BookKeeperLogin
+  LedgerSecretArn:
+    Value: !Ref LedgerLogin

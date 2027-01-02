@@ -24,6 +24,14 @@ Parameters:
     Type: String
     AllowedPattern: "^[0-9a-f]{7,40}$"
     Description: Git commit of the code. Each run stores it in ledger.runs.
+  DatabaseSecretArn:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9_+=.@!/-]+$'
+    Description: Login from the stack of the database logins. Empty until that stack exists.
+
+Conditions:
+  HasDatabaseLogin: !Not [!Equals [!Ref DatabaseSecretArn, ""]]
 
 Resources:
   LambdaLogGroup:
@@ -70,12 +78,12 @@ Resources:
               - Sid: ReadLoginSecret
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                # The login that BookKeeper uses too. A login of its own, with less
-                # access, is planned.
-                Resource:
-                  Fn::GetStackOutput:
-                    StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
-                    OutputName: AdminSecretArn
+                Resource: !If
+                  - HasDatabaseLogin
+                  - !Ref DatabaseSecretArn
+                  - Fn::GetStackOutput:
+                      StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
+                      OutputName: AdminSecretArn
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -129,9 +137,12 @@ Resources:
                     StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
                     OutputName: DatabaseName
                 - '", "secret_arn": "'
-                - Fn::GetStackOutput:
-                    StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
-                    OutputName: AdminSecretArn
+                - !If
+                  - HasDatabaseLogin
+                  - !Ref DatabaseSecretArn
+                  - Fn::GetStackOutput:
+                      StackName: !Sub "${ProjectName}-${EnvironmentName}-book-keeper-aurora"
+                      OutputName: AdminSecretArn
                 - '"}'
       # The Data API is outside the VPC, so the NAT instance must be running.
       VpcConfig:

@@ -80,6 +80,26 @@ class AuroraStartupTests(TestCase):
             entry["_start"]()
             return entry
 
+    def test_the_lambda_uses_its_own_login(self):
+        """The connection is shared, and names another login."""
+        for own, expected in (("own-login", "own-login"), ("", "shared")):
+            connection = json.dumps(
+                json.loads(_CONFIG) | {"secret_arn": "shared"}
+            )
+            with (
+                self.subTest(own=own),
+                patch.dict(
+                    os.environ,
+                    {
+                        "AURORA_CONNECTION": connection,
+                        "AURORA_SECRET_ARN": own,
+                    },
+                ),
+                patch("boto3.client", side_effect=[self.api, self.probe]),
+            ):
+                client = aurora_client.AuroraClient()
+                self.assertEqual(client._request["secretArn"], expected)
+
     def assert_startup_error(self, code, value="/private-marker"):
         with self.assertRaises(RuntimeError) as caught:
             self.start(value)

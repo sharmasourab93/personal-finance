@@ -85,6 +85,26 @@ DEPENDENCIES_ZIP="$RUNNER_TEMP/$NAME-dependencies.zip"
   echo "::error::The $NAME function or dependency layer ZIP is missing or empty." >&2
   exit 1
 }
+# The login of this Lambda, or nothing until the stack of the logins exists.
+database_login() {
+  local found
+  if found="$(aws cloudformation describe-stacks --stack-name "${PREFIX}-database-logins" \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text 2>&1)"; then
+    [[ "$found" == arn:aws:secretsmanager:* ]] && { printf '%s' "$found"; return; }
+  elif [[ "$found" == *"does not exist"* ]]; then
+    return
+  fi
+  echo "::error::The stack of the database logins could not be read." >&2
+  return 1
+}
+LOGIN=""
+case "$NAME" in
+  book-keeper) LOGIN="$(database_login BookKeeperSecretArn)" ;;
+  ledger)
+    LOGIN="$(database_login LedgerSecretArn)"
+    SETTINGS="$(jq -c --arg login "$LOGIN" \
+      '. + [{ParameterKey: "DatabaseSecretArn", ParameterValue: $login}]' <<< "$SETTINGS")" ;;
+esac
 AURORA_PARAMETERS='[]'
 if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue == "true")' <<< "$SETTINGS" >/dev/null 2>&1; then
   AURORA_STACK="$(aws_safe cloudformation describe-stacks --stack-name "${PREFIX}-book-keeper-aurora" \
@@ -92,7 +112,7 @@ if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue ==
   AURORA_PARAMETER="$(aws_safe ssm get-parameter --name "/personal-finance/${ENV_NAME}/book-keeper/aurora-connection" \
     --with-decryption --query 'Parameter.{Type:Type,Value:Value}' --output json)"
   AURORA_PARAMETERS="$(
-    jq -ce --argjson stack "$AURORA_STACK" --arg region "$AWS_REGION" --arg account "$AWS_ACCOUNT_ID" '
+    jq -ce --argjson stack "$AURORA_STACK" --arg login "$LOGIN" --arg region "$AWS_REGION" --arg account "$AWS_ACCOUNT_ID" '
         select(.Type == "SecureString")
         | (.Value | fromjson) as $connection
         | select($connection | type == "object")
@@ -106,7 +126,7 @@ if jq -e 'any(.[]; .ParameterKey == "UseAuroraConnection" and .ParameterValue ==
                  test("^arn:aws:secretsmanager:\($region):\($account):secret:[a-zA-Z0-9_+=.@!/-]+$"))
         | [
             {ParameterKey: "AuroraClusterArn", ParameterValue: $connection.cluster_arn},
-            {ParameterKey: "AuroraSecretArn", ParameterValue: $connection.secret_arn}
+            {ParameterKey: "AuroraSecretArn", ParameterValue: (if $login == "" then $connection.secret_arn else $login end)}
           ]
       ' 2>/dev/null <<< "$AURORA_PARAMETER"
   )" || {
@@ -152,7 +172,7 @@ mask() {
 }
 for value in "$AWS_ACCOUNT_ID" "$BUCKET" "${PREFIX}-${NAME}" "${PREFIX}-${NAME}-lambda-role"; do mask "$value"; done
 while IFS= read -r value; do mask "$value"; done < <(
-  jq -r '.[] | select(.ParameterKey == "AuroraClusterArn" or .ParameterKey == "AuroraSecretArn") |
+  jq -r '.[] | select(.ParameterKey == "AuroraClusterArn" or .ParameterKey == "AuroraSecretArn" or .ParameterKey == "DatabaseSecretArn") |
          .ParameterValue' "$PARAMETERS"
 )
 aws_safe cloudformation validate-template --template-body "file://$TEMPLATE" >/dev/null
