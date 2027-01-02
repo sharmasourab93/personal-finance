@@ -29,7 +29,8 @@ The main reason was low cost for light use.
   connections from Lambda.
 - **Cost:** the first request after a pause has to wait. BookKeeper needs
   readiness checks and returns the message to the queue if the wait is too long.
-- **Cost:** storage and backups are still billed while paused.
+- **Cost:** storage is still billed while paused, and so are backups larger than
+  the free allowance and monthly snapshots older than 7 days.
 
 ## Revisit when
 

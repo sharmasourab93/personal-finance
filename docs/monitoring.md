@@ -37,7 +37,7 @@ All names start with `personal-finance-dev-`.
 | `email-reader-extraction-dlq` | An email failed on all three attempts, or the Lambda crashed each time | Correct the cause, then redrive the queue |
 | `sqs-attachment-ingestion-dlq` | A document failed on all three attempts in BookKeeper, or the Lambda crashed each time | Correct the cause, then redrive the queue |
 | `email-reader-extraction-stuck`, `sqs-attachment-ingestion-stuck` | Messages have waited for more than six hours | Check that the Lambda and its trigger are on |
-| `schedule-lost` | A schedule gave up, so its work did not start | Start the event by hand |
+| `schedule-lost` | A schedule gave up, so its work did not start | Start the event by hand. For a `SNAPSHOT_` schedule, replace the snapshot of that month in the RDS console. |
 
 The queue alarms stay red until the queue is empty.
 

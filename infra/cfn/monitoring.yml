@@ -305,8 +305,8 @@ Resources:
       AlarmName: !Sub "${ProjectName}-${EnvironmentName}-schedule-lost"
       AlarmActions: !If [SendsEmails, [!Ref AlarmTopic], !Ref AWS::NoValue]
       AlarmDescription: >-
-        A schedule could not send its event and gave up, so an email scan or a
-        ledger run did not start.
+        A schedule gave up, so an email scan, a ledger run or the monthly
+        database snapshot did not start.
       Namespace: AWS/Scheduler
       MetricName: InvocationDroppedCount
       Dimensions:
