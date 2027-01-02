@@ -22,7 +22,7 @@ the documents, what they mean and the gains. This page covers what is stored, an
 10. [Money](#10-money)
 11. [Schema changes](#11-schema-changes)
 
-Everything here exists on `dev`, up to migration `0067`.
+Everything here exists on `dev`, up to migration `0069`.
 
 ## 1. Layers
 
@@ -271,7 +271,7 @@ A view stays in `ledger` when the ledger needs it to match, check or decide. A v
 | `v_yearly_sheet` | One line for each category, with a column for each month from April to March. It also has the lines of the payslips, which are not added to the income. |
 | `v_breakdown` | Money by financial year, month, type, category and sub-category |
 | `v_summary_lines` | The lines behind the summaries and the sheet |
-| `v_holdings` | The units of each asset, with the ones still held first |
+| `v_holdings` | The units of each asset, with the ones still held first. An amount that no document prints comes from the newest gains. |
 | `v_investment_transactions` | Every purchase, sale and other change of an asset |
 | `v_card_spends` | The monthly spending on each card, from `source`. It takes only the own account of each row from `ledger`. |
 

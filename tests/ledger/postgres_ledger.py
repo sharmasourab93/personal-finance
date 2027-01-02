@@ -1279,6 +1279,37 @@ class LedgerJobTests(unittest.TestCase):
             {"bank_a, First": "OK", "bank_a, Second": "OK"},
         )
 
+    def test_alerts_of_days_without_a_statement_count_in_the_balance(self):
+        self.account("First", "bank", "bank_a", opening=100)
+        self.row("bank_a", 10, "SHOP")
+        self.admin.execute(
+            """UPDATE source.bookkeeper_tracker
+               SET statement_period_start = %s, statement_period_end = %s,
+                   statement_metadata = '{"closing_balance": "85"}'""",
+            (DAY, DAY),
+        )
+        difference = "SELECT difference FROM ledger.v_account_balances"
+        # A day that the statement covers, and one after it.
+        self.alert("bank_a", 3, "CAFE")
+        self.alert("bank_a", 7, "CAFE", day="2025-06-20")
+        self.run_job()
+        self.assertEqual(self.one(difference), (5,))
+        self.alert("bank_a", 5, "BOOKS", day="2025-05-20")
+        self.run_job()
+        self.assertEqual(self.one(difference), (0,))
+
+    def test_a_person_can_confirm_a_transfer_without_its_other_side(self):
+        self.rule("TOSELF", self.category("self transfer", "Own account"))
+        sent = self.row("bank_a", 3000, "TO SELF")
+        self.run_job()
+        check = "both sides of a transfer"
+        found = self.view(source_record_id=sent)
+        self.assertEqual(found[:2], ("self transfer", "Own account"))
+        self.assertEqual(list(self.checks(check).values()), ["LOOK"])
+        self.admin.execute("""UPDATE ledger.transactions
+               SET status = 'confirmed', decided_by = 'person'""")
+        self.assertEqual(self.checks(check), {})
+
     def test_interest_dated_after_its_statement(self):
         """It is in the printed balance of the month before."""
         self.row("bank_a", 5, "INTEREST", direction="credit", day=DAY)
@@ -1790,6 +1821,12 @@ class LedgerJobTests(unittest.TestCase):
             first | held | {"lot_no": 4},
         ):
             job(lot, item=json.dumps(item))
+        # The entries have only units, and the calculation knows the money.
+        self.assertEqual(
+            self.one("""SELECT money_put_in, money_taken_out, unknown_amounts
+                   FROM analytics.v_holdings"""),
+            (1000, 1000, 0),
+        )
         self.assertEqual(
             self.admin.execute(
                 "SELECT gain FROM ledger.gain_lots ORDER BY lot_no"
@@ -1891,8 +1928,13 @@ class LedgerJobTests(unittest.TestCase):
         def save():
             return store.save(calculate(store.sources()), store.last_run())
 
+        holdings = """SELECT money_put_in, money_taken_out, unknown_amounts
+                      FROM analytics.v_holdings"""
+        self.assertEqual(self.one(holdings), (0, 450, 1))
         first = save()
         self.assertIsNotNone(first)
+        # The purchase from before the ledger explains all units of the start.
+        self.assertEqual(self.one(holdings), (1000, 450, 0))
         self.assertIsNone(save())
         self.assertEqual(
             self.admin.execute("""SELECT units, cost, received, gain, sold_on

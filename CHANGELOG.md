@@ -4,6 +4,13 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
+### Known amounts in the holdings, and days without a statement
+
+- **Holdings:** `v_holdings` shows the amount of a fund purchase or sale that CDSL prints without one. It comes from the newest
+  calculation of the gains. Migration `0069`.
+- **Checks:** the account balance counts the alerts of days that no statement covers, and a transfer that a person confirmed is
+  not shown again. Migration `0068`.
+
 ### A database snapshot each month
 
 - On the 25th at 03:30 India time, after the ledger run, a schedule takes a full snapshot of the database. It replaces the one
