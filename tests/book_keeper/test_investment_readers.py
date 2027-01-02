@@ -458,6 +458,127 @@ def test_cas_refuses_an_unknown_table_or_section():
             read(pages)
 
 
+def _spread(row, *places):
+    """Add the empty columns that a joined table prints."""
+    row = list(row)
+    for place in places:
+        row.insert(place, None)
+    return row
+
+
+def test_cas_reads_a_statement_without_mutual_funds():
+    pages = cas_pages()
+    summary = pages[1][2]
+    del summary[8]
+    summary[-2][3] = summary[-1][3] = "2,455.00"
+    # Units that the summary does not count are refused.
+    with pytest.raises(StatementValidationError, match="cas_funds"):
+        read(pages)
+
+    del pages[6]
+    for index, page in enumerate(pages[1:], start=1):
+        page[-1] = f"Page {index} of {len(pages) - 1}"
+    result = read(pages)
+    assert assets(result, "fund_holding") == []
+    assert assets(result, "holding") == assets(read(cas_pages()), "holding")
+
+
+def _heading_inside_the_holdings(pages):
+    held = pages[4][5]
+    held.append([pages[4].pop(6)] + [None] * 8)
+
+
+def _legend_below_the_bonds(pages):
+    bonds = pages[4][-2]
+    bonds.append(["* ISIN Frozen for Debit"] + [None] * 7)
+
+
+def _dash_printed_in_the_price(pages):
+    row = pages[4][5][1]
+    assert row[6:8] == ["--", "100.0000"]
+    row[6:8] = ["-", "- 100.0000"]
+
+
+@pytest.mark.parametrize(
+    "alter",
+    [
+        _heading_inside_the_holdings,
+        _legend_below_the_bonds,
+        _dash_printed_in_the_price,
+    ],
+)
+def test_cas_reads_another_layout_of_the_same_rows(alter):
+    pages = older_cas_pages()
+    expected = read(pages)
+    alter(pages)
+    result = read(pages)
+    assert result.assets == expected.assets
+    assert result.metadata == expected.metadata
+
+
+def test_cas_refuses_an_unknown_line_below_the_bonds():
+    pages = older_cas_pages()
+    pages[4][-2].append(["New disclosure"] + [None] * 7)
+    with pytest.raises(StatementValidationError, match="cas_bond"):
+        read(pages)
+
+
+def test_cas_reads_a_commission_table_joined_to_the_bonds():
+    pages = older_cas_pages()
+    expected = read(pages)
+    commission = cas_pages(commission=True)[5][3]
+    bonds = pages[4][-2]
+    # Each table adds empty columns to the rows of the other one.
+    bonds[:] = [_spread(row, 8) for row in bonds]
+    bonds += [_spread(row, 2, 5) for row in commission]
+    result = read(pages)
+    assert result.assets == expected.assets
+    assert result.metadata["commission_rows"] == [tuple(commission[-1])]
+
+
+def test_cas_reads_a_commission_table_split_by_a_page():
+    pages = cas_pages(commission=True)
+    expected = read(pages)
+    title, *rows = pages[5][3]
+    pages[5].insert(4, deepcopy(rows))
+    result = read(pages)
+    assert result.assets == expected.assets
+    assert result.metadata["commission_rows"] == [tuple(rows[-1])] * 2
+
+
+def _sold_scheme(columns):
+    """Print a scheme that was sold, below another one in the same table."""
+    return [
+        ["Folio No : 777/1 Mode of Holding : SINGLE"] + [None] * 8,
+        ["ISIN : INF000D01038 UCC : TEST"] + [None] * 8,
+        columns,
+        ["", "Opening Balance", *[""] * 3, "1.000", *[""] * 3],
+        ["04-09-2026", "Redemption", "-25.00", "25.0000", "25.0000"]
+        + ["-1.000", "", "", ""],
+        ["", "Closing Balance", *[""] * 3, "0.000", *[""] * 3],
+    ]
+
+
+def test_cas_reads_several_schemes_from_one_table():
+    pages = older_cas_pages()
+    expected = assets(read(pages), "fund_movement")
+    columns = pages[6][6][2]
+    assert columns[0] == "Date"
+    pages[7][3] += _sold_scheme(columns)
+    *first, sold = assets(read(pages), "fund_movement")
+    assert first == expected
+    assert (sold.account, sold.isin, sold.debit, sold.closing) == (
+        "777/1",
+        "INF000D01038",
+        D(1),
+        D(0),
+    )
+
+    pages[7][3][-1][5] = "1.000"
+    with pytest.raises(StatementValidationError, match="cas_fund_movement"):
+        read(pages)
+
+
 def test_cas_identity_survives_a_correction():
     first = read(cas_pages())
     pages = change(cas_pages(), "PAYOUT-CR", "Corrected reason")

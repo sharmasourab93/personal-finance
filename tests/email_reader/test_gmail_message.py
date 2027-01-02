@@ -6,7 +6,11 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from email_reader.core.errors import EmailReaderError, GmailReaderError
+from email_reader.core.errors import (
+    AuthenticationError,
+    EmailReaderError,
+    GmailReaderError,
+)
 from email_reader.core.models import EmailAttachment, EmailBodyPart
 from email_reader.gmail import GmailReader, flat_message_response
 
@@ -184,6 +188,33 @@ def test_message_summary_deepens_metadata_only_until_attachment_is_known(
                 "id": "wanted",
                 "labelIds": ["label-id"],
                 "payload": {"mimeType": "multipart/mixed", "parts": None},
+            },
+            "invalid_gmail_response",
+        ),
+        (
+            {
+                "id": "wanted",
+                "labelIds": ["label-id"],
+                "payload": {"mimeType": "multipart/mixed", "parts": [None]},
+            },
+            "invalid_gmail_response",
+        ),
+        (
+            {
+                "id": "wanted",
+                "labelIds": ["label-id"],
+                "payload": {"mimeType": " "},
+            },
+            "invalid_gmail_response",
+        ),
+        (
+            {
+                "id": "wanted",
+                "labelIds": ["label-id"],
+                "payload": {
+                    "mimeType": "text/plain",
+                    "headers": [{"name": "Content-Disposition"}],
+                },
             },
             "invalid_gmail_response",
         ),
@@ -544,6 +575,32 @@ def test_malformed_mime_is_a_typed_error(gmail, malformed):
     assert error.value.code == "invalid_gmail_response"
 
 
+def test_read_keeps_the_reason_when_sign_in_fails_during_the_body(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={"mimeType": "text/plain", "body": {"attachmentId": "stored"}}
+    )
+    messages.attachments.return_value.get.return_value.execute.side_effect = (
+        AuthenticationError("oauth_invalid_grant")
+    )
+    with pytest.raises(GmailReaderError) as error:
+        reader.read_message("account", "wanted")
+    assert error.value.code == "oauth_invalid_grant"
+
+
+def test_read_rejects_an_invalid_reference_to_the_body(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={"mimeType": "text/plain", "body": {"attachmentId": 4}}
+    )
+    with pytest.raises(GmailReaderError) as error:
+        reader.read_message("account", "wanted")
+    assert error.value.code == "invalid_message_body"
+    messages.attachments.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("reference", "reason"),
     [
@@ -692,11 +749,27 @@ def test_summary_requires_message_id_before_resolving_label(gmail):
     assert not users.mock_calls
 
 
+def test_pdf_metadata_requires_a_message_id(gmail):
+    reader, users = gmail
+    with pytest.raises(GmailReaderError) as error:
+        reader.get_pdf_message_metadata("account", " ", "label-id")
+    assert error.value.code == "invalid_message_id"
+    assert not users.mock_calls
+
+
 def test_get_list_rejects_non_callable_deadline_before_provider_call(gmail):
     reader, users = gmail
     with pytest.raises(GmailReaderError) as error:
         reader.get_list("account", "Statements", check_time=False)
     assert error.value.code == "invalid_message_query"
+    assert not users.mock_calls
+
+
+def test_get_list_checks_the_deadline_before_any_request(gmail):
+    reader, users = gmail
+    check_time = Mock(side_effect=TimeoutError)
+    with pytest.raises(TimeoutError):
+        reader.get_list("account", "Statements", check_time=check_time)
     assert not users.mock_calls
 
 
@@ -822,6 +895,32 @@ def test_notification_prefers_html_but_keeps_plain_fallback(gmail, html):
     assert result.content.parts == (expected,)
     legacy = reader.read_message("account", "wanted")
     assert legacy.content.parts == (EmailBodyPart("text/plain", "Flattened"),)
+
+
+def test_notification_without_a_body_keeps_its_image_as_an_attachment(gmail):
+    reader, users = gmail
+    messages = users.messages.return_value
+    messages.get.return_value.execute.return_value = message_response(
+        payload={
+            "mimeType": "multipart/related",
+            "parts": [
+                _encoded_body("text/html", ""),
+                {
+                    "mimeType": "application/octet-stream",
+                    "filename": "image.png",
+                    "headers": [
+                        {"name": "Content-Disposition", "value": "inline"},
+                        {"name": "Content-ID", "value": "<logo>"},
+                    ],
+                    "body": {"attachmentId": "unused"},
+                },
+            ],
+        }
+    )
+    message = reader.read_message("account", "wanted", notification=True)
+    assert message.content is None
+    assert message.has_attachment
+    messages.attachments.assert_not_called()
 
 
 @pytest.mark.parametrize(
