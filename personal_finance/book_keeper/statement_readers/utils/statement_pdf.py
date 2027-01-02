@@ -120,8 +120,8 @@ def ruled_bank_rows(
             break
     if header is None:
         return []
-    cells = header.cells
-    if len(cells) != 6 or any(cell is None for cell in cells):
+    cells = [cell for cell in header.cells if cell is not None]
+    if len(header.cells) != 6 or len(cells) != 6:
         raise ExtractionError("Unsupported bank table columns")
     left, _, right, header_bottom = cells[0]
     # ICICI references can touch the date. Find a row from the date prefix

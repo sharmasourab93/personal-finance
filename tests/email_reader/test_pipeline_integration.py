@@ -30,6 +30,8 @@ _QUEUE_URL = (
     "https://sqs.ap-south-1.amazonaws.com/123456789012/fixture-extraction"
 )
 _LABEL = "Bank/Example/Statements"
+# Two seconds after the 90 days that every scan looks back.
+_CHECKPOINT = 90 * 24 * 60 * 60 * 1000 + 2000
 _BANK_PREFIX = "fixture/statements/bank/Example/"
 _PASSWORD = "fixture-password"
 _SETTINGS = {
@@ -770,7 +772,7 @@ def test_lambda_discovery_registers_only_pdf_metadata(
                 "is_pdf": {"BOOL": True},
                 "is_email_notif": {"BOOL": False},
                 "PdfProcessed": {"BOOL": True},
-                "pdf_max_timestamp": {"N": "7776002000"},
+                "pdf_max_timestamp": {"N": str(_CHECKPOINT)},
             }
         ],
         "Count": 1,
@@ -800,12 +802,12 @@ def test_lambda_discovery_registers_only_pdf_metadata(
         }
 
     gmail_messages.get.return_value.execute.side_effect = [
-        metadata("picture", "image/png", "scan.png", "7776004000"),
+        metadata("picture", "image/png", "scan.png", str(_CHECKPOINT + 2000)),
         metadata(
             "statement",
             "application/octet-stream",
             "statement.PDF",
-            "7776003000",
+            str(_CHECKPOINT + 1000),
         ),
     ]
 
@@ -823,7 +825,7 @@ def test_lambda_discovery_registers_only_pdf_metadata(
             "label_id": "watched",
             "registered": 1,
             "skipped": 1,
-            "max_timestamp": 7776003000,
+            "max_timestamp": _CHECKPOINT + 1000,
         }
     ]
     assert [
