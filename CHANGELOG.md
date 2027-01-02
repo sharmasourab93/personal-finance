@@ -4,6 +4,11 @@ Notable changes to this project, newest first, with the pull request and the mer
 
 ## Not merged yet
 
+### Names of employers in the salary views
+
+- Migration `0065` adds `source.employers`. A person types the names in the database, and the salary views show them.
+- A salary line can be stored without an amount for the year to date, because some slips do not print one.
+
 ### README for engineers
 
 - The [README](README.md) starts with the problem, and shows how the design handles failures, what each decision costs and what

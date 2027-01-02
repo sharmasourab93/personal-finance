@@ -2828,7 +2828,7 @@ class IdentityTests(unittest.TestCase):
         rows = {row.kind: row for row in reversed(result.salaries)}
         cases = (
             ("earning", {"amount": None}),
-            ("earning", {"year_to_date": None}),
+            ("deduction", {"amount": None}),
             ("earning", {"category": "guess"}),
             ("earning", {"description": " "}),
             ("earning", {"month": date(2025, 5, 2)}),
@@ -2843,6 +2843,17 @@ class IdentityTests(unittest.TestCase):
                 with self.assertRaises((CheckViolation, NotNullViolation)):
                     self.writer.save_statement(claim, broken)
                 self.assert_rolled_back(claim)
+
+    def test_salary_without_year_to_date(self):
+        """Some slips print only the amount of the month."""
+        result = self.salary("5555555", "lines")
+        rows = tuple(
+            row if row.kind == "employer" else replace(row, year_to_date=None)
+            for row in result.salaries
+        )
+        self.assertTrue(
+            self.save("salary-month-only", replace(result, salaries=rows))
+        )
 
     def test_salary_views_and_review_queries(self):
         """Run in a database without the slips of the other tests."""
@@ -2904,6 +2915,17 @@ class IdentityTests(unittest.TestCase):
                     (2031, "Employer 2", 1, net),
                 ],
             )
+            # A typed name replaces the number, and only for its employer.
+            self.admin.execute(
+                "INSERT INTO source.employers VALUES (%s, 'Sample Employer')",
+                (slips[0].metadata["employer_group"],),
+            )
+            named = self.admin.execute("""SELECT employer, count(*)
+                   FROM source.v_salary_by_month
+                   GROUP BY employer ORDER BY 1""").fetchall()
+            self.assertEqual(
+                named, [("Employer 2", 1), ("Sample Employer", 2)]
+            )
             # The sheet starts in April, so March is in the year before.
             sheet = self.admin.execute(
                 """SELECT line, apr, may, jun, total
@@ -2950,7 +2972,11 @@ class IdentityTests(unittest.TestCase):
                 (july, "earning", None),
             ],
         )
-        for table in ("salary_source_tracker", "v_salary_by_month"):
+        for table in (
+            "salary_source_tracker",
+            "v_salary_by_month",
+            "employers",
+        ):
             with self.assertRaises(InsufficientPrivilege):
                 self.db.execute(f"SELECT * FROM source.{table}")
 
